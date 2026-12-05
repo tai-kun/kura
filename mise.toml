@@ -1,2 +1,143 @@
 [tools]
 go = "1.27.4"
+node = "24"
+pnpm = "12.26.0"
+golangci-lint = "2"
+
+[env]
+GOTMPDIR = "{{config_root}}/.tmp/go"
+
+[tasks.doctor]
+description = "Check OS-level dependencies (GTK4/WebKitGTK, restic, rclone, fuse3)"
+run = '''
+mkdir -p "$GOTMPDIR"
+if [ "$(uname -s)" = "Linux" ]; then
+  command -v gcc >/dev/null || { echo "missing: gcc"; exit 1; }
+  command -v pkg-config >/dev/null || { echo "missing: pkg-config"; exit 1; }
+  pkg-config --exists gtk4 webkitgtk-6.0 || {
+    echo "missing GTK4/WebKitGTK 6.0 dev headers (Debian/Ubuntu: sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev)"
+    exit 1
+  }
+fi
+for bin in restic rclone; do
+  command -v "$bin" >/dev/null || echo "warning: optional runtime tool '$bin' not found in PATH"
+done
+'''
+
+[tasks.setup]
+description = "Install Go modules and frontend pnpm dependencies"
+run = '''
+mkdir -p "$GOTMPDIR"
+go mod download
+pnpm --dir frontend install --frozen-lockfile
+'''
+
+[tasks."build:frontend"]
+description = "Build React frontend assets into frontend/dist"
+sources = [
+  "frontend/src/**/*",
+  "frontend/index.html",
+  "frontend/package.json",
+  "frontend/pnpm-lock.yaml",
+  "frontend/tsconfig.json",
+  "frontend/vite.config.ts",
+  "locales/*.json",
+]
+outputs = ["frontend/dist/**/*"]
+run = '''
+test -d frontend/node_modules || pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend run build
+'''
+
+[tasks.build]
+description = "Build single GUI+CLI binary with embedded frontend and version ldflags"
+depends = ["doctor", "build:frontend"]
+run = '''
+mkdir -p "$GOTMPDIR" dist
+VERSION="${KURA_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)}"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+EXT="$(go env GOEXE)"
+LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${DATE}"
+if [ -n "${KURA_RELEASE_PUBLIC_KEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X main.releasePublicKey=${KURA_RELEASE_PUBLIC_KEY}"
+fi
+go build -ldflags "${LDFLAGS}" -o "dist/kura${EXT}" .
+echo "Built dist/kura${EXT} (${VERSION} / ${COMMIT})"
+'''
+
+[tasks."build:headless"]
+description = "Build pure-Go headless CLI binary (CGO_ENABLED=0, no GTK/WebKit or frontend required)"
+run = '''
+mkdir -p "$GOTMPDIR" dist
+VERSION="${KURA_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)}"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+EXT="$(go env GOEXE)"
+LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${DATE}"
+if [ -n "${KURA_RELEASE_PUBLIC_KEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X main.releasePublicKey=${KURA_RELEASE_PUBLIC_KEY}"
+fi
+CGO_ENABLED=0 go build -tags headless -ldflags "${LDFLAGS}" -o "dist/kura-headless${EXT}" .
+echo "Built dist/kura-headless${EXT} (${VERSION} / ${COMMIT})"
+'''
+
+[tasks.dev]
+description = "Start Vite+ dev server for frontend UI development"
+run = "pnpm --dir frontend run dev"
+
+[tasks.fmt]
+description = "Format Go (gofmt -s) and frontend (Oxfmt) source files"
+run = '''
+gofmt -s -w .
+pnpm --dir frontend run fmt
+'''
+
+[tasks."fmt:check"]
+description = "Verify Go and frontend code formatting"
+run = '''
+UNFORMATTED="$(gofmt -s -l .)"
+if [ -n "$UNFORMATTED" ]; then
+  echo "Unformatted Go files (run 'mise run fmt'):"
+  echo "$UNFORMATTED"
+  exit 1
+fi
+pnpm --dir frontend run fmt:check
+'''
+
+[tasks.lint]
+description = "Run Go vet, golangci-lint, frontend Oxlint, and TypeScript 7 typecheck"
+run = '''
+mkdir -p "$GOTMPDIR"
+go vet -tags headless ./...
+golangci-lint run ./...
+pnpm --dir frontend run lint
+pnpm --dir frontend run typecheck
+'''
+
+[tasks.test]
+description = "Run Go race tests and frontend unit tests"
+run = '''
+mkdir -p "$GOTMPDIR"
+go test -race -tags headless ./...
+pnpm --dir frontend run test
+'''
+
+[tasks.check]
+description = "Run all quality gates (fmt:check, lint, test, build:headless)"
+depends = ["fmt:check", "lint", "test", "build:headless"]
+
+[tasks.docs]
+description = "Assemble static documentation site into _site/ (matches GitHub Pages)"
+run = '''
+rm -rf _site
+mkdir -p _site/images
+cp -R website/. _site/
+cp -R docs/images/. _site/images/
+touch _site/.nojekyll
+echo "Assembled static docs in _site/"
+'''
+
+[tasks.clean]
+description = "Remove build artifacts, temporary directories, and caches"
+run = "rm -rf kura kura.exe kura-headless kura-headless.exe bin build dist _site .tmp coverage.out coverage.html frontend/dist"

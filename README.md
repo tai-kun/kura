@@ -65,21 +65,22 @@ sudo apt-get install -y restic rclone fuse3
 sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
 ```
 
-### ビルドと実行
+### ビルドと実行（mise 推奨）
+
+[`mise`](https://mise.jdx.dev/) を導入していれば、Go・Node.js・pnpm・`golangci-lint` の準備から単一バイナリの生成までワンコマンドで完結します。
 
 ```bash
-# フロントエンドのビルド
-cd frontend
-pnpm install --frozen-lockfile
-pnpm run build
-cd ..
+# ツール一式（Go / Node / pnpm / golangci-lint）を導入
+mise install
 
-# GUI + CLI 統合バイナリのビルド
-go build -o kura .
-./kura version
+# 依存パッケージを取得
+mise run setup
 
-# ヘッドレス CLI 専用ビルド（GTK/WebKit 不要）
-go build -tags headless -o kura-headless .
+# フロントエンド埋め込み済みの GUI + CLI 単一バイナリを生成（dist/kura）
+mise run build
+
+# ヘッドレス CLI 専用バイナリを生成（GTK/WebKit・フロントエンド不要、dist/kura-headless）
+mise run build:headless
 ```
 
 ### CLI サブコマンド
@@ -106,17 +107,18 @@ kura password-helper --profile work-docs --target local-ssd
 ## 開発・テスト
 
 ```bash
-# バックエンドテスト（競合検出・プロパティベーステスト含む）
-go test -race ./...
-go vet ./...
+# フォーマット・Lint・型検査・Go/Frontend テスト・ヘッドレスビルドを一括検証
+mise run check
 
-# フロントエンド検証（フォーマット・Lint・型検査・テスト・ビルド）
-cd frontend
-pnpm run fmt:check
-pnpm run lint
-pnpm run typecheck
-pnpm run test
-pnpm run build
+# 自動フォーマット（Go gofmt -s + Frontend Oxfmt）
+mise run fmt
+
+# 個別実行
+mise run lint
+mise run test
+mise run dev        # フロントエンド開発サーバー起動
+mise run doctor     # OS 依存パッケージ診断
+mise run docs       # GitHub Pages 向け静的サイト組み立て（_site/）
 ```
 
 詳細な設計仕様は [docs/spec.md](docs/spec.md) および [ドキュメントサイト](https://tai-kun.github.io/kura/) を参照してください。
