@@ -947,8 +947,8 @@ export function FirstRunWizardDialog(props: {
                       )}
                     </span>
                     <span className="field-count">
-                      {password.length.toLocaleString("ja-JP")} /{" "}
-                      {INPUT_LIMITS.passwordMaxLen.toLocaleString("ja-JP")}
+                      {password.length.toLocaleString(isJa ? "ja-JP" : "en-US")} /{" "}
+                      {INPUT_LIMITS.passwordMaxLen.toLocaleString(isJa ? "ja-JP" : "en-US")}
                     </span>
                   </div>
                   <div className="row-compact" style={{ marginTop: 8 }}>
@@ -960,7 +960,6 @@ export function FirstRunWizardDialog(props: {
                         <PopoverTrigger
                           className="split-btn-trigger"
                           aria-label={ui("パスワード生成設定", "Password generator settings")}
-                          title={ui("生成ルールを設定", "Generator settings")}
                         >
                           <SlidersIcon />
                         </PopoverTrigger>
@@ -1065,6 +1064,7 @@ export function FirstRunWizardDialog(props: {
                     </div>
                     <Button
                       type="button"
+                      aria-pressed={showPassword}
                       aria-label={
                         showPassword
                           ? ui("パスワードを隠す", "Hide password")
@@ -1073,7 +1073,7 @@ export function FirstRunWizardDialog(props: {
                       onClick={() => setShowPassword((prev) => !prev)}
                     >
                       {showPassword ? <EyeOffIcon /> : <EyeIcon />}
-                      {showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}
+                      <span>{showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}</span>
                     </Button>
                     <Button
                       type="button"
@@ -1370,6 +1370,7 @@ export function ConnectExistingDialog(props: {
                   <Button
                     type="button"
                     className="btn-compact"
+                    aria-pressed={showPassword}
                     aria-label={
                       showPassword
                         ? ui("パスワードを隠す", "Hide password")
@@ -1377,12 +1378,12 @@ export function ConnectExistingDialog(props: {
                     }
                     onClick={() => setShowPassword((prev) => !prev)}
                   >
-                    {showPassword ? <EyeOffIcon /> : <EyeIcon />}
-                    {showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}
+                    {showPassword ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+                    <span>{showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}</span>
                   </Button>
                   <span className="field-count">
-                    {password.length.toLocaleString("ja-JP")} /{" "}
-                    {INPUT_LIMITS.passwordMaxLen.toLocaleString("ja-JP")}
+                    {password.length.toLocaleString(isJa ? "ja-JP" : "en-US")} /{" "}
+                    {INPUT_LIMITS.passwordMaxLen.toLocaleString(isJa ? "ja-JP" : "en-US")}
                   </span>
                 </div>
               </Field>
