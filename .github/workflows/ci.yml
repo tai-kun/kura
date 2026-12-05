@@ -8,34 +8,65 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.head_ref || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Check Go formatting (gofmt -s)
+        run: |
+          UNFORMATTED="$(gofmt -s -l .)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+      - name: Install and run declscope, nilaway, and govulncheck
+        run: |
+          go install github.com/mpyw/declscope/cmd/declscope@v0.26.0
+          go install go.uber.org/nilaway/cmd/nilaway@latest
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go vet -tags headless -vettool="$(command -v declscope)" ./...
+          go vet -tags headless -vettool="$(command -v nilaway)" ./...
+          govulncheck -tags headless ./...
       - name: Install GTK4, WebKitGTK 6.0, restic, rclone, and fuse3
         run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
-      - name: Run Go tests with race detector
-        run: go test -race -v ./internal/... ./locales/...
-      - name: Prepare placeholder frontend assets for Go build check
+      - name: Run Go tests with race detector (headless + full)
+        run: |
+          go test -race -tags headless ./...
+          go test -race ./internal/... ./locales/...
+      - name: Prepare placeholder frontend assets for GUI build check
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - name: Build native Linux Wails v3 binary (GTK4 + WebKitGTK 6.0)
         run: go build -o /tmp/kura . && /tmp/kura version
-      - name: Cross-compile headless binary (Linux, macOS, Windows)
+      - name: Cross-compile pure-Go headless binary (Linux, macOS, Windows)
         run: |
-          GOOS=linux GOARCH=amd64 go build -tags headless ./...
-          GOOS=darwin GOARCH=arm64 go build -tags headless ./...
-          GOOS=windows GOARCH=amd64 go build -tags headless ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags headless .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags headless .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags headless .
       - name: Run go vet
-        run: go vet ./...
+        run: |
+          go vet -tags headless ./...
+          go vet ./...
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
@@ -43,9 +74,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.head_ref || github.ref }}
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
-          version: 12
+          version: 12.26.0
       - uses: actions/setup-node@v6
         with:
           node-version: "24"

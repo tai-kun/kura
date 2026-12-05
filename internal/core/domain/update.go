@@ -60,9 +60,9 @@ type BinaryStatus struct {
 
 type RcloneStatus struct {
 	BinaryStatus
-	GoVersion     string `json:"goVersion"`
-	PQTLSReady    bool   `json:"pqTlsReady"`
-	ConfigPath    string `json:"configPath"`
+	GoVersion  string `json:"goVersion"`
+	PQTLSReady bool   `json:"pqTlsReady"`
+	ConfigPath string `json:"configPath"`
 }
 
 type FuseStatus struct {

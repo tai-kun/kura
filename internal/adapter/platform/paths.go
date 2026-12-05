@@ -97,6 +97,7 @@ type Bundle struct {
 	AppInstaller     port.AppInstaller
 }
 
+//declscope:shared // shared locale detection helper used by OS factories
 func detectLocaleFromEnv() string {
 	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
 		val := strings.TrimSpace(os.Getenv(key))
@@ -114,6 +115,7 @@ func detectLocaleFromEnv() string {
 	return "en"
 }
 
+//declscope:shared // shared unit/lock key sanitizer used by OS factories
 func sanitizeKey(s string) string {
 	var b strings.Builder
 	for _, r := range s {

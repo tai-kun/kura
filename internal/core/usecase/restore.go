@@ -220,7 +220,9 @@ func (u *RestoreUseCase) UnmountSnapshot(mountID string) error {
 		return nil
 	}
 	err := tm.unmount()
-	_ = os.RemoveAll(tm.info.MountDir)
+	if err == nil {
+		_ = os.RemoveAll(tm.info.MountDir)
+	}
 	u.emitMounts()
 	return err
 }
@@ -237,8 +239,11 @@ func (u *RestoreUseCase) UnmountAll() error {
 
 	var firstErr error
 	for _, tm := range all {
-		if err := tm.unmount(); err != nil && firstErr == nil {
-			firstErr = err
+		if err := tm.unmount(); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		_ = os.RemoveAll(tm.info.MountDir)
 	}

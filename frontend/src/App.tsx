@@ -82,7 +82,9 @@ import type {
 } from "./types/kura";
 
 function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 B";
+  if (!bytes || bytes <= 0) {
+    return "0 B";
+  }
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
@@ -135,7 +137,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const [optimisticProfiles, applyOptimisticProfiles] = useOptimistic(
     store.profiles,
-    (_current: Profile[], next: Profile[]) => next,
+    (_current: Array<Profile>, next: Array<Profile>) => next,
   );
   const [optimisticMounts, applyOptimisticMounts] = useOptimistic(
     store.mounts,
@@ -152,16 +154,16 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const [restoreProfileId, setRestoreProfileId] = useState("");
   const [restoreTargetId, setRestoreTargetId] = useState("local");
-  const [snapshots, setSnapshots] = useState<SnapshotInfo[]>([]);
+  const [snapshots, setSnapshots] = useState<Array<SnapshotInfo>>([]);
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
   const [compareSnapshotId, setCompareSnapshotId] = useState("");
-  const [snapshotFiles, setSnapshotFiles] = useState<FileEntry[]>([]);
-  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const [snapshotFiles, setSnapshotFiles] = useState<Array<FileEntry>>([]);
+  const [selectedPaths, setSelectedPaths] = useState<Array<string>>([]);
   const [fileFilter, setFileFilter] = useState("");
   const [restoreDestDir, setRestoreDestDir] = useState("/tmp/kura-restore");
   const [overwriteMode, setOverwriteMode] = useState(false);
-  const [diffEntries, setDiffEntries] = useState<DiffEntry[]>([]);
+  const [diffEntries, setDiffEntries] = useState<Array<DiffEntry>>([]);
 
   const [logStatusFilter, setLogStatusFilter] = useState("");
   const [logOpFilter, setLogOpFilter] = useState("");
@@ -184,9 +186,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const formatActionError = useCallback(
     (err: unknown): string => {
-      if (err && typeof err === "object" && "code" in err) {
-        const ce = err as { code?: string; params?: Record<string, string | number> };
-        if (ce.code) return t(ce.code, ce.params);
+      if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
+        let params: Record<string, string | number> | undefined;
+        if ("params" in err && err.params && typeof err.params === "object") {
+          const collected: Record<string, string | number> = {};
+          for (const [k, v] of Object.entries(err.params)) {
+            if (typeof v === "string" || typeof v === "number") {
+              collected[k] = v;
+            }
+          }
+          params = collected;
+        }
+        return t(err.code, params);
       }
       return err instanceof Error ? err.message : String(err);
     },
@@ -197,8 +208,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     async (action: () => Promise<void>) => {
       try {
         await action();
-      } catch (err) {
-        setStoreBanner(formatActionError(err));
+      } catch (error) {
+        setStoreBanner(formatActionError(error));
       }
     },
     [formatActionError],
@@ -217,15 +228,21 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
-    if (!q) return snapshotFiles;
+    if (!q) {
+      return snapshotFiles;
+    }
     return snapshotFiles.filter((f) => f.path.toLowerCase().includes(q));
   }, [snapshotFiles, fileFilter]);
 
   const filteredRuns = useMemo(
     () =>
       store.runs.filter((r) => {
-        if (logStatusFilter && r.status !== logStatusFilter) return false;
-        if (logOpFilter && r.operation !== logOpFilter) return false;
+        if (logStatusFilter && r.status !== logStatusFilter) {
+          return false;
+        }
+        if (logOpFilter && r.operation !== logOpFilter) {
+          return false;
+        }
         return true;
       }),
     [store.runs, logStatusFilter, logOpFilter],
@@ -248,8 +265,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         setStoreProfiles(nextList);
         setSelectedProfileId(profile.id);
         setStoreBanner(`${profile.name} — ${t("profiles.save")}`);
-      } catch (err) {
-        setStoreBanner(formatActionError(err));
+      } catch (error) {
+        setStoreBanner(formatActionError(error));
       }
     });
   };
@@ -261,8 +278,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       try {
         await kuraApi.profile.remove(profileId);
         setStoreProfiles(nextList);
-      } catch (err) {
-        setStoreBanner(formatActionError(err));
+      } catch (error) {
+        setStoreBanner(formatActionError(error));
       }
     });
   };
@@ -286,8 +303,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       try {
         await kuraApi.profile.save(updatedProfile, "", false);
         setStoreProfiles(nextList);
-      } catch (err) {
-        setStoreBanner(formatActionError(err));
+      } catch (error) {
+        setStoreBanner(formatActionError(error));
       }
     });
   };
@@ -298,8 +315,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       try {
         await kuraApi.restore.unmountAll();
         setStoreMounts([]);
-      } catch (err) {
-        setStoreBanner(formatActionError(err));
+      } catch (error) {
+        setStoreBanner(formatActionError(error));
       }
     });
   };
@@ -321,19 +338,39 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const isJa = store.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
   const statusLabel = (st: string) => {
-    if (!isJa) return st;
-    if (st === "success") return "成功";
-    if (st === "warning") return "警告";
-    if (st === "failed") return "失敗";
-    if (st === "skipped") return "スキップ";
+    if (!isJa) {
+      return st;
+    }
+    if (st === "success") {
+      return "成功";
+    }
+    if (st === "warning") {
+      return "警告";
+    }
+    if (st === "failed") {
+      return "失敗";
+    }
+    if (st === "skipped") {
+      return "スキップ";
+    }
     return st;
   };
   const opLabel = (op: string) => {
-    if (!isJa) return op;
-    if (op === "backup") return "バックアップ";
-    if (op === "prune") return "古い履歴の整理";
-    if (op === "check") return "整合性チェック";
-    if (op === "restore") return "復元";
+    if (!isJa) {
+      return op;
+    }
+    if (op === "backup") {
+      return "バックアップ";
+    }
+    if (op === "prune") {
+      return "古い履歴の整理";
+    }
+    if (op === "check") {
+      return "整合性チェック";
+    }
+    if (op === "restore") {
+      return "復元";
+    }
     return op;
   };
   const activeJobCount = Object.keys(store.activeProgress).length;
@@ -343,7 +380,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       className="app-shell"
       value={tab}
       onValueChange={(next) => {
-        if (next) setTab(next as NavTab);
+        if (next) {
+          setTab(next);
+        }
       }}
     >
       <header className="top-nav">
@@ -386,7 +425,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           aria-label="Language"
           value={store.lang}
           onValueChange={(val) => {
-            if (val === "ja" || val === "en") changeStoreLanguage(val);
+            if (val === "ja" || val === "en") {
+              changeStoreLanguage(val);
+            }
           }}
         >
           <SegmentedControlIndicator />
@@ -627,7 +668,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   className="native-select"
                   aria-label="Restore profile"
                   value={effectiveRestoreProfileId}
-                  onChange={(e) => setRestoreProfileId(e.target.value)}
+                  onChange={(e) => {
+                    const nextProfileId = e.target.value;
+                    setRestoreProfileId(nextProfileId);
+                    const nextProf = optimisticProfiles.find((p) => p.id === nextProfileId);
+                    setRestoreTargetId(nextProf?.targets[0]?.id ?? "local");
+                    setSnapshots([]);
+                    setSelectedSnapshotId("");
+                    setCompareSnapshotId("");
+                    setSnapshotFiles([]);
+                    setSelectedPaths([]);
+                    setDiffEntries([]);
+                  }}
                 >
                   {optimisticProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -655,7 +707,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   disabled={!effectiveRestoreProfileId || loadingSnapshots}
                   onClick={() =>
                     void runSafe(async () => {
-                      if (!effectiveRestoreProfileId) return;
+                      if (!effectiveRestoreProfileId) {
+                        return;
+                      }
                       setLoadingSnapshots(true);
                       try {
                         setSnapshots(
@@ -802,6 +856,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
                   <div className="stack">
                     <Input
+                      aria-label={ui("ファイル名で絞り込み", "Filter files")}
                       placeholder={ui("ファイル名で絞り込み", "Filter files")}
                       value={fileFilter}
                       onChange={(e) => setFileFilter(e.target.value)}
@@ -1189,7 +1244,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     example="/tmp/kura-diag.zip"
                   />
                 </span>
-                <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+                <Input
+                  aria-label={t("diagnostics.export_zip")}
+                  value={diagOutPath}
+                  onChange={(e) => setDiagOutPath(e.target.value)}
+                />
                 <label className="toggle-label">
                   <Checkbox
                     checked={anonymizePaths}
@@ -1363,7 +1422,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   <PopoverClose
                     onClick={() =>
                       void runSafe(async () => {
-                        await kuraApi.update.skipVersion(store.updateStatus!.release!.version);
+                        const releaseVersion = store.updateStatus?.release?.version;
+                        if (releaseVersion) {
+                          await kuraApi.update.skipVersion(releaseVersion);
+                        }
                         await refreshKuraData();
                       })
                     }

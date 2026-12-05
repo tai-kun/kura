@@ -21,7 +21,7 @@ import type {
 
 interface WailsRuntime {
   Call?: {
-    ByName?: <T>(method: string, ...args: unknown[]) => Promise<T>;
+    ByName?: <T>(method: string, ...args: Array<unknown>) => Promise<T>;
   };
   Events?: {
     On?: <T>(eventName: string, cb: (ev: { data?: T } | T) => void) => () => void;
@@ -38,14 +38,16 @@ declare global {
 const SERVICE_PKG = "github.com/tai-kun/kura/internal/app/wails";
 
 function runtime(): WailsRuntime | undefined {
-  if (typeof window === "undefined") return undefined;
+  if (typeof window === "undefined") {
+    return undefined;
+  }
   return window.wails ?? window._wails;
 }
 
 async function callGo<T>(
   service: string,
   method: string,
-  args: unknown[],
+  args: Array<unknown>,
   fallback: () => T,
 ): Promise<T> {
   const rt = runtime();
@@ -55,15 +57,21 @@ async function callGo<T>(
   return fallback();
 }
 
+function isWrappedEvent<T>(ev: { data?: T } | T): ev is { data?: T } {
+  return typeof ev === "object" && ev !== null && "data" in ev;
+}
+
 export function onEvent<T>(eventName: string, handler: (payload: T) => void): () => void {
   const rt = runtime();
   if (rt?.Events?.On) {
     return rt.Events.On<T>(eventName, (ev) => {
-      if (ev && typeof ev === "object" && "data" in ev && ev.data !== undefined) {
-        handler(ev.data);
-      } else {
-        handler(ev as T);
+      if (isWrappedEvent(ev)) {
+        if (ev.data !== undefined) {
+          handler(ev.data);
+        }
+        return;
       }
+      handler(ev);
     });
   }
   return () => {};
@@ -74,9 +82,9 @@ export const embeddedCatalogs: Record<Language, Record<string, string>> = {
   ja: jaCatalog,
 };
 
-let fallbackProfiles: Profile[] = [];
-let fallbackRuns: RunRecord[] = [];
-let fallbackMounts: ActiveMount[] = [];
+let fallbackProfiles: Array<Profile> = [];
+let fallbackRuns: Array<RunRecord> = [];
+let fallbackMounts: Array<ActiveMount> = [];
 let fallbackUpdate: UpdateStatus = {
   currentVersion: "0.1.0",
   available: false,
@@ -88,7 +96,7 @@ let fallbackUpdate: UpdateStatus = {
 export const kuraApi = {
   profile: {
     list: () =>
-      callGo<Profile[]>("ProfileService", "ListProfiles", [], () => [...fallbackProfiles]),
+      callGo<Array<Profile>>("ProfileService", "ListProfiles", [], () => [...fallbackProfiles]),
     save: (profile: Profile, initialPassword: string, initRepo: boolean) =>
       callGo<Profile>("ProfileService", "SaveProfile", [profile, initialPassword, initRepo], () => {
         const idx = fallbackProfiles.findIndex((p) => p.id === profile.id);
@@ -213,21 +221,26 @@ export const kuraApi = {
       targetId?: string;
       status?: string;
       limit?: number;
-    }) => callGo<RunRecord[]>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
+    }) => callGo<Array<RunRecord>>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
   },
 
   restore: {
     listSnapshots: (profileId: string, targetId: string) =>
-      callGo<SnapshotInfo[]>("RestoreService", "ListSnapshots", [profileId, targetId], () => []),
+      callGo<Array<SnapshotInfo>>(
+        "RestoreService",
+        "ListSnapshots",
+        [profileId, targetId],
+        () => [],
+      ),
     listFiles: (profileId: string, targetId: string, snapshotId: string) =>
-      callGo<FileEntry[]>(
+      callGo<Array<FileEntry>>(
         "RestoreService",
         "ListFiles",
         [profileId, targetId, snapshotId],
         () => [],
       ),
     diff: (profileId: string, targetId: string, fromId: string, toId: string) =>
-      callGo<DiffEntry[]>(
+      callGo<Array<DiffEntry>>(
         "RestoreService",
         "DiffSnapshots",
         [profileId, targetId, fromId, toId],
@@ -238,7 +251,7 @@ export const kuraApi = {
       targetId: string,
       snapshotId: string,
       destDir: string,
-      includePaths: string[],
+      includePaths: Array<string>,
       overwrite: boolean,
     ) =>
       callGo<string>(
@@ -268,7 +281,9 @@ export const kuraApi = {
         fallbackMounts = [];
       }),
     listMounts: () =>
-      callGo<ActiveMount[]>("RestoreService", "ListActiveMounts", [], () => [...fallbackMounts]),
+      callGo<Array<ActiveMount>>("RestoreService", "ListActiveMounts", [], () => [
+        ...fallbackMounts,
+      ]),
   },
 
   system: {
@@ -336,8 +351,8 @@ export const kuraApi = {
   events: {
     onBackupProgress: (cb: (p: Progress) => void) => onEvent<Progress>("backup:progress", cb),
     onBackupCompleted: (cb: (rec: RunRecord) => void) => onEvent<RunRecord>("backup:completed", cb),
-    onMountChanged: (cb: (mounts: ActiveMount[]) => void) =>
-      onEvent<ActiveMount[]>("mount:changed", cb),
+    onMountChanged: (cb: (mounts: Array<ActiveMount>) => void) =>
+      onEvent<Array<ActiveMount>>("mount:changed", cb),
     onUpdateAvailable: (cb: (info: ReleaseInfo) => void) =>
       onEvent<ReleaseInfo>("update:available", cb),
   },
@@ -346,7 +361,7 @@ export const kuraApi = {
 export function createDefaultProfile(
   id: string,
   name: string,
-  paths: string[],
+  paths: Array<string>,
   repoPath: string,
   mountPoint = "",
   markerFile = ".kura-target",
@@ -442,5 +457,18 @@ export function createDefaultProfile(
         },
       },
     ],
+  };
+}
+
+export function resetFallbackApiForTest(): void {
+  fallbackProfiles = [];
+  fallbackRuns = [];
+  fallbackMounts = [];
+  fallbackUpdate = {
+    currentVersion: "0.1.0",
+    available: false,
+    skipped: false,
+    checkEnabled: true,
+    installMode: "user_binary",
   };
 }

@@ -207,7 +207,7 @@ func (st *scanState) walkDir(
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		st.result.SkippedPaths = append(st.result.SkippedPaths, dirPath)
-		return false, nil
+		return false, nil //nolint:nilerr // unreadable paths are recorded in skippedPaths
 	}
 
 	hasIncludedDescendant := false

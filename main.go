@@ -2,13 +2,12 @@ package main
 
 import (
 	"context"
-	"embed"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/tai-kun/kura/internal/adapter/destination"
@@ -25,14 +24,11 @@ import (
 )
 
 var (
-	version   = "0.1.0"
-	commit    = "dev"
+	version          = "0.1.0"
+	commit           = "dev"
 	buildDate        = "unknown"
 	releasePublicKey = ""
 )
-
-//go:embed all:frontend/dist
-var embeddedFrontend embed.FS
 
 type tomlProfileCodec struct{}
 
@@ -51,6 +47,26 @@ type activeGuards struct {
 
 func (g activeGuards) ActiveJobCount() int   { return g.backup.ActiveJobCount() }
 func (g activeGuards) ActiveMountCount() int { return len(g.restore.ListActiveMounts()) }
+
+func init() {
+	if commit != "dev" && buildDate != "unknown" {
+		return
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				if commit == "dev" && len(s.Value) >= 7 {
+					commit = s.Value[:7]
+				}
+			case "vcs.time":
+				if buildDate == "unknown" && s.Value != "" {
+					buildDate = s.Value
+				}
+			}
+		}
+	}
+}
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -72,7 +88,7 @@ func run(args []string) int {
 		_ = os.MkdirAll(plat.Paths.StateDir, 0o700)
 		logPath := filepath.Join(plat.Paths.StateDir, "kura.jsonl")
 		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			defer lf.Close()
+			defer func() { _ = lf.Close() }()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(lf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		}
 	}
@@ -88,7 +104,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "failed to open history store: %v\n", err)
 		return 1
 	}
-	defer historyStore.Close()
+	defer func() { _ = historyStore.Close() }()
 
 	translator, err := i18n.NewEmbeddedTranslator()
 	if err != nil {
@@ -111,17 +127,17 @@ func run(args []string) int {
 	eventBridge := &wailsapp.EventBridge{}
 
 	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
-		ConfigStore: configStore,
-		History:     historyStore,
-		Registry:    registry,
-		Engine:      resticEng,
-		Locker:      plat.ProcessLocker,
-		Inspector:   plat.ProcessInspector,
-		Notifier:    plat.Notifier,
-		Translator:  translator,
-		Locale:      plat.LocaleDetector,
-		Events:      eventBridge,
-		Scanner:     scanner.New(),
+		ConfigStore:  configStore,
+		History:      historyStore,
+		Registry:     registry,
+		Engine:       resticEng,
+		Locker:       plat.ProcessLocker,
+		Inspector:    plat.ProcessInspector,
+		Notifier:     plat.Notifier,
+		Translator:   translator,
+		Locale:       plat.LocaleDetector,
+		Events:       eventBridge,
+		Scanner:      scanner.New(),
 		BinaryPath:   binaryPath,
 		ProfileCodec: tomlProfileCodec{},
 	})
@@ -194,7 +210,7 @@ func run(args []string) int {
 		Update:  wailsapp.NewUpdateService(updateUC),
 	}
 
-	distFS, err := fs.Sub(embeddedFrontend, "frontend/dist")
+	distFS, err := loadFrontendAssets()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load embedded frontend assets: %v\n", err)
 		return 1

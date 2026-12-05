@@ -165,11 +165,11 @@ type RestoreRequest struct {
 }
 
 type ActiveMount struct {
-	ID         string    `json:"id"`
-	ProfileID  string    `json:"profileId"`
-	TargetID   string    `json:"targetId"`
-	MountDir   string    `json:"mountDir"`
-	MountedAt  time.Time `json:"mountedAt"`
+	ID        string    `json:"id"`
+	ProfileID string    `json:"profileId"`
+	TargetID  string    `json:"targetId"`
+	MountDir  string    `json:"mountDir"`
+	MountedAt time.Time `json:"mountedAt"`
 }
 
 type DryRunTreeNode struct {

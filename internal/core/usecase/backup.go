@@ -20,24 +20,24 @@ import (
 
 // BackupUseCase coordinates backups, dry-runs, auto-unlock, retries, and cancellation.
 type BackupUseCase struct {
-	configStore port.ConfigStore
-	history     port.HistoryStore
-	registry    port.DestinationRegistry
-	engine      port.SnapshotEngine
-	locker      port.ProcessLocker
-	inspector   port.ProcessInspector
-	notifier    port.Notifier
-	translator  port.Translator
-	locale      port.LocaleDetector
-	events      port.EventSink
-	scanner     *scanner.Scanner
+	configStore  port.ConfigStore
+	history      port.HistoryStore
+	registry     port.DestinationRegistry
+	engine       port.SnapshotEngine
+	locker       port.ProcessLocker
+	inspector    port.ProcessInspector
+	notifier     port.Notifier
+	translator   port.Translator
+	locale       port.LocaleDetector
+	events       port.EventSink
+	scanner      *scanner.Scanner
 	binaryPath   string
 	profileCodec ProfileCodec
-	nowFn       func() time.Time
-	sleepFn     func(ctx context.Context, d time.Duration) error
+	nowFn        func() time.Time
+	sleepFn      func(ctx context.Context, d time.Duration) error
 
-	breakers      *resilience.KeyedBreakers
-	maxRetryTime  time.Duration
+	breakers     *resilience.KeyedBreakers
+	maxRetryTime time.Duration
 
 	mu            sync.Mutex
 	activeRuns    map[string]context.CancelFunc
@@ -47,17 +47,17 @@ type BackupUseCase struct {
 
 // BackupDeps groups dependencies injected into BackupUseCase.
 type BackupDeps struct {
-	ConfigStore port.ConfigStore
-	History     port.HistoryStore
-	Registry    port.DestinationRegistry
-	Engine      port.SnapshotEngine
-	Locker      port.ProcessLocker
-	Inspector   port.ProcessInspector
-	Notifier    port.Notifier
-	Translator  port.Translator
-	Locale      port.LocaleDetector
-	Events      port.EventSink
-	Scanner     *scanner.Scanner
+	ConfigStore  port.ConfigStore
+	History      port.HistoryStore
+	Registry     port.DestinationRegistry
+	Engine       port.SnapshotEngine
+	Locker       port.ProcessLocker
+	Inspector    port.ProcessInspector
+	Notifier     port.Notifier
+	Translator   port.Translator
+	Locale       port.LocaleDetector
+	Events       port.EventSink
+	Scanner      *scanner.Scanner
 	BinaryPath   string
 	ProfileCodec ProfileCodec
 }
@@ -73,21 +73,21 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		bin = "kura"
 	}
 	return &BackupUseCase{
-		configStore: deps.ConfigStore,
-		history:     deps.History,
-		registry:    deps.Registry,
-		engine:      deps.Engine,
-		locker:      deps.Locker,
-		inspector:   deps.Inspector,
-		notifier:    deps.Notifier,
-		translator:  deps.Translator,
-		locale:      deps.Locale,
-		events:      deps.Events,
-		scanner:     sc,
-		binaryPath:   bin,
-		profileCodec: deps.ProfileCodec,
-		nowFn:       func() time.Time { return time.Now().UTC() },
-		sleepFn:     sleepWithContext,
+		configStore:   deps.ConfigStore,
+		history:       deps.History,
+		registry:      deps.Registry,
+		engine:        deps.Engine,
+		locker:        deps.Locker,
+		inspector:     deps.Inspector,
+		notifier:      deps.Notifier,
+		translator:    deps.Translator,
+		locale:        deps.Locale,
+		events:        deps.Events,
+		scanner:       sc,
+		binaryPath:    bin,
+		profileCodec:  deps.ProfileCodec,
+		nowFn:         func() time.Time { return time.Now().UTC() },
+		sleepFn:       sleepWithContext,
 		breakers:      resilience.NewKeyedBreakers(3, 60*time.Second),
 		maxRetryTime:  15 * time.Minute,
 		activeRuns:    make(map[string]context.CancelFunc),
@@ -431,6 +431,7 @@ func (u *BackupUseCase) executeWithRecovery(
 			if unlockErr := u.trySafeAutoUnlock(ctx, spec, passwordCmd, recCfg.AutoUnlockStaleMinutes); unlockErr != nil {
 				return unlockErr
 			}
+			attempt--
 			continue
 		}
 
@@ -585,7 +586,7 @@ func computeBackoff(base time.Duration, attempt int) time.Duration {
 	if d > maxBackoff {
 		d = maxBackoff
 	}
-	jitter := time.Duration(rand.Float64() * float64(d) * 0.25)
+	jitter := time.Duration(rand.Float64() * float64(d) * 0.25) //nolint:gosec // non-cryptographic retry backoff jitter
 	return d + jitter
 }
 

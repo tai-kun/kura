@@ -1,3 +1,5 @@
+//declscope:namespace backup
+
 package usecase
 
 import (
@@ -62,10 +64,12 @@ type stubProvider struct {
 	preflightErr error
 }
 
-func (p stubProvider) Type() string                                { return "local" }
-func (p stubProvider) DisplayNameKey() string                      { return "provider.local.name" }
-func (p stubProvider) Capabilities() port.DestinationCapabilities  { return port.DestinationCapabilities{} }
-func (p stubProvider) ValidateOptions(map[string]any) error        { return nil }
+func (p stubProvider) Type() string           { return "local" }
+func (p stubProvider) DisplayNameKey() string { return "provider.local.name" }
+func (p stubProvider) Capabilities() port.DestinationCapabilities {
+	return port.DestinationCapabilities{}
+}
+func (p stubProvider) ValidateOptions(map[string]any) error                 { return nil }
 func (p stubProvider) Preflight(context.Context, domain.TargetConfig) error { return p.preflightErr }
 func (p stubProvider) ResolveRepo(context.Context, domain.TargetConfig) (port.RepoSpec, error) {
 	return port.RepoSpec{URI: "/tmp/repo"}, nil
@@ -74,7 +78,9 @@ func (p stubProvider) ResolveRepo(context.Context, domain.TargetConfig) (port.Re
 type stubRegistry struct{ provider port.DestinationProvider }
 
 func (r stubRegistry) Get(string) (port.DestinationProvider, bool) { return r.provider, true }
-func (r stubRegistry) List() []port.DestinationProvider            { return []port.DestinationProvider{r.provider} }
+func (r stubRegistry) List() []port.DestinationProvider {
+	return []port.DestinationProvider{r.provider}
+}
 
 type stubLocker struct{ err error }
 
@@ -90,16 +96,16 @@ type stubInspector struct {
 	alive map[int]bool
 }
 
-func (i stubInspector) Hostname() (string, error) { return i.host, nil }
+func (i stubInspector) Hostname() (string, error)   { return i.host, nil }
 func (i stubInspector) IsProcessAlive(pid int) bool { return i.alive[pid] }
 
 type mockEngine struct {
-	backupErrs    []error
-	backupCalls   int
-	locks         []domain.LockInfo
-	unlockCalled  int
-	checkSubsets  []string
-	forgetCalled  int
+	backupErrs   []error
+	backupCalls  int
+	locks        []domain.LockInfo
+	unlockCalled int
+	checkSubsets []string
+	forgetCalled int
 }
 
 func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error { return nil }
@@ -341,7 +347,10 @@ func TestDiagnostics_RedactsSecretsAndAnonymizesPaths(t *testing.T) {
 	var runsContent string
 	for _, f := range zr.File {
 		if f.Name == "recent_runs.json" {
-			rc, _ := f.Open()
+			rc, openErr := f.Open()
+			if openErr != nil || rc == nil {
+				t.Fatalf("open zip entry: err=%v", openErr)
+			}
 			b, _ := io.ReadAll(rc)
 			_ = rc.Close()
 			runsContent = string(b)

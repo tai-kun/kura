@@ -928,22 +928,29 @@ func isMountReady(mountDir string) bool {
 }
 
 func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error {
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("fusermount3", "-u", mountDir).Run()
-	} else if runtime.GOOS == "darwin" {
-		_ = exec.Command("umount", mountDir).Run()
+	var unmountErr error
+	switch runtime.GOOS {
+	case "linux":
+		unmountErr = exec.Command("fusermount3", "-u", mountDir).Run()
+	case "darwin":
+		unmountErr = exec.Command("umount", mountDir).Run()
 	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
 	select {
-	case <-doneCh:
+	case err := <-doneCh:
+		if unmountErr != nil && err != nil {
+			return unmountErr
+		}
 		return nil
 	case <-time.After(3 * time.Second):
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		<-doneCh
-		return nil
+		if err := <-doneCh; err != nil && unmountErr == nil {
+			return err
+		}
+		return unmountErr
 	}
 }

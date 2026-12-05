@@ -39,6 +39,12 @@ func ParseRcloneVersion(output, godebug string) (rcloneVer, goVer string, pqTLSR
 
 // WriteGDriveRemote safely writes or updates a Google Drive remote in the isolated 0600 rclone.conf.
 func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret string) error {
+	if strings.ContainsAny(remoteName, "\r\n[]") ||
+		strings.ContainsAny(clientID, "\r\n") ||
+		strings.ContainsAny(clientSecret, "\r\n") ||
+		strings.ContainsAny(tokenJSON, "\r\n") {
+		return fmt.Errorf("invalid control characters in rclone remote configuration")
+	}
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		return err
 	}

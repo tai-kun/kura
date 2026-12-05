@@ -66,6 +66,7 @@ func (p *LocalProvider) ResolveRepo(_ context.Context, target domain.TargetConfi
 	}, nil
 }
 
+//declscope:shared // shared option extractor across destination providers
 func stringOpt(opts map[string]any, key string) string {
 	if opts == nil {
 		return ""

@@ -1,3 +1,5 @@
+//declscope:namespace backup
+
 package usecase
 
 import (

@@ -4,12 +4,12 @@ export type TargetMode = "read_write" | "restore_only";
 export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
 
 export interface SelectionConfig {
-  paths: string[];
+  paths: Array<string>;
   respectGitignore: boolean;
   includeGitDir: boolean;
   useGlobalGitignore: boolean;
-  include: string[];
-  exclude: string[];
+  include: Array<string>;
+  exclude: Array<string>;
 }
 
 export interface RetentionConfig {
@@ -44,7 +44,7 @@ export interface TargetConfig {
   passwordKeyringKey: string;
   inheritSelection?: boolean;
   inheritRetention?: boolean;
-  options: Record<string, unknown>;
+  options: Record<string, string | number | boolean>;
   selection: SelectionConfig;
   retention: RetentionConfig;
   maintenance: MaintenanceConfig;
@@ -56,7 +56,7 @@ export interface Profile {
   name: string;
   enabled: boolean;
   embedConfigInRepo: boolean;
-  targets: TargetConfig[];
+  targets: Array<TargetConfig>;
 }
 
 export interface RunRecord {
@@ -76,7 +76,7 @@ export interface RunRecord {
   bytesProcessed: number;
   skippedCount: number;
   errorCode?: string;
-  errorParams?: Record<string, unknown>;
+  errorParams?: Record<string, string | number | boolean>;
   detailLog?: string;
 }
 
@@ -97,8 +97,8 @@ export interface SnapshotInfo {
   time: string;
   hostname: string;
   username: string;
-  paths: string[];
-  tags: string[];
+  paths: Array<string>;
+  tags: Array<string>;
   size?: number;
 }
 
@@ -132,20 +132,20 @@ export interface DryRunTreeNode {
   included: boolean;
   reason: string;
   size: number;
-  children?: DryRunTreeNode[];
+  children?: Array<DryRunTreeNode>;
 }
 
 export interface DryRunScanResult {
-  includedFiles: string[];
+  includedFiles: Array<string>;
   excludedCount: number;
-  skippedPaths: string[];
+  skippedPaths: Array<string>;
   totalBytes: number;
-  tree: DryRunTreeNode[];
+  tree: Array<DryRunTreeNode>;
 }
 
 export interface ForgetResult {
-  keptSnapshots: SnapshotInfo[];
-  removedSnapshots: SnapshotInfo[];
+  keptSnapshots: Array<SnapshotInfo>;
+  removedSnapshots: Array<SnapshotInfo>;
   guardTriggered: boolean;
 }
 
@@ -204,7 +204,7 @@ export interface RecoverySheet {
   targetId: string;
   targetType: string;
   repoUri: string;
-  commands: string[];
+  commands: Array<string>;
   markdown: string;
 }
 
@@ -216,5 +216,5 @@ export interface PathRemapItem {
 
 export interface ImportPreview {
   profile: Profile;
-  missingPaths: PathRemapItem[];
+  missingPaths: Array<PathRemapItem>;
 }

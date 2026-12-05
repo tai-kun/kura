@@ -1,7 +1,8 @@
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 interface VirtualListProps<T> {
-  items: readonly T[];
+  items: ReadonlyArray<T>;
   itemHeight: number;
   viewportHeight: number;
   overscan?: number;
@@ -23,16 +24,21 @@ export function VirtualList<T>({
   const rafRef = useRef<number | null>(null);
   const pendingTopRef = useRef(0);
 
-  const totalHeight = items.length * itemHeight;
-  const visibleCount = Math.ceil(viewportHeight / itemHeight);
-  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  const safeItemHeight = Math.max(1, itemHeight);
+  const totalHeight = items.length * safeItemHeight;
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
+  const visibleCount = Math.ceil(viewportHeight / safeItemHeight);
+  const startIndex = Math.max(0, Math.floor(effectiveScrollTop / safeItemHeight) - overscan);
   const endIndex = Math.min(items.length, startIndex + visibleCount + overscan * 2);
-  const offsetY = startIndex * itemHeight;
+  const offsetY = startIndex * safeItemHeight;
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     // Batch DOM read via requestAnimationFrame and avoid interleaved style writes to prevent layout thrashing.
     pendingTopRef.current = e.currentTarget.scrollTop;
-    if (rafRef.current !== null) return;
+    if (rafRef.current !== null) {
+      return;
+    }
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       setScrollTop(pendingTopRef.current);
@@ -42,10 +48,11 @@ export function VirtualList<T>({
   return (
     <div
       role="list"
+      tabIndex={0}
       aria-label={ariaLabel}
       onScroll={handleScroll}
       style={{
-        height: Math.min(viewportHeight, Math.max(itemHeight, totalHeight)),
+        height: Math.min(viewportHeight, Math.max(safeItemHeight, totalHeight)),
         overflowY: "auto",
         position: "relative",
         contain: "strict",
@@ -67,8 +74,10 @@ export function VirtualList<T>({
               <div
                 key={getKey(item, index)}
                 role="listitem"
+                aria-setsize={items.length}
+                aria-posinset={index + 1}
                 style={{
-                  height: itemHeight,
+                  height: safeItemHeight,
                   display: "flex",
                   alignItems: "center",
                   overflow: "hidden",
