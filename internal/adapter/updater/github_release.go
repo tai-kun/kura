@@ -18,6 +18,7 @@ import (
 	"aead.dev/minisign"
 
 	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/resilience"
 )
 
 // GitHubReleaseSource fetches releases from GitHub and enforces SHA256SUMS + minisig dual verification.
@@ -27,6 +28,7 @@ type GitHubReleaseSource struct {
 	publicKey  string
 	apiBaseURL string
 	httpClient *http.Client
+	breaker    *resilience.CircuitBreaker
 }
 
 // NewGitHubReleaseSource creates a GitHubReleaseSource for owner/repo verified against publicKey.
@@ -37,6 +39,7 @@ func NewGitHubReleaseSource(owner, repo, publicKey string) *GitHubReleaseSource 
 		publicKey:  publicKey,
 		apiBaseURL: "https://api.github.com",
 		httpClient: &http.Client{Timeout: 2 * time.Minute},
+		breaker:    resilience.NewCircuitBreaker(3, time.Minute),
 	}
 }
 
@@ -54,6 +57,16 @@ type ghReleaseResponse struct {
 
 // Latest fetches the latest GitHub release metadata.
 func (s *GitHubReleaseSource) Latest(ctx context.Context) (domain.ReleaseInfo, error) {
+	var out domain.ReleaseInfo
+	err := s.breaker.Execute(func() error {
+		var callErr error
+		out, callErr = s.fetchLatest(ctx)
+		return callErr
+	})
+	return out, err
+}
+
+func (s *GitHubReleaseSource) fetchLatest(ctx context.Context) (domain.ReleaseInfo, error) {
 	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest", strings.TrimRight(s.apiBaseURL, "/"), s.owner, s.repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

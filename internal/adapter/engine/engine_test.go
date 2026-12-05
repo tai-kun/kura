@@ -183,3 +183,23 @@ func TestResticEngine_EndToEnd(t *testing.T) {
 		t.Fatalf("Check failed: %+v err=%v", chk, err)
 	}
 }
+
+func TestBuildResticEnv_MinimizesBlastRadius(t *testing.T) {
+	// Arrange
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "should-never-leak")
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_leak")
+	spec := port.RepoSpec{
+		URI: "/mnt/backup/repo",
+		Env: map[string]string{"RCLONE_CONFIG": "/home/u/.config/kura/rclone.conf"},
+	}
+
+	// Act
+	env := buildResticEnv(spec)
+
+	// Assert
+	for _, kv := range env {
+		if kv == "AWS_SECRET_ACCESS_KEY=should-never-leak" || kv == "GITHUB_TOKEN=ghp_secret_leak" {
+			t.Fatalf("unrelated host secret leaked into restic subprocess: %s", kv)
+		}
+	}
+}

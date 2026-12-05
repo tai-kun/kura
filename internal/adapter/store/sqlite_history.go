@@ -348,3 +348,40 @@ func nullStr(s string) sql.NullString {
 	}
 	return sql.NullString{String: s, Valid: true}
 }
+
+// AdvanceCursor performs a linearizable read-modify-write update on a cursor using BEGIN IMMEDIATE.
+func (s *SQLiteHistoryStore) AdvanceCursor(ctx context.Context, key string, computeNext func(prev string) string) (string, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return "", err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	var prev string
+	err = conn.QueryRowContext(ctx, "SELECT value FROM cursors WHERE key = ?", key).Scan(&prev)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	next := computeNext(prev)
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO cursors (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+	`, key, next, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return "", err
+	}
+	committed = true
+	return next, nil
+}

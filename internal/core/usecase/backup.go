@@ -14,6 +14,7 @@ import (
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/resilience"
 	"github.com/tai-kun/kura/internal/core/scanner"
 )
 
@@ -35,8 +36,13 @@ type BackupUseCase struct {
 	nowFn       func() time.Time
 	sleepFn     func(ctx context.Context, d time.Duration) error
 
-	mu         sync.Mutex
-	activeRuns map[string]context.CancelFunc
+	breakers      *resilience.KeyedBreakers
+	maxRetryTime  time.Duration
+
+	mu            sync.Mutex
+	activeRuns    map[string]context.CancelFunc
+	activeTargets map[string]struct{}
+	idempotentRes map[string]domain.RunRecord
 }
 
 // BackupDeps groups dependencies injected into BackupUseCase.
@@ -82,7 +88,11 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		profileCodec: deps.ProfileCodec,
 		nowFn:       func() time.Time { return time.Now().UTC() },
 		sleepFn:     sleepWithContext,
-		activeRuns:  make(map[string]context.CancelFunc),
+		breakers:      resilience.NewKeyedBreakers(3, 60*time.Second),
+		maxRetryTime:  15 * time.Minute,
+		activeRuns:    make(map[string]context.CancelFunc),
+		activeTargets: make(map[string]struct{}),
+		idempotentRes: make(map[string]domain.RunRecord),
 	}
 }
 
@@ -115,6 +125,25 @@ func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Con
 		delete(u.activeRuns, runID)
 		u.mu.Unlock()
 	}
+}
+
+// RunBackupWithKey guarantees idempotency: repeated calls with the same completed idempotencyKey return the recorded result.
+func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource, idempotencyKey string) (domain.RunRecord, error) {
+	if idempotencyKey != "" {
+		u.mu.Lock()
+		if prev, ok := u.idempotentRes[idempotencyKey]; ok {
+			u.mu.Unlock()
+			return prev, nil
+		}
+		u.mu.Unlock()
+	}
+	rec, err := u.RunBackup(ctx, profileID, targetID, trigger)
+	if err == nil && idempotencyKey != "" {
+		u.mu.Lock()
+		u.idempotentRes[idempotencyKey] = rec
+		u.mu.Unlock()
+	}
+	return rec, err
 }
 
 // RunBackup executes a full backup + lightweight forget cycle for a profile target.
@@ -154,6 +183,12 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		Status:        domain.RunStatusRunning,
 		StartedAt:     startedAt,
 	}
+
+	targetKey := fmt.Sprintf("%s:%s", profileID, targetID)
+	if !u.acquireInProcessTarget(targetKey) {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": targetKey}))
+	}
+	defer u.releaseInProcessTarget(targetKey)
 
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
@@ -368,9 +403,24 @@ func (u *BackupUseCase) executeWithRecovery(
 		baseDelay = 5 * time.Second
 	}
 
+	breaker := u.breakers.Get(spec.URI)
+	deadline := u.nowFn().Add(u.maxRetryTime)
 	unlockedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		err := fn(ctx)
+		if u.maxRetryTime > 0 && u.nowFn().After(deadline) {
+			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
+		}
+		var err error
+		cbErr := breaker.Execute(func() error {
+			err = fn(ctx)
+			if domain.ErrorCode(err) == domain.ErrCodeEngineTransient {
+				return err
+			}
+			return nil
+		})
+		if errors.Is(cbErr, resilience.ErrCircuitOpen) {
+			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cbErr, map[string]any{"detail": "circuit breaker open for target"})
+		}
 		if err == nil {
 			return nil
 		}
@@ -573,4 +623,20 @@ func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (s
 		return "", func() {}, err
 	}
 	return metaPath, cleanup, nil
+}
+
+func (u *BackupUseCase) acquireInProcessTarget(key string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if _, exists := u.activeTargets[key]; exists {
+		return false
+	}
+	u.activeTargets[key] = struct{}{}
+	return true
+}
+
+func (u *BackupUseCase) releaseInProcessTarget(key string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.activeTargets, key)
 }

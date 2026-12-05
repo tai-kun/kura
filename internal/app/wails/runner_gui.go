@@ -5,6 +5,8 @@ package wailsapp
 import (
 	"context"
 	"io/fs"
+	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -23,15 +25,31 @@ func init() {
 
 // EventBridge forwards core domain events to the Wails v3 typed event bus.
 type EventBridge struct {
-	app *application.App
+	app          *application.App
+	mu           sync.Mutex
+	lastProgress map[string]time.Time
 }
 
 var _ port.EventSink = (*EventBridge)(nil)
 
 func (b *EventBridge) EmitBackupProgress(p domain.Progress) {
-	if b.app != nil {
-		b.app.Event.Emit("backup:progress", p)
+	if b.app == nil {
+		return
 	}
+	// Apply 100ms per-run backpressure throttle so rapid engine status lines never flood the WebView.
+	key := p.ProfileID + ":" + p.TargetID
+	now := time.Now()
+	b.mu.Lock()
+	if b.lastProgress == nil {
+		b.lastProgress = make(map[string]time.Time)
+	}
+	if prev, ok := b.lastProgress[key]; ok && p.Percent < 100 && now.Sub(prev) < 100*time.Millisecond {
+		b.mu.Unlock()
+		return
+	}
+	b.lastProgress[key] = now
+	b.mu.Unlock()
+	b.app.Event.Emit("backup:progress", p)
 }
 
 func (b *EventBridge) EmitBackupCompleted(rec domain.RunRecord) {

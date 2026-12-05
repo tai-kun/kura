@@ -125,3 +125,43 @@ func TestSQLiteHistoryStore_ConcurrentWALReadWrite(t *testing.T) {
 		t.Fatalf("unexpected update cache: %+v (err=%v)", gotCache, err)
 	}
 }
+
+func TestSQLiteHistoryStore_LinearizableAdvanceCursor(t *testing.T) {
+	// Arrange
+	dbPath := filepath.Join(t.TempDir(), "linear.db")
+	ctx := context.Background()
+	st, err := NewSQLiteHistoryStore(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer st.Close()
+
+	// Act: 10 concurrent increments via BEGIN IMMEDIATE must never lose an update
+	var wg sync.WaitGroup
+	errCh := make(chan error, 10)
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := st.AdvanceCursor(ctx, "counter", func(prev string) string {
+				n := 0
+				_, _ = fmt.Sscanf(prev, "%d", &n)
+				return fmt.Sprintf("%d", n+1)
+			})
+			if err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	// Assert
+	for err := range errCh {
+		t.Fatalf("AdvanceCursor failed: %v", err)
+	}
+	finalVal, err := st.GetCursor(ctx, "counter")
+	if err != nil || finalVal != "10" {
+		t.Fatalf("expected linearizable final counter 10, got %q (err=%v)", finalVal, err)
+	}
+}

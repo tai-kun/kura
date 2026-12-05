@@ -269,8 +269,8 @@ func ValidateConfig(cfg domain.AppConfig, registry port.DestinationRegistry) err
 
 // ValidateProfile validates a single profile and all of its targets.
 func ValidateProfile(p domain.Profile, registry port.DestinationRegistry) error {
-	if strings.TrimSpace(p.ID) == "" {
-		return invalidConfig("profile.id", "profile id is required")
+	if _, err := domain.ParseProfileID(p.ID); err != nil {
+		return err
 	}
 	if strings.TrimSpace(p.Name) == "" {
 		return invalidConfig("profile.name", "profile name is required")
@@ -282,8 +282,8 @@ func ValidateProfile(p domain.Profile, registry port.DestinationRegistry) error 
 	primaryCount := 0
 	seenTargets := make(map[string]struct{}, len(p.Targets))
 	for _, t := range p.Targets {
-		if strings.TrimSpace(t.ID) == "" {
-			return invalidConfig("target.id", "target id is required")
+		if _, err := domain.ParseTargetID(t.ID); err != nil {
+			return err
 		}
 		if _, dup := seenTargets[t.ID]; dup {
 			return invalidConfig("target.id", fmt.Sprintf("duplicate target id %q", t.ID))
@@ -322,20 +322,12 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 	}
 
 	if resolved.Mode == domain.TargetModeReadWrite && resolved.Enabled {
-		if resolved.Retention.MinKeepGuard < 1 {
-			return domain.NewCodedError(domain.ErrCodeMinKeepGuard, map[string]any{
-				"profile_id": p.ID,
-				"target_id":  t.ID,
-			})
+		if _, err := domain.ParseRetention(resolved.Retention, p.ID, t.ID); err != nil {
+			return err
 		}
-		totalKeep := resolved.Retention.KeepLast + resolved.Retention.KeepDaily +
-			resolved.Retention.KeepWeekly + resolved.Retention.KeepMonthly
-		if totalKeep < resolved.Retention.MinKeepGuard {
-			return domain.NewCodedError(domain.ErrCodeMinKeepGuard, map[string]any{
-				"profile_id": p.ID,
-				"target_id":  t.ID,
-			})
-		}
+	}
+	if _, err := domain.ParseReadDataSubset(t.Maintenance.CheckReadDataSubset); err != nil {
+		return err
 	}
 
 	if t.Recovery.AutoUnlockStaleMinutes < 0 ||

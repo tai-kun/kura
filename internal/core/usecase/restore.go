@@ -127,8 +127,12 @@ func (u *RestoreUseCase) RestoreFiles(
 		return "", err
 	}
 
+	safeDest, err := domain.ParseSafeRestoreDir(destDir)
+	if err != nil {
+		return "", err
+	}
 	now := u.nowFn()
-	actualDest := destDir
+	actualDest := safeDest.String()
 	if !overwrite {
 		actualDest = filepath.Join(destDir, fmt.Sprintf("restored_%s", now.Format("20060102_150405")))
 	}

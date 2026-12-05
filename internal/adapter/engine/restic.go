@@ -118,8 +118,11 @@ func (e *ResticEngine) Backup(
 			res.BytesProcessed = ev.summary.BytesProcessed
 		case backupEventError:
 			res.SkippedCount++
-			detailLog.WriteString(ev.errorMsg)
-			detailLog.WriteByte('\n')
+			const maxDetailLogBytes = 256 * 1024
+			if detailLog.Len() < maxDetailLogBytes {
+				detailLog.WriteString(ev.errorMsg)
+				detailLog.WriteByte('\n')
+			}
 		}
 	}
 	scanErr := sc.Err()
@@ -557,11 +560,22 @@ func baseArgs(passwordCmd []string, subArgs ...string) ([]string, error) {
 	return args, nil
 }
 
+var allowedParentEnvKeys = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true,
+	"TMPDIR": true, "TEMP": true, "TMP": true,
+	"XDG_CACHE_HOME": true, "XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_RUNTIME_DIR": true,
+	"SYSTEMROOT": true, "APPDATA": true, "LOCALAPPDATA": true, "USERPROFILE": true,
+	"GODEBUG": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+}
+
 func buildResticEnv(spec port.RepoSpec) []string {
+	// Minimize blast radius by forwarding only essential OS runtime env vars plus explicit spec.Env.
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
 		if k, v, ok := strings.Cut(kv, "="); ok {
-			envMap[k] = v
+			if allowedParentEnvKeys[strings.ToUpper(k)] || allowedParentEnvKeys[k] {
+				envMap[k] = v
+			}
 		}
 	}
 	for k, v := range spec.Env {

@@ -122,6 +122,10 @@ func (u *UpdateUseCase) CheckUpdate(ctx context.Context, force bool) (domain.Upd
 
 	rel, err := u.source.Latest(ctx)
 	if err != nil {
+		if !force {
+			// Graceful degradation: offline or open circuit breaker falls back to cached status on startup.
+			return u.GetStatus(ctx)
+		}
 		return domain.UpdateStatus{}, err
 	}
 
