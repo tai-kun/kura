@@ -375,7 +375,7 @@ export function FirstRunWizardDialog(props: {
                         "Wildcard rules to skip unwanted files. '*' matches any characters in a name, and '**' matches across nested folders.",
                       )}
                       example={ui(
-                        "*.tmp（一時ファイルすべて）\n**/node_modules/**（どの階層でも node_modules を除外）\n**/*.log（すべてのログファイル）",
+                        "*.tmp（一時ファイルすべて）\n**/node_modules/**（全階層の node_modules を除外）\n**/*.log（すべてのログファイル）",
                         "*.tmp\n**/node_modules/**\n**/*.log",
                       )}
                     />
@@ -515,6 +515,7 @@ export function FirstRunWizardDialog(props: {
                         />
                       </span>
                       <Input
+                        aria-invalid={hasDestConflict || undefined}
                         value={repoPath}
                         onChange={(e) => setRepoPath(e.target.value)}
                         placeholder={ui(
@@ -686,6 +687,7 @@ export function FirstRunWizardDialog(props: {
                       </FieldLabel>
                     </span>
                     <Input
+                      aria-invalid={hasScheduleError || undefined}
                       value={customSchedule}
                       onChange={(e) => setCustomSchedule(e.target.value)}
                       placeholder={ui("例：*-*-* 03:00:00", "e.g. *-*-* 03:00:00")}
@@ -839,12 +841,19 @@ export function FirstRunWizardDialog(props: {
                       </Button>
                       <Popover open={genOpen} onOpenChange={setGenOpen}>
                         <PopoverTrigger
+                          className="split-btn-trigger"
                           aria-label={ui("パスワード生成設定", "Password generator settings")}
                           title={ui("生成ルールを設定", "Generator settings")}
                         >
                           <SlidersIcon />
                         </PopoverTrigger>
-                        <PopoverContent className="gen-popover">
+                        <PopoverContent
+                          className="gen-popover"
+                          side="right"
+                          align="start"
+                          sideOffset={8}
+                          collisionPadding={12}
+                        >
                           <PopoverTitle>
                             {ui("パスワード生成設定", "Password generator settings")}
                           </PopoverTitle>
@@ -917,10 +926,10 @@ export function FirstRunWizardDialog(props: {
                                 <CheckboxIndicator />
                               </Checkbox>
                               <span>
-                                {ui(
-                                  "紛らわしい文字を省く (0, O, o, 1, l, I, |)",
-                                  "Exclude ambiguous (0, O, o, 1, l, I, |)",
-                                )}
+                                {ui("紛らわしい文字を省く", "Exclude ambiguous")}{" "}
+                                <span className="password-mono" style={{ fontSize: 12 }}>
+                                  (0, O, o, 1, l, I, |)
+                                </span>
                               </span>
                             </label>
                             <Button

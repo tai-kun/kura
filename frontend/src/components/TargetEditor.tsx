@@ -500,9 +500,14 @@ export function TargetEditor(props: {
       {onSave && (
         <div className="target-editor-footer">
           <span className="field-hint" style={{ margin: 0 }}>
-            {isDirty
-              ? ui("未保存の変更があります。", "You have unsaved changes.")
-              : ui("変更すると保存できます。", "Edit fields above to save.")}
+            {validationError
+              ? ui(
+                  "上のエラーを修正してから保存してください。",
+                  "Fix the error above before saving.",
+                )
+              : isDirty
+                ? ui("未保存の変更があります。", "You have unsaved changes.")
+                : ui("変更すると保存できます。", "Edit fields above to save.")}
           </span>
           <div className="row-compact">
             {onReset && (

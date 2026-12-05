@@ -14,7 +14,7 @@ export function FieldHelp({ title, body, example, buttonLabel }: FieldHelpProps)
       <PopoverTrigger className="help-trigger" aria-label={buttonLabel}>
         <HelpCircleIcon size={14} />
       </PopoverTrigger>
-      <PopoverContent className="help-popover">
+      <PopoverContent className="help-popover" sideOffset={6} collisionPadding={16}>
         <PopoverTitle>{title}</PopoverTitle>
         <p className="help-body">{body}</p>
         {example && <div className="help-example">{example}</div>}
