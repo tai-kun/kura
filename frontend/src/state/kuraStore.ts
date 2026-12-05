@@ -27,15 +27,7 @@ export interface KuraSnapshot {
   banner: string;
 }
 
-interface SWRCachePayload {
-  profiles: Array<Profile>;
-  runs: Array<RunRecord>;
-  health: EnvHealth | null;
-  mounts: Array<ActiveMount>;
-  updateStatus: UpdateStatus | null;
-}
-
-const SWR_STORAGE_KEY = "kura:swr:v1";
+const LEGACY_SWR_STORAGE_KEY = "kura:swr:v1";
 const THEME_STORAGE_KEY = "kura:theme:v1";
 const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
 const listeners = new Set<() => void>();
@@ -45,112 +37,23 @@ let revalidateInFlight: Promise<void> | null = null;
 
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
-function isProfile(val: unknown): val is Profile {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "id" in val &&
-    typeof val.id === "string" &&
-    "name" in val &&
-    typeof val.name === "string" &&
-    "targets" in val &&
-    Array.isArray(val.targets)
-  );
-}
-
-function isRunRecord(val: unknown): val is RunRecord {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "id" in val &&
-    typeof val.id === "string" &&
-    "profileId" in val &&
-    typeof val.profileId === "string" &&
-    "status" in val &&
-    typeof val.status === "string"
-  );
-}
-
-function isActiveMount(val: unknown): val is ActiveMount {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "id" in val &&
-    typeof val.id === "string" &&
-    "mountDir" in val &&
-    typeof val.mountDir === "string"
-  );
-}
-
-function isEnvHealth(val: unknown): val is EnvHealth {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "healthy" in val &&
-    typeof val.healthy === "boolean" &&
-    "restic" in val &&
-    typeof val.restic === "object" &&
-    val.restic !== null
-  );
-}
-
-function isUpdateStatus(val: unknown): val is UpdateStatus {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "currentVersion" in val &&
-    typeof val.currentVersion === "string" &&
-    "available" in val &&
-    typeof val.available === "boolean"
-  );
-}
-
-function readSWRCache(): SWRCachePayload | null {
+function writeStorageItem(key: string, value: string): void {
   try {
-    if (typeof localStorage === "undefined") {
-      return null;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value);
     }
-    const raw = localStorage.getItem(SWR_STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("profiles" in parsed) ||
-      !Array.isArray(parsed.profiles) ||
-      !("runs" in parsed) ||
-      !Array.isArray(parsed.runs)
-    ) {
-      return null;
-    }
-    return {
-      profiles: parsed.profiles.filter(isProfile),
-      runs: parsed.runs.filter(isRunRecord),
-      health: "health" in parsed && isEnvHealth(parsed.health) ? parsed.health : null,
-      mounts:
-        "mounts" in parsed && Array.isArray(parsed.mounts)
-          ? parsed.mounts.filter(isActiveMount)
-          : [],
-      updateStatus:
-        "updateStatus" in parsed && isUpdateStatus(parsed.updateStatus)
-          ? parsed.updateStatus
-          : null,
-    };
   } catch {
-    return null;
+    return;
   }
 }
 
-function writeSWRCache(data: SWRCachePayload): void {
+function removeStorageItem(key: string): void {
   try {
-    if (typeof localStorage === "undefined") {
-      return;
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(key);
     }
-    localStorage.setItem(SWR_STORAGE_KEY, JSON.stringify(data));
   } catch {
-    // Fail-open when storage quota or private mode blocks caching.
+    return;
   }
 }
 
@@ -175,7 +78,7 @@ function readStoredTheme(): ThemePreference {
       return raw;
     }
   } catch {
-    // ignore
+    return "system";
   }
   return "system";
 }
@@ -206,27 +109,27 @@ function readStoredDefaultExclude(): Array<string> {
       return out;
     }
   } catch {
-    // ignore
+    return [...BUILTIN_DEFAULT_EXCLUDE_PATTERNS];
   }
   return [...BUILTIN_DEFAULT_EXCLUDE_PATTERNS];
 }
 
 function createInitialSnapshot(): KuraSnapshot {
-  const cached = readSWRCache();
+  removeStorageItem(LEGACY_SWR_STORAGE_KEY);
   const theme = readStoredTheme();
   applyThemeToDocument(theme);
   return {
-    initialized: cached !== null,
+    initialized: false,
     revalidating: false,
     lang: "ja",
     theme,
     defaultExcludePatterns: readStoredDefaultExclude(),
     dict: embeddedCatalogs.ja,
-    profiles: cached?.profiles ?? [],
-    runs: cached?.runs ?? [],
-    health: cached?.health ?? null,
-    mounts: cached?.mounts ?? [],
-    updateStatus: cached?.updateStatus ?? null,
+    profiles: [],
+    runs: [],
+    health: null,
+    mounts: [],
+    updateStatus: null,
     activeProgress: {},
     banner: "",
   };
@@ -311,7 +214,6 @@ export function getKuraSnapshot(): KuraSnapshot {
 
 export function getInitialLoadPromise(): Promise<void> {
   if (initialLoadPromise === null) {
-    // Stale-while-revalidate: serve cached data immediately if present while revalidating in background.
     if (snapshot.initialized) {
       initialLoadPromise = Promise.resolve();
       void refreshKuraData();
@@ -323,7 +225,6 @@ export function getInitialLoadPromise(): Promise<void> {
 }
 
 export function refreshKuraData(): Promise<void> {
-  // Request coalescing: share a single in-flight revalidation promise across concurrent callers.
   if (revalidateInFlight !== null) {
     return revalidateInFlight;
   }
@@ -336,7 +237,6 @@ export function refreshKuraData(): Promise<void> {
     kuraApi.update.getStatus(),
   ])
     .then(([profiles, runs, health, mounts, updateStatus]) => {
-      writeSWRCache({ profiles, runs, health, mounts, updateStatus });
       updateSnapshot((prev) => ({
         ...prev,
         initialized: true,
@@ -362,16 +262,7 @@ export function setStoreBanner(banner: string): void {
 }
 
 export function setStoreProfiles(profiles: Array<Profile>): void {
-  updateSnapshot((prev) => {
-    writeSWRCache({
-      profiles,
-      runs: prev.runs,
-      health: prev.health,
-      mounts: prev.mounts,
-      updateStatus: prev.updateStatus,
-    });
-    return { ...prev, profiles };
-  });
+  updateSnapshot((prev) => ({ ...prev, profiles }));
 }
 
 export function setStoreMounts(mounts: Array<ActiveMount>): void {
@@ -396,20 +287,12 @@ export function changeStoreLanguage(lang: Language): void {
           : prev,
       );
     })
-    .catch(() => {
-      // Fall back to embedded catalog already applied synchronously above.
-    });
+    .catch(() => undefined);
 }
 
 export function changeStoreTheme(theme: ThemePreference): void {
   applyThemeToDocument(theme);
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    }
-  } catch {
-    // ignore
-  }
+  writeStorageItem(THEME_STORAGE_KEY, theme);
   updateSnapshot((prev) => ({ ...prev, theme }));
 }
 
@@ -424,13 +307,7 @@ export function saveStoreDefaultExcludePatterns(patterns: ReadonlyArray<string>)
       }
     }
   }
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(DEFAULT_EXCLUDE_STORAGE_KEY, JSON.stringify(sanitized));
-    }
-  } catch {
-    // ignore
-  }
+  writeStorageItem(DEFAULT_EXCLUDE_STORAGE_KEY, JSON.stringify(sanitized));
   updateSnapshot((prev) => ({ ...prev, defaultExcludePatterns: sanitized }));
 }
 
@@ -442,15 +319,9 @@ export function resetKuraStoreForTest(): void {
   listeners.clear();
   initialLoadPromise = null;
   revalidateInFlight = null;
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem(SWR_STORAGE_KEY);
-      localStorage.removeItem(THEME_STORAGE_KEY);
-      localStorage.removeItem(DEFAULT_EXCLUDE_STORAGE_KEY);
-    }
-  } catch {
-    // ignore
-  }
+  removeStorageItem(LEGACY_SWR_STORAGE_KEY);
+  removeStorageItem(THEME_STORAGE_KEY);
+  removeStorageItem(DEFAULT_EXCLUDE_STORAGE_KEY);
   applyThemeToDocument("system");
   resetFallbackApiForTest();
   snapshot = createInitialSnapshot();

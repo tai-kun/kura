@@ -16,7 +16,24 @@
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
   <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <false/>
+  </dict>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Kura accesses your Documents folder only when you select it for encrypted backup or restore.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Kura accesses your Desktop folder only when you select it for encrypted backup or restore.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Kura accesses your Downloads folder only when you select it for encrypted backup or restore.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Kura accesses removable drives to store and restore your encrypted backups.</string>
 </dict>
 </plist>
