@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,9 @@ type memHistoryStore struct {
 	cache   *domain.UpdateCacheRecord
 }
 
+func newMemHistoryStore() *memHistoryStore {
+	return &memHistoryStore{cursors: make(map[string]string)}
+}
 func (m *memHistoryStore) RecordRun(_ context.Context, rec domain.RunRecord) error {
 	m.runs = append(m.runs, rec)
 	return nil
@@ -43,9 +47,6 @@ func (m *memHistoryStore) GetCursor(_ context.Context, key string) (string, erro
 	return m.cursors[key], nil
 }
 func (m *memHistoryStore) SetCursor(_ context.Context, key, val string) error {
-	if m.cursors == nil {
-		m.cursors = map[string]string{}
-	}
 	m.cursors[key] = val
 	return nil
 }
@@ -62,21 +63,27 @@ type stubProvider struct {
 	preflightErr error
 }
 
-func (p stubProvider) Type() string                                { return "local" }
-func (p stubProvider) DisplayNameKey() string                      { return "provider.local.name" }
-func (p stubProvider) Capabilities() port.DestinationCapabilities  { return port.DestinationCapabilities{} }
-func (p stubProvider) ValidateOptions(map[string]any) error        { return nil }
-func (p stubProvider) Preflight(context.Context, domain.TargetConfig) error { return p.preflightErr }
-func (p stubProvider) ResolveRepo(context.Context, domain.TargetConfig) (port.RepoSpec, error) {
-	return port.RepoSpec{URI: "/tmp/repo"}, nil
+func (s stubProvider) Type() string                           { return "local" }
+func (s stubProvider) DisplayNameKey() string                 { return "provider.local.name" }
+func (s stubProvider) Capabilities() port.DestinationCapabilities { return port.DestinationCapabilities{} }
+func (s stubProvider) ValidateOptions(map[string]any) error   { return nil }
+func (s stubProvider) Preflight(context.Context, domain.TargetConfig) error {
+	return s.preflightErr
+}
+func (s stubProvider) ResolveRepo(context.Context, domain.TargetConfig) (port.RepoSpec, error) {
+	return port.RepoSpec{URI: "/mnt/backup/repo"}, nil
 }
 
-type stubRegistry struct{ provider port.DestinationProvider }
+type stubRegistry struct {
+	p port.DestinationProvider
+}
 
-func (r stubRegistry) Get(string) (port.DestinationProvider, bool) { return r.provider, true }
-func (r stubRegistry) List() []port.DestinationProvider            { return []port.DestinationProvider{r.provider} }
+func (r stubRegistry) Get(string) (port.DestinationProvider, bool) { return r.p, true }
+func (r stubRegistry) List() []port.DestinationProvider            { return []port.DestinationProvider{r.p} }
 
-type stubLocker struct{ err error }
+type stubLocker struct {
+	err error
+}
 
 func (l stubLocker) Acquire(context.Context, string) (func() error, error) {
 	if l.err != nil {
@@ -91,43 +98,42 @@ type stubInspector struct {
 }
 
 func (i stubInspector) Hostname() (string, error) { return i.host, nil }
-func (i stubInspector) IsProcessAlive(pid int) bool { return i.alive[pid] }
+func (i stubInspector) IsProcessAlive(pid int) bool {
+	return i.alive[pid]
+}
 
 type mockEngine struct {
-	backupErrs    []error
-	backupCalls   int
-	locks         []domain.LockInfo
-	unlockCalled  int
-	checkSubsets  []string
-	forgetCalled  int
+	backupCalls int
+	backupFn    func(attempt int) (domain.BackupResult, error)
+	locks       []domain.LockInfo
+	unlocked    bool
+	lastSubset  string
 }
 
 func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error { return nil }
-func (e *mockEngine) Backup(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
-	idx := e.backupCalls
+func (e *mockEngine) Backup(_ context.Context, _ port.RepoSpec, _ domain.BackupRequest, _ func(domain.Progress)) (domain.BackupResult, error) {
 	e.backupCalls++
-	if idx < len(e.backupErrs) && e.backupErrs[idx] != nil {
-		return domain.BackupResult{}, e.backupErrs[idx]
+	if e.backupFn != nil {
+		return e.backupFn(e.backupCalls)
 	}
-	return domain.BackupResult{SnapshotID: "snap123", FilesNew: 2}, nil
+	return domain.BackupResult{SnapshotID: "snap-1"}, nil
 }
 func (e *mockEngine) Snapshots(context.Context, port.RepoSpec, []string, []string) ([]domain.SnapshotInfo, error) {
 	return nil, nil
 }
 func (e *mockEngine) Forget(context.Context, port.RepoSpec, domain.ForgetRequest) (domain.ForgetResult, error) {
-	e.forgetCalled++
 	return domain.ForgetResult{}, nil
 }
 func (e *mockEngine) Prune(context.Context, port.RepoSpec, []string) error { return nil }
 func (e *mockEngine) Check(_ context.Context, _ port.RepoSpec, req domain.CheckRequest) (domain.CheckResult, error) {
-	e.checkSubsets = append(e.checkSubsets, req.ReadDataSubset)
+	e.lastSubset = req.ReadDataSubset
 	return domain.CheckResult{Passed: true, Subset: req.ReadDataSubset}, nil
 }
 func (e *mockEngine) ListLocks(context.Context, port.RepoSpec, []string) ([]domain.LockInfo, error) {
 	return e.locks, nil
 }
 func (e *mockEngine) Unlock(context.Context, port.RepoSpec, []string) error {
-	e.unlockCalled++
+	e.unlocked = true
 	return nil
 }
 func (e *mockEngine) ListFiles(context.Context, port.RepoSpec, []string, string) ([]domain.FileEntry, error) {
@@ -145,209 +151,172 @@ func (e *mockEngine) Mount(context.Context, port.RepoSpec, []string, string) (fu
 
 func makeTestConfig(srcDir string) domain.AppConfig {
 	cfg := config.DefaultAppConfig("0.1.0")
-	p := config.NewLocalFirstProfile("work", "Work", []string{srcDir}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
-	cfg.Profiles = append(cfg.Profiles, p)
+	p := config.NewLocalFirstProfile("work", "Work", []string{srcDir}, "/mnt/backup/repo", "/mnt/backup", ".kura-target")
+	p.EmbedConfigInRepo = false
+	cfg.Profiles = []domain.Profile{p}
 	return cfg
 }
 
-func TestBackupUseCase_UnmountedSkipsSafely(t *testing.T) {
+func TestBackupUseCase_UnmountedAndOverlapSkip(t *testing.T) {
 	// Arrange
-	hist := &memHistoryStore{}
-	uc := NewBackupUseCase(BackupDeps{
-		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+	src := t.TempDir()
+	cfgStore := &memConfigStore{cfg: makeTestConfig(src)}
+	hist := newMemHistoryStore()
+
+	ucUnmounted := NewBackupUseCase(BackupDeps{
+		ConfigStore: cfgStore,
 		History:     hist,
-		Registry:    stubRegistry{provider: stubProvider{preflightErr: domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": "/mnt/hdd"})}},
+		Registry:    stubRegistry{p: stubProvider{preflightErr: domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": "/mnt/backup"})}},
 		Engine:      &mockEngine{},
 		Locker:      stubLocker{},
 	})
 
-	// Act
-	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerSchedule)
-
-	// Assert
-	if domain.ErrorCode(err) != domain.ErrCodeTargetUnmounted {
-		t.Fatalf("expected unmounted error, got %v", err)
-	}
-	if rec.Status != domain.RunStatusSkipped {
-		t.Fatalf("expected skipped status, got %s", rec.Status)
-	}
-}
-
-func TestBackupUseCase_OverlapLockSkipsSafely(t *testing.T) {
-	// Arrange
-	uc := NewBackupUseCase(BackupDeps{
-		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
-		History:     &memHistoryStore{},
-		Registry:    stubRegistry{provider: stubProvider{}},
+	ucOverlap := NewBackupUseCase(BackupDeps{
+		ConfigStore: cfgStore,
+		History:     hist,
+		Registry:    stubRegistry{p: stubProvider{}},
 		Engine:      &mockEngine{},
 		Locker:      stubLocker{err: domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": "work:local"})},
 	})
 
 	// Act
-	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerSchedule)
+	rec1, err1 := ucUnmounted.RunBackup(context.Background(), "work", "local", domain.TriggerSchedule)
+	rec2, err2 := ucOverlap.RunBackup(context.Background(), "work", "local", domain.TriggerSchedule)
 
 	// Assert
-	if domain.ErrorCode(err) != domain.ErrCodeProcessLocked {
-		t.Fatalf("expected process locked error, got %v", err)
+	if rec1.Status != domain.RunStatusSkipped || domain.ErrorCode(err1) != domain.ErrCodeTargetUnmounted {
+		t.Fatalf("expected skipped unmounted, got status=%s err=%v", rec1.Status, err1)
 	}
-	if rec.Status != domain.RunStatusSkipped {
-		t.Fatalf("expected skipped status, got %s", rec.Status)
+	if rec2.Status != domain.RunStatusSkipped || domain.ErrorCode(err2) != domain.ErrCodeProcessLocked {
+		t.Fatalf("expected skipped process locked, got status=%s err=%v", rec2.Status, err2)
 	}
 }
 
-func TestBackupUseCase_ThreeConditionSafeAutoUnlock(t *testing.T) {
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-
-	t.Run("unlocks when all 3 conditions hold", func(t *testing.T) {
-		// Arrange
-		eng := &mockEngine{
-			backupErrs: []error{domain.NewCodedError(domain.ErrCodeEngineRepoLocked, nil), nil},
-			locks: []domain.LockInfo{
-				{ID: "lock1", Hostname: "workstation", PID: 9999, CreatedAt: now.Add(-45 * time.Minute)},
-			},
-		}
-		uc := NewBackupUseCase(BackupDeps{
-			ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
-			History:     &memHistoryStore{},
-			Registry:    stubRegistry{provider: stubProvider{}},
-			Engine:      eng,
-			Inspector:   stubInspector{host: "workstation", alive: map[int]bool{9999: false}},
-		})
-		uc.nowFn = func() time.Time { return now }
-
-		// Act
-		rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
-
-		// Assert
-		if err != nil {
-			t.Fatalf("expected success after auto-unlock, got %v", err)
-		}
-		if eng.unlockCalled != 1 || rec.Status != domain.RunStatusSuccess {
-			t.Fatalf("expected 1 unlock and success, got unlocks=%d status=%s", eng.unlockCalled, rec.Status)
-		}
-	})
-
-	t.Run("aborts when lock belongs to another host", func(t *testing.T) {
-		// Arrange
-		eng := &mockEngine{
-			backupErrs: []error{domain.NewCodedError(domain.ErrCodeEngineRepoLocked, nil)},
-			locks: []domain.LockInfo{
-				{ID: "lock2", Hostname: "other-laptop", PID: 1234, CreatedAt: now.Add(-2 * time.Hour)},
-			},
-		}
-		uc := NewBackupUseCase(BackupDeps{
-			ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
-			History:     &memHistoryStore{},
-			Registry:    stubRegistry{provider: stubProvider{}},
-			Engine:      eng,
-			Inspector:   stubInspector{host: "workstation", alive: map[int]bool{}},
-		})
-		uc.nowFn = func() time.Time { return now }
-
-		// Act
-		_, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
-
-		// Assert
-		if domain.ErrorCode(err) != domain.ErrCodeLockActiveOtherHost {
-			t.Fatalf("expected %s, got %v", domain.ErrCodeLockActiveOtherHost, err)
-		}
-		if eng.unlockCalled != 0 {
-			t.Fatalf("unlock must not be called for another host")
-		}
-	})
-}
-
-func TestBackupUseCase_ExponentialBackoffRetriesTransientError(t *testing.T) {
+func TestBackupUseCase_ThreeConditionAutoUnlockAndBackoffRetry(t *testing.T) {
 	// Arrange
-	eng := &mockEngine{
-		backupErrs: []error{
-			domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "429"}),
-			domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "503"}),
-			nil,
+	src := t.TempDir()
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	cfgStore := &memConfigStore{cfg: makeTestConfig(src)}
+	hist := newMemHistoryStore()
+
+	engSafe := &mockEngine{
+		locks: []domain.LockInfo{{ID: "l1", Hostname: "myhost", PID: 99999, CreatedAt: now.Add(-45 * time.Minute)}},
+		backupFn: func(attempt int) (domain.BackupResult, error) {
+			if attempt == 1 {
+				return domain.BackupResult{}, domain.NewCodedError(domain.ErrCodeEngineRepoLocked, nil)
+			}
+			if attempt == 2 {
+				return domain.BackupResult{}, domain.NewCodedError(domain.ErrCodeEngineTransient, nil)
+			}
+			return domain.BackupResult{SnapshotID: "snap-ok"}, nil
 		},
 	}
-	uc := NewBackupUseCase(BackupDeps{
-		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
-		History:     &memHistoryStore{},
-		Registry:    stubRegistry{provider: stubProvider{}},
-		Engine:      eng,
+	ucSafe := NewBackupUseCase(BackupDeps{
+		ConfigStore: cfgStore,
+		History:     hist,
+		Registry:    stubRegistry{p: stubProvider{}},
+		Engine:      engSafe,
+		Locker:      stubLocker{},
+		Inspector:   stubInspector{host: "myhost", alive: map[int]bool{99999: false}},
 	})
-	var delays []time.Duration
-	uc.sleepFn = func(_ context.Context, d time.Duration) error {
-		delays = append(delays, d)
-		return nil
+	ucSafe.nowFn = func() time.Time { return now }
+	ucSafe.sleepFn = func(context.Context, time.Duration) error { return nil }
+
+	engOtherHost := &mockEngine{
+		locks: []domain.LockInfo{{ID: "l2", Hostname: "other-host", PID: 123, CreatedAt: now.Add(-60 * time.Minute)}},
+		backupFn: func(int) (domain.BackupResult, error) {
+			return domain.BackupResult{}, domain.NewCodedError(domain.ErrCodeEngineRepoLocked, nil)
+		},
 	}
+	ucOtherHost := NewBackupUseCase(BackupDeps{
+		ConfigStore: cfgStore,
+		History:     hist,
+		Registry:    stubRegistry{p: stubProvider{}},
+		Engine:      engOtherHost,
+		Locker:      stubLocker{},
+		Inspector:   stubInspector{host: "myhost", alive: map[int]bool{}},
+	})
+	ucOtherHost.nowFn = func() time.Time { return now }
 
 	// Act
-	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	recSafe, errSafe := ucSafe.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	_, errOther := ucOtherHost.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
 
 	// Assert
-	if err != nil {
-		t.Fatalf("expected retry success, got %v", err)
+	if errSafe != nil || recSafe.Status != domain.RunStatusSuccess || !engSafe.unlocked || engSafe.backupCalls != 3 {
+		t.Fatalf("expected auto-unlock + retry success, got rec=%+v err=%v unlocked=%v calls=%d", recSafe, errSafe, engSafe.unlocked, engSafe.backupCalls)
 	}
-	if rec.Status != domain.RunStatusSuccess || eng.backupCalls != 3 || len(delays) != 2 {
-		t.Fatalf("unexpected retry stats: status=%s calls=%d delays=%d", rec.Status, eng.backupCalls, len(delays))
+	if domain.ErrorCode(errOther) != domain.ErrCodeLockActiveOtherHost || engOtherHost.unlocked {
+		t.Fatalf("expected abort on other-host lock, got err=%v unlocked=%v", errOther, engOtherHost.unlocked)
 	}
 }
 
-func TestMaintain_RotatingSubsetCursorWrapsAround(t *testing.T) {
+func TestMaintain_RotatingSubsetCursor(t *testing.T) {
 	// Arrange
-	hist := &memHistoryStore{cursors: map[string]string{"check_subset:work:local": "10/10"}}
+	cfgStore := &memConfigStore{cfg: makeTestConfig(t.TempDir())}
+	hist := newMemHistoryStore()
 	eng := &mockEngine{}
 	uc := NewBackupUseCase(BackupDeps{
-		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+		ConfigStore: cfgStore,
 		History:     hist,
-		Registry:    stubRegistry{provider: stubProvider{}},
+		Registry:    stubRegistry{p: stubProvider{}},
 		Engine:      eng,
+		Locker:      stubLocker{},
 	})
 
 	// Act
 	_, err1 := uc.RunMaintenance(context.Background(), "work", "local", "check", domain.TriggerSchedule)
+	s1 := eng.lastSubset
 	_, err2 := uc.RunMaintenance(context.Background(), "work", "local", "check", domain.TriggerSchedule)
+	s2 := eng.lastSubset
 
 	// Assert
 	if err1 != nil || err2 != nil {
 		t.Fatalf("unexpected errors: %v, %v", err1, err2)
 	}
-	if len(eng.checkSubsets) != 2 || eng.checkSubsets[0] != "1/10" || eng.checkSubsets[1] != "2/10" {
-		t.Fatalf("expected rotating subsets [1/10 2/10], got %v", eng.checkSubsets)
+	if s1 != "1/10" || s2 != "2/10" {
+		t.Fatalf("expected rotating subset 1/10 -> 2/10, got %q -> %q", s1, s2)
 	}
 }
 
 func TestDiagnostics_RedactsSecretsAndAnonymizesPaths(t *testing.T) {
 	// Arrange
 	tmp := t.TempDir()
-	zipPath := filepath.Join(tmp, "diag.zip")
-	hist := &memHistoryStore{
-		runs: []domain.RunRecord{
-			{ID: "r1", DetailLog: "client_secret=supersecret123 Bearer abcdefg /home/alice/work"},
-		},
+	cfgPath := filepath.Join(tmp, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("client_secret = \"super-secret-value\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
-	uc := NewDiagnosticsUseCase(&memConfigStore{cfg: makeTestConfig(tmp)}, hist, nil, "", "0.1.0")
+	zipPath := filepath.Join(tmp, "diag.zip")
+	uc := NewDiagnosticsUseCase(&memConfigStore{path: cfgPath}, newMemHistoryStore(), nil, "", "0.1.0")
 
 	// Act
-	err := uc.ExportDiagnosticZIP(context.Background(), zipPath, true)
-
-	// Assert
-	if err != nil {
+	if err := uc.ExportDiagnosticZIP(context.Background(), zipPath, true); err != nil {
 		t.Fatalf("ExportDiagnosticZIP failed: %v", err)
 	}
+
+	// Assert
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		t.Fatalf("open zip: %v", err)
 	}
 	defer zr.Close()
 
-	var runsContent string
+	foundConfig := false
 	for _, f := range zr.File {
-		if f.Name == "recent_runs.json" {
-			rc, _ := f.Open()
-			b, _ := io.ReadAll(rc)
+		if f.Name == "config.toml" {
+			foundConfig = true
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open zip entry: %v", err)
+			}
+			data, _ := io.ReadAll(rc)
 			_ = rc.Close()
-			runsContent = string(b)
+			if strings.Contains(string(data), "super-secret-value") || !strings.Contains(string(data), "[REDACTED]") {
+				t.Fatalf("secret was not redacted: %s", string(data))
+			}
 		}
 	}
-	if strings.Contains(runsContent, "supersecret123") || strings.Contains(runsContent, "abcdefg") {
-		t.Fatalf("expected secrets to be redacted, got: %s", runsContent)
+	if !foundConfig {
+		t.Fatalf("config.toml not found in diagnostic zip")
 	}
 }

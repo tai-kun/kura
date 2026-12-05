@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -16,16 +15,16 @@ import (
 )
 
 var secretRedactionPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(password|secret|token|client_secret|access_token|refresh_token)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,}]+)`),
+	regexp.MustCompile(`(?i)(password|passwd|secret|client_secret|token|access_token|refresh_token|authorization)\s*[:=]\s*["']?[^\s"',}]+["']?`),
 	regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9\-._~+/]+=*`),
 }
 
-// DiagnosticsUseCase generates redacted diagnostic ZIP bundles for troubleshooting.
+// DiagnosticsUseCase builds secret-redacted diagnostic ZIP bundles for troubleshooting.
 type DiagnosticsUseCase struct {
 	configStore port.ConfigStore
 	history     port.HistoryStore
 	envChecker  port.EnvChecker
-	logsDir     string
+	logDir      string
 	appVersion  string
 }
 
@@ -34,23 +33,33 @@ func NewDiagnosticsUseCase(
 	configStore port.ConfigStore,
 	history port.HistoryStore,
 	envChecker port.EnvChecker,
-	logsDir string,
+	logDir string,
 	appVersion string,
 ) *DiagnosticsUseCase {
 	return &DiagnosticsUseCase{
 		configStore: configStore,
 		history:     history,
 		envChecker:  envChecker,
-		logsDir:     logsDir,
+		logDir:      logDir,
 		appVersion:  appVersion,
 	}
 }
 
-// ExportDiagnosticZIP creates a secret-redacted diagnostic ZIP bundle at outPath.
+// ExportDiagnosticZIP creates a redacted ZIP bundle at outPath.
 func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath string, anonymizePaths bool) error {
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
 		return err
+	}
+
+	var health domain.EnvHealth
+	if u.envChecker != nil {
+		health = u.envChecker.Check(ctx, cfg, u.appVersion)
+	}
+
+	var runs []domain.RunRecord
+	if u.history != nil {
+		runs, _ = u.history.QueryRuns(ctx, domain.RunFilter{Limit: 100})
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
@@ -61,103 +70,90 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 	if err != nil {
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
-	defer f.Close()
-
 	zw := zip.NewWriter(f)
-	defer zw.Close()
 
-	homeDir, _ := os.UserHomeDir()
-	username := ""
-	if cur, err := user.Current(); err == nil {
-		username = cur.Username
-	}
-	sanitize := func(text string) string {
-		return RedactDiagnosticText(text, anonymizePaths, homeDir, username)
-	}
+	sanitizer := newSanitizer(anonymizePaths)
 
-	if u.envChecker != nil {
-		health := u.envChecker.Check(ctx, cfg, u.appVersion)
-		raw, _ := json.MarshalIndent(health, "", "  ")
-		if err := writeZipEntry(zw, "env_health.json", sanitize(string(raw))); err != nil {
-			return err
-		}
+	if healthBytes, err := json.MarshalIndent(health, "", "  "); err == nil {
+		_ = writeZipEntry(zw, "env_health.json", sanitizer.clean(string(healthBytes)))
 	}
 
 	if rawCfg, err := os.ReadFile(u.configStore.ConfigPath()); err == nil {
-		if err := writeZipEntry(zw, "config.toml", sanitize(string(rawCfg))); err != nil {
-			return err
-		}
-	} else {
-		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := writeZipEntry(zw, "config.json", sanitize(string(raw))); err != nil {
-			return err
-		}
+		_ = writeZipEntry(zw, "config.toml", sanitizer.clean(string(rawCfg)))
+	} else if cfgBytes, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+		_ = writeZipEntry(zw, "config.json", sanitizer.clean(string(cfgBytes)))
 	}
 
-	if u.history != nil {
-		runs, err := u.history.QueryRuns(ctx, domain.RunFilter{Limit: 200})
-		if err == nil {
-			raw, _ := json.MarshalIndent(runs, "", "  ")
-			if err := writeZipEntry(zw, "recent_runs.json", sanitize(string(raw))); err != nil {
-				return err
-			}
-		}
+	if runBytes, err := json.MarshalIndent(runs, "", "  "); err == nil {
+		_ = writeZipEntry(zw, "recent_runs.json", sanitizer.clean(string(runBytes)))
 	}
 
-	if u.logsDir != "" {
-		entries, err := os.ReadDir(u.logsDir)
-		if err == nil {
+	if u.logDir != "" {
+		if entries, err := os.ReadDir(u.logDir); err == nil {
 			for _, e := range entries {
 				if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 					continue
 				}
-				raw, readErr := os.ReadFile(filepath.Join(u.logsDir, e.Name()))
-				if readErr != nil {
-					continue
-				}
-				if err := writeZipEntry(zw, filepath.Join("logs", e.Name()), sanitize(string(raw))); err != nil {
-					return err
+				if rawLog, err := os.ReadFile(filepath.Join(u.logDir, e.Name())); err == nil {
+					_ = writeZipEntry(zw, filepath.ToSlash(filepath.Join("logs", e.Name())), sanitizer.clean(string(rawLog)))
 				}
 			}
 		}
 	}
 
-	return zw.Close()
-}
-
-// RedactDiagnosticText unconditionally strips secrets and optionally anonymizes home paths and usernames.
-func RedactDiagnosticText(text string, anonymizePaths bool, homeDir, username string) string {
-	out := text
-	for _, re := range secretRedactionPatterns {
-		out = re.ReplaceAllStringFunc(out, func(match string) string {
-			if strings.HasPrefix(strings.ToLower(match), "bearer ") {
-				return "Bearer [REDACTED]"
-			}
-			idx := strings.IndexAny(match, ":=")
-			if idx < 0 {
-				return "[REDACTED]"
-			}
-			return match[:idx+1] + " \"[REDACTED]\""
-		})
+	if err := zw.Close(); err != nil {
+		_ = f.Close()
+		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
-	if anonymizePaths {
-		if homeDir != "" {
-			out = strings.ReplaceAll(out, homeDir, "<HOME>")
-		}
-		if username != "" {
-			out = strings.ReplaceAll(out, username, "<USER>")
-		}
+	if err := f.Close(); err != nil {
+		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
-	return out
+	return nil
 }
 
 func writeZipEntry(zw *zip.Writer, name, content string) error {
-	w, err := zw.Create(filepath.ToSlash(name))
+	w, err := zw.Create(name)
 	if err != nil {
-		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": fmt.Sprintf("zip create %s: %v", name, err)})
+		return err
 	}
-	if _, err := w.Write([]byte(content)); err != nil {
-		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": fmt.Sprintf("zip write %s: %v", name, err)})
+	_, err = w.Write([]byte(content))
+	return err
+}
+
+type textSanitizer struct {
+	anonymizePaths bool
+	homeDir        string
+	username       string
+}
+
+func newSanitizer(anonymizePaths bool) textSanitizer {
+	s := textSanitizer{anonymizePaths: anonymizePaths}
+	if anonymizePaths {
+		s.homeDir, _ = os.UserHomeDir()
+		if cur, err := user.Current(); err == nil {
+			s.username = cur.Username
+		}
 	}
-	return nil
+	return s
+}
+
+func (s textSanitizer) clean(input string) string {
+	out := input
+	for _, re := range secretRedactionPatterns {
+		out = re.ReplaceAllStringFunc(out, func(match string) string {
+			if idx := strings.IndexAny(match, ":="); idx > 0 {
+				return match[:idx+1] + " [REDACTED]"
+			}
+			return "[REDACTED]"
+		})
+	}
+	if s.anonymizePaths {
+		if s.homeDir != "" {
+			out = strings.ReplaceAll(out, s.homeDir, "<HOME>")
+		}
+		if s.username != "" {
+			out = strings.ReplaceAll(out, s.username, "<USER>")
+		}
+	}
+	return out
 }

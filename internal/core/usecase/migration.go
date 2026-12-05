@@ -11,12 +11,6 @@ import (
 	"github.com/tai-kun/kura/internal/core/port"
 )
 
-// ProfileCodec encodes and decodes individual profiles without secrets (e.g. TOML).
-type ProfileCodec interface {
-	MarshalProfile(p domain.Profile) ([]byte, error)
-	UnmarshalProfile(data []byte) (domain.Profile, error)
-}
-
 // MigrationUseCase handles profile export/import, path remapping, existing repo attachment, and recovery sheets.
 type MigrationUseCase struct {
 	configStore port.ConfigStore
@@ -24,7 +18,6 @@ type MigrationUseCase struct {
 	registry    port.DestinationRegistry
 	engine      port.SnapshotEngine
 	scheduler   port.Scheduler
-	codec       ProfileCodec
 	binaryPath  string
 }
 
@@ -35,7 +28,6 @@ func NewMigrationUseCase(
 	registry port.DestinationRegistry,
 	engine port.SnapshotEngine,
 	scheduler port.Scheduler,
-	codec ProfileCodec,
 	binaryPath string,
 ) *MigrationUseCase {
 	if binaryPath == "" {
@@ -47,46 +39,24 @@ func NewMigrationUseCase(
 		registry:    registry,
 		engine:      engine,
 		scheduler:   scheduler,
-		codec:       codec,
 		binaryPath:  binaryPath,
 	}
 }
 
-// ExportProfileTOML exports a profile configuration without any secrets.
-func (u *MigrationUseCase) ExportProfileTOML(ctx context.Context, profileID string) (string, error) {
-	cfg, err := u.configStore.Load(ctx)
-	if err != nil {
-		return "", err
-	}
-	profile, err := config.FindProfile(cfg, profileID)
-	if err != nil {
-		return "", err
-	}
-	raw, err := u.codec.MarshalProfile(profile)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
-}
-
-// PreviewImportTOML parses an exported TOML profile and detects source paths missing on this machine.
-func (u *MigrationUseCase) PreviewImportTOML(tomlText string) (domain.ImportPreview, error) {
-	profile, err := u.codec.UnmarshalProfile([]byte(tomlText))
-	if err != nil {
-		return domain.ImportPreview{}, err
-	}
-
+// PreviewImport inspects an imported profile and identifies source paths missing on this machine.
+func (u *MigrationUseCase) PreviewImport(profile domain.Profile) domain.ImportPreview {
+	var missing []domain.PathRemapItem
 	seen := make(map[string]struct{})
-	var items []domain.PathRemapItem
 	for _, t := range profile.Targets {
 		for _, p := range t.Selection.Paths {
 			if _, ok := seen[p]; ok {
 				continue
 			}
 			seen[p] = struct{}{}
-			_, statErr := os.Stat(p)
-			if statErr != nil {
-				items = append(items, domain.PathRemapItem{
+			_, err := os.Stat(p)
+			exists := err == nil
+			if !exists {
+				missing = append(missing, domain.PathRemapItem{
 					OriginalPath: p,
 					RemappedPath: p,
 					Exists:       false,
@@ -94,113 +64,64 @@ func (u *MigrationUseCase) PreviewImportTOML(tomlText string) (domain.ImportPrev
 			}
 		}
 	}
-
 	return domain.ImportPreview{
 		Profile:      profile,
-		MissingPaths: items,
-	}, nil
+		MissingPaths: missing,
+	}
 }
 
-// ImportProfileTOML imports a profile with optional cross-OS path remappings and syncs schedules.
-func (u *MigrationUseCase) ImportProfileTOML(ctx context.Context, tomlText string, remaps map[string]string) (domain.Profile, error) {
-	profile, err := u.codec.UnmarshalProfile([]byte(tomlText))
-	if err != nil {
-		return domain.Profile{}, err
+// ApplyPathRemap rewrites source paths in a profile according to user-provided remappings.
+func (u *MigrationUseCase) ApplyPathRemap(profile domain.Profile, remaps map[string]string) domain.Profile {
+	if len(remaps) == 0 {
+		return profile
 	}
-
-	for ti := range profile.Targets {
-		for pi, orig := range profile.Targets[ti].Selection.Paths {
-			if mapped, ok := remaps[orig]; ok && strings.TrimSpace(mapped) != "" {
-				profile.Targets[ti].Selection.Paths[pi] = mapped
+	for i := range profile.Targets {
+		paths := profile.Targets[i].Selection.Paths
+		for j, p := range paths {
+			if next, ok := remaps[p]; ok && strings.TrimSpace(next) != "" {
+				paths[j] = next
 			}
 		}
 	}
-
-	if err := config.ValidateProfile(profile, u.registry); err != nil {
-		return domain.Profile{}, err
-	}
-
-	cfg, err := u.configStore.Load(ctx)
-	if err != nil {
-		return domain.Profile{}, err
-	}
-
-	replaced := false
-	for i := range cfg.Profiles {
-		if cfg.Profiles[i].ID == profile.ID {
-			cfg.Profiles[i] = profile
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		cfg.Profiles = append(cfg.Profiles, profile)
-	}
-
-	if err := u.configStore.Save(ctx, cfg); err != nil {
-		return domain.Profile{}, err
-	}
-	if u.scheduler != nil {
-		_ = u.scheduler.Sync(ctx, config.BuildScheduleJobs(cfg, u.binaryPath))
-	}
-	return profile, nil
+	return profile
 }
 
-// ConnectExistingRepo verifies credentials against an existing repository and attaches it in restore_only or read_write mode.
+// ConnectExistingRepo validates credentials against an existing restic repository and attaches it as a profile.
 func (u *MigrationUseCase) ConnectExistingRepo(
 	ctx context.Context,
-	profileID, profileName string,
-	target domain.TargetConfig,
+	profile domain.Profile,
+	targetID string,
 	password string,
-) (domain.Profile, error) {
-	if target.Mode != domain.TargetModeRestoreOnly && target.Mode != domain.TargetModeReadWrite {
-		target.Mode = domain.TargetModeRestoreOnly
+) ([]domain.SnapshotInfo, error) {
+	if err := config.ValidateProfile(profile, u.registry); err != nil {
+		return nil, err
 	}
-	if target.PasswordKeyringKey == "" {
-		target.PasswordKeyringKey = fmt.Sprintf("kura:profile:%s:%s", profileID, target.ID)
+	target, err := config.ResolveTarget(profile, targetID)
+	if err != nil {
+		return nil, err
 	}
-
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.Profile{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return nil, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
 	}
-	if err := provider.ValidateOptions(target.Options); err != nil {
-		return domain.Profile{}, err
-	}
-
 	if err := u.secrets.Set(ctx, target.PasswordKeyringKey, password); err != nil {
-		return domain.Profile{}, err
+		return nil, err
 	}
-
 	spec, err := provider.ResolveRepo(ctx, target)
 	if err != nil {
-		return domain.Profile{}, err
+		return nil, err
 	}
 
 	passwordCmd := []string{u.binaryPath, "password-helper", "--key", target.PasswordKeyringKey}
-	if _, err := u.engine.Snapshots(ctx, spec, passwordCmd, nil); err != nil {
-		return domain.Profile{}, err
+	snapshots, err := u.engine.Snapshots(ctx, spec, passwordCmd, nil)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
-		return domain.Profile{}, err
+		return nil, err
 	}
-
-	target.Primary = true
-	target.Enabled = true
-	profile := domain.Profile{
-		ID:                profileID,
-		Name:              profileName,
-		Enabled:           true,
-		EmbedConfigInRepo: target.Mode == domain.TargetModeReadWrite,
-		Targets:           []domain.TargetConfig{target},
-	}
-
-	if err := config.ValidateProfile(profile, u.registry); err != nil {
-		return domain.Profile{}, err
-	}
-
 	replaced := false
 	for i := range cfg.Profiles {
 		if cfg.Profiles[i].ID == profile.ID {
@@ -213,15 +134,15 @@ func (u *MigrationUseCase) ConnectExistingRepo(
 		cfg.Profiles = append(cfg.Profiles, profile)
 	}
 	if err := u.configStore.Save(ctx, cfg); err != nil {
-		return domain.Profile{}, err
+		return nil, err
 	}
 	if u.scheduler != nil {
 		_ = u.scheduler.Sync(ctx, config.BuildScheduleJobs(cfg, u.binaryPath))
 	}
-	return profile, nil
+	return snapshots, nil
 }
 
-// BuildRecoverySheet generates an app-independent recovery guide with standard restic/rclone commands.
+// BuildRecoverySheet generates standard restic/rclone commands to recover data without Kura.
 func (u *MigrationUseCase) BuildRecoverySheet(ctx context.Context, profileID, targetID string) (domain.RecoverySheet, error) {
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
@@ -244,27 +165,30 @@ func (u *MigrationUseCase) BuildRecoverySheet(ctx context.Context, profileID, ta
 		return domain.RecoverySheet{}, err
 	}
 
-	envPrefix := ""
-	if rcloneCfg, ok := spec.Env["RCLONE_CONFIG"]; ok && rcloneCfg != "" {
-		envPrefix = fmt.Sprintf("RCLONE_CONFIG=%q ", rcloneCfg)
-	}
-
 	commands := []string{
-		fmt.Sprintf("%srestic -r %q snapshots", envPrefix, spec.URI),
-		fmt.Sprintf("%srestic -r %q restore latest --target ./restored", envPrefix, spec.URI),
+		fmt.Sprintf("export RESTIC_REPOSITORY=%q", spec.URI),
+		`export RESTIC_PASSWORD="" # Enter your encryption password here`,
 	}
+	if rcloneCfg, ok := spec.Env["RCLONE_CONFIG"]; ok && rcloneCfg != "" {
+		commands = append(commands, fmt.Sprintf("export RCLONE_CONFIG=%q", rcloneCfg))
+	}
+	commands = append(commands,
+		fmt.Sprintf("restic snapshots --tag %q", "profile:"+profile.ID),
+		"restic ls latest",
+		"restic restore latest --target ./restored_files",
+	)
 
-	var b strings.Builder
-	b.WriteString("# Kura App-Independent Recovery Sheet\n\n")
-	fmt.Fprintf(&b, "- **Profile**: %s (`%s`)\n", profile.Name, profile.ID)
-	fmt.Fprintf(&b, "- **Target**: `%s` (`%s`)\n", target.ID, target.Type)
-	fmt.Fprintf(&b, "- **Repository URI**: `%s`\n", spec.URI)
-	b.WriteString("- **Encryption Password**: `____________________________` (fill in manually; never stored in plaintext)\n\n")
-	b.WriteString("## Standard Recovery Commands (Without Kura)\n\n```bash\n")
-	for _, cmd := range commands {
-		b.WriteString(cmd + "\n")
+	var md strings.Builder
+	md.WriteString(fmt.Sprintf("# Kura App-Independent Recovery Sheet (%s / %s)\n\n", profile.Name, target.ID))
+	md.WriteString(fmt.Sprintf("- **Profile ID**: `%s`\n", profile.ID))
+	md.WriteString(fmt.Sprintf("- **Target**: `%s` (`%s`)\n", target.ID, target.Type))
+	md.WriteString(fmt.Sprintf("- **Repository URI**: `%s`\n", spec.URI))
+	md.WriteString("- **Encryption Password**: *(stored separately by user — never printed here)*\n\n")
+	md.WriteString("```bash\n")
+	for _, c := range commands {
+		md.WriteString(c + "\n")
 	}
-	b.WriteString("```\n")
+	md.WriteString("```\n")
 
 	return domain.RecoverySheet{
 		ProfileID:   profile.ID,
@@ -273,6 +197,6 @@ func (u *MigrationUseCase) BuildRecoverySheet(ctx context.Context, profileID, ta
 		TargetType:  target.Type,
 		RepoURI:     spec.URI,
 		Commands:    commands,
-		Markdown:    b.String(),
+		Markdown:    md.String(),
 	}, nil
 }
