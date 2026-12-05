@@ -23,9 +23,11 @@ func (s stubSecrets) Delete(context.Context, string) error      { return nil }
 
 type stubConfigStore struct{}
 
-func (stubConfigStore) Load(context.Context) (domain.AppConfig, error) { return domain.AppConfig{}, nil }
-func (stubConfigStore) Save(context.Context, domain.AppConfig) error   { return nil }
-func (stubConfigStore) ConfigPath() string                             { return "" }
+func (stubConfigStore) Load(context.Context) (domain.AppConfig, error) {
+	return domain.AppConfig{}, nil
+}
+func (stubConfigStore) Save(context.Context, domain.AppConfig) error { return nil }
+func (stubConfigStore) ConfigPath() string                           { return "" }
 
 type stubEnvChecker struct{ healthy bool }
 

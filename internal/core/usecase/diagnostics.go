@@ -16,7 +16,7 @@ import (
 )
 
 var secretRedactionPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(password|secret|token|client_secret|access_token|refresh_token)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,}]+)`),
+	regexp.MustCompile(`(?i)("?(?:password|secret|token|client_secret|access_token|refresh_token)"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)`),
 	regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9\-._~+/]+=*`),
 }
 

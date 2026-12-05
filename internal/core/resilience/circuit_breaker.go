@@ -62,8 +62,15 @@ func (cb *CircuitBreaker) Execute(fn func() error) error {
 	if err := cb.allow(); err != nil {
 		return err
 	}
+	completed := false
+	defer func() {
+		if !completed {
+			cb.record(false)
+		}
+	}()
 	err := fn()
 	cb.record(err == nil)
+	completed = true
 	return err
 }
 
