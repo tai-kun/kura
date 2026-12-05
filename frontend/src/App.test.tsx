@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
+import { VirtualList } from "./components/VirtualList";
 import { resetKuraStoreForTest } from "./state/kuraStore";
 
 afterEach(() => {
@@ -65,5 +66,30 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     // Assert
     expect(screen.getByLabelText("Filter status")).toBeTruthy();
     expect(screen.getByLabelText("Filter operation")).toBeTruthy();
+  });
+});
+
+describe("VirtualList (virtualization & layout thrashing prevention)", () => {
+  it("renders only visible window DOM nodes for 5,000 log rows", () => {
+    // Arrange
+    const items = Array.from({ length: 5000 }, (_, i) => ({ id: `row-${i}`, label: `Log #${i}` }));
+
+    // Act
+    render(
+      <VirtualList
+        items={items}
+        itemHeight={32}
+        viewportHeight={320}
+        overscan={2}
+        ariaLabel="Large log list"
+        getKey={(item) => item.id}
+        renderItem={(item) => <span>{item.label}</span>}
+      />,
+    );
+    const rendered = screen.getAllByRole("listitem");
+
+    // Assert (guard against vacuously true empty list)
+    expect(rendered.length).toBeGreaterThan(0);
+    expect(rendered.length).toBeLessThan(25);
   });
 });

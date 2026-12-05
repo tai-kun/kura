@@ -11,6 +11,7 @@ import type {
 
 export interface KuraSnapshot {
   initialized: boolean;
+  revalidating: boolean;
   lang: Language;
   dict: Record<string, string>;
   profiles: Profile[];
@@ -22,22 +23,62 @@ export interface KuraSnapshot {
   banner: string;
 }
 
+interface SWRCachePayload {
+  profiles: Profile[];
+  runs: RunRecord[];
+  health: EnvHealth | null;
+  mounts: ActiveMount[];
+  updateStatus: UpdateStatus | null;
+}
+
+const SWR_STORAGE_KEY = "kura:swr:v1";
 const listeners = new Set<() => void>();
 let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
+let revalidateInFlight: Promise<void> | null = null;
 
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
+function readSWRCache(): SWRCachePayload | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(SWR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SWRCachePayload>;
+    if (!Array.isArray(parsed.profiles) || !Array.isArray(parsed.runs)) return null;
+    return {
+      profiles: parsed.profiles,
+      runs: parsed.runs,
+      health: parsed.health ?? null,
+      mounts: Array.isArray(parsed.mounts) ? parsed.mounts : [],
+      updateStatus: parsed.updateStatus ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSWRCache(data: SWRCachePayload): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(SWR_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Fail-open when storage quota or private mode blocks caching.
+  }
+}
+
 function createInitialSnapshot(): KuraSnapshot {
+  const cached = readSWRCache();
   return {
-    initialized: false,
+    initialized: cached !== null,
+    revalidating: false,
     lang: "ja",
     dict: embeddedCatalogs.ja,
-    profiles: [],
-    runs: [],
-    health: null,
-    mounts: [],
-    updateStatus: null,
+    profiles: cached?.profiles ?? [],
+    runs: cached?.runs ?? [],
+    health: cached?.health ?? null,
+    mounts: cached?.mounts ?? [],
+    updateStatus: cached?.updateStatus ?? null,
     activeProgress: {},
     banner: "",
   };
@@ -120,28 +161,47 @@ export function getKuraSnapshot(): KuraSnapshot {
 
 export function getInitialLoadPromise(): Promise<void> {
   if (initialLoadPromise === null) {
-    initialLoadPromise = refreshKuraData();
+    // Stale-while-revalidate: serve cached data immediately if present while revalidating in background.
+    if (snapshot.initialized) {
+      initialLoadPromise = Promise.resolve();
+      void refreshKuraData();
+    } else {
+      initialLoadPromise = refreshKuraData();
+    }
   }
   return initialLoadPromise;
 }
 
-export async function refreshKuraData(): Promise<void> {
-  const [profiles, runs, health, mounts, updateStatus] = await Promise.all([
+export function refreshKuraData(): Promise<void> {
+  // Request coalescing: share a single in-flight revalidation promise across concurrent callers.
+  if (revalidateInFlight !== null) {
+    return revalidateInFlight;
+  }
+  updateSnapshot((prev) => ({ ...prev, revalidating: true }));
+  revalidateInFlight = Promise.all([
     kuraApi.profile.list(),
-    kuraApi.backup.listRuns({ limit: 100 }),
+    kuraApi.backup.listRuns({ limit: 1000 }),
     kuraApi.system.healthCheck(),
     kuraApi.restore.listMounts(),
     kuraApi.update.getStatus(),
-  ]);
-  updateSnapshot((prev) => ({
-    ...prev,
-    initialized: true,
-    profiles,
-    runs,
-    health,
-    mounts,
-    updateStatus,
-  }));
+  ])
+    .then(([profiles, runs, health, mounts, updateStatus]) => {
+      writeSWRCache({ profiles, runs, health, mounts, updateStatus });
+      updateSnapshot((prev) => ({
+        ...prev,
+        initialized: true,
+        revalidating: false,
+        profiles,
+        runs,
+        health,
+        mounts,
+        updateStatus,
+      }));
+    })
+    .finally(() => {
+      revalidateInFlight = null;
+    });
+  return revalidateInFlight;
 }
 
 export function setStoreBanner(banner: string): void {
@@ -149,7 +209,16 @@ export function setStoreBanner(banner: string): void {
 }
 
 export function setStoreProfiles(profiles: Profile[]): void {
-  updateSnapshot((prev) => ({ ...prev, profiles }));
+  updateSnapshot((prev) => {
+    writeSWRCache({
+      profiles,
+      runs: prev.runs,
+      health: prev.health,
+      mounts: prev.mounts,
+      updateStatus: prev.updateStatus,
+    });
+    return { ...prev, profiles };
+  });
 }
 
 export function setStoreMounts(mounts: ActiveMount[]): void {
@@ -178,5 +247,13 @@ export function resetKuraStoreForTest(): void {
   }
   listeners.clear();
   initialLoadPromise = null;
+  revalidateInFlight = null;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(SWR_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
   snapshot = createInitialSnapshot();
 }

@@ -67,6 +67,7 @@ import {
   ProfilesIcon,
   RestoreIcon,
 } from "./components/Icons";
+import { VirtualList } from "./components/VirtualList";
 import {
   changeStoreLanguage,
   getInitialLoadPromise,
@@ -676,11 +677,16 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       )}
                     </div>
                   ) : (
-                    <div className="pre-box stack" style={{ maxHeight: 220 }}>
-                      {filteredFiles.map((f) => {
+                    <VirtualList
+                      items={filteredFiles}
+                      itemHeight={32}
+                      viewportHeight={224}
+                      ariaLabel="Snapshot files"
+                      getKey={(f) => f.path}
+                      renderItem={(f) => {
                         const isChecked = selectedPaths.includes(f.path);
                         return (
-                          <label key={f.path} className="toggle-label">
+                          <label className="toggle-label">
                             <Checkbox
                               checked={isChecked}
                               onCheckedChange={(checked) => {
@@ -698,8 +704,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                             </span>
                           </label>
                         );
-                      })}
-                    </div>
+                      }}
+                    />
                   )}
                   <Field>
                     <FieldLabel>{t("restore.to_folder")}</FieldLabel>
@@ -1104,36 +1110,27 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 )}
               </div>
             ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Profile / Target</th>
-                    <th>Op</th>
-                    <th>Status</th>
-                    <th>Skipped</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRuns.map((r) => (
-                    <tr key={r.id}>
-                      <td>{r.startedAt}</td>
-                      <td>
-                        {r.profileId} / {r.targetId}
-                      </td>
-                      <td>{r.operation}</td>
-                      <td>
-                        <span
-                          className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
-                        >
-                          {r.status}
-                        </span>
-                      </td>
-                      <td>{r.skippedCount}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <VirtualList
+                items={filteredRuns}
+                itemHeight={38}
+                viewportHeight={340}
+                ariaLabel="Run history"
+                getKey={(r) => r.id}
+                renderItem={(r) => (
+                  <div className="row-between" style={{ width: "100%", fontSize: 13 }}>
+                    <span>{r.startedAt}</span>
+                    <span>
+                      {r.profileId} / {r.targetId} ({r.operation})
+                    </span>
+                    <span
+                      className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
+                    >
+                      {r.status}
+                    </span>
+                    <span>skipped: {r.skippedCount}</span>
+                  </div>
+                )}
+              />
             )}
           </div>
         </TabsPanel>
