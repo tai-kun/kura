@@ -42,7 +42,12 @@ function runtime(): WailsRuntime | undefined {
   return window.wails ?? window._wails;
 }
 
-async function callGo<T>(service: string, method: string, args: unknown[], fallback: () => T): Promise<T> {
+async function callGo<T>(
+  service: string,
+  method: string,
+  args: unknown[],
+  fallback: () => T,
+): Promise<T> {
   const rt = runtime();
   if (rt?.Call?.ByName) {
     return rt.Call.ByName<T>(`${SERVICE_PKG}.${service}.${method}`, ...args);
@@ -82,7 +87,8 @@ let fallbackUpdate: UpdateStatus = {
 
 export const kuraApi = {
   profile: {
-    list: () => callGo<Profile[]>("ProfileService", "ListProfiles", [], () => [...fallbackProfiles]),
+    list: () =>
+      callGo<Profile[]>("ProfileService", "ListProfiles", [], () => [...fallbackProfiles]),
     save: (profile: Profile, initialPassword: string, initRepo: boolean) =>
       callGo<Profile>("ProfileService", "SaveProfile", [profile, initialPassword, initRepo], () => {
         const idx = fallbackProfiles.findIndex((p) => p.id === profile.id);
@@ -112,30 +118,52 @@ export const kuraApi = {
         guardTriggered: false,
       })),
     exportToml: (profileId: string) =>
-      callGo<string>("ProfileService", "ExportProfileTOML", [profileId], () => `id = "${profileId}"\n`),
+      callGo<string>(
+        "ProfileService",
+        "ExportProfileTOML",
+        [profileId],
+        () => `id = "${profileId}"\n`,
+      ),
     previewImportToml: (tomlText: string) =>
       callGo<ImportPreview>("ProfileService", "PreviewImportTOML", [tomlText], () => ({
-        profile: fallbackProfiles[0] ?? createDefaultProfile("imported", "Imported", [], "/mnt/backup/repo"),
+        profile:
+          fallbackProfiles[0] ??
+          createDefaultProfile("imported", "Imported", [], "/mnt/backup/repo"),
         missingPaths: [],
       })),
     importToml: (tomlText: string, remaps: Record<string, string>) =>
       callGo<Profile>("ProfileService", "ImportProfileTOML", [tomlText, remaps], () => {
-        const p = createDefaultProfile(`imported-${Date.now()}`, "Imported Profile", [], "/mnt/backup/repo");
+        const p = createDefaultProfile(
+          `imported-${Date.now()}`,
+          "Imported Profile",
+          [],
+          "/mnt/backup/repo",
+        );
         fallbackProfiles = [...fallbackProfiles, p];
         return p;
       }),
-    connectExisting: (profileId: string, profileName: string, target: TargetConfig, password: string) =>
-      callGo<Profile>("ProfileService", "ConnectExistingRepo", [profileId, profileName, target, password], () => {
-        const p: Profile = {
-          id: profileId,
-          name: profileName,
-          enabled: true,
-          embedConfigInRepo: target.mode === "read_write",
-          targets: [target],
-        };
-        fallbackProfiles = [...fallbackProfiles, p];
-        return p;
-      }),
+    connectExisting: (
+      profileId: string,
+      profileName: string,
+      target: TargetConfig,
+      password: string,
+    ) =>
+      callGo<Profile>(
+        "ProfileService",
+        "ConnectExistingRepo",
+        [profileId, profileName, target, password],
+        () => {
+          const p: Profile = {
+            id: profileId,
+            name: profileName,
+            enabled: true,
+            embedConfigInRepo: target.mode === "read_write",
+            targets: [target],
+          };
+          fallbackProfiles = [...fallbackProfiles, p];
+          return p;
+        },
+      ),
   },
 
   backup: {
@@ -180,30 +208,44 @@ export const kuraApi = {
       })),
     unlockManual: (profileId: string, targetId: string) =>
       callGo<void>("BackupService", "UnlockManual", [profileId, targetId], () => undefined),
-    listRuns: (filter: { profileId?: string; targetId?: string; status?: string; limit?: number }) =>
-      callGo<RunRecord[]>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
+    listRuns: (filter: {
+      profileId?: string;
+      targetId?: string;
+      status?: string;
+      limit?: number;
+    }) => callGo<RunRecord[]>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
   },
 
   restore: {
     listSnapshots: (profileId: string, targetId: string) =>
       callGo<SnapshotInfo[]>("RestoreService", "ListSnapshots", [profileId, targetId], () => []),
     listFiles: (profileId: string, targetId: string, snapshotId: string) =>
-      callGo<FileEntry[]>("RestoreService", "ListFiles", [profileId, targetId, snapshotId], () => []),
+      callGo<FileEntry[]>(
+        "RestoreService",
+        "ListFiles",
+        [profileId, targetId, snapshotId],
+        () => [],
+      ),
     diff: (profileId: string, targetId: string, fromId: string, toId: string) =>
-      callGo<DiffEntry[]>("RestoreService", "DiffSnapshots", [profileId, targetId, fromId, toId], () => []),
+      callGo<DiffEntry[]>(
+        "RestoreService",
+        "DiffSnapshots",
+        [profileId, targetId, fromId, toId],
+        () => [],
+      ),
     restoreFiles: (
       profileId: string,
       targetId: string,
       snapshotId: string,
       destDir: string,
       includePaths: string[],
-      overwrite: boolean
+      overwrite: boolean,
     ) =>
       callGo<string>(
         "RestoreService",
         "RestoreFiles",
         [profileId, targetId, snapshotId, destDir, includePaths, overwrite],
-        () => destDir
+        () => destDir,
       ),
     mount: (profileId: string, targetId: string) =>
       callGo<ActiveMount>("RestoreService", "MountSnapshot", [profileId, targetId], () => {
@@ -225,7 +267,8 @@ export const kuraApi = {
       callGo<void>("RestoreService", "UnmountAll", [], () => {
         fallbackMounts = [];
       }),
-    listMounts: () => callGo<ActiveMount[]>("RestoreService", "ListActiveMounts", [], () => [...fallbackMounts]),
+    listMounts: () =>
+      callGo<ActiveMount[]>("RestoreService", "ListActiveMounts", [], () => [...fallbackMounts]),
   },
 
   system: {
@@ -236,7 +279,14 @@ export const kuraApi = {
         arch: "amd64",
         appVersion: "0.1.0",
         restic: { available: true, path: "/usr/bin/restic", version: "restic" },
-        rclone: { available: true, path: "/usr/bin/rclone", version: "rclone", goVersion: "go1.25", pqTlsReady: true, configPath: "~/.config/kura/rclone.conf" },
+        rclone: {
+          available: true,
+          path: "/usr/bin/rclone",
+          version: "rclone",
+          goVersion: "go1.25",
+          pqTlsReady: true,
+          configPath: "~/.config/kura/rclone.conf",
+        },
         fuse: { supported: true, available: true, binary: "fusermount3" },
         schedulerOk: true,
         schedulerNote: "systemd --user",
@@ -253,13 +303,24 @@ export const kuraApi = {
         markdown: "",
       })),
     exportDiagnosticZip: (outPath: string, anonymizePaths: boolean) =>
-      callGo<void>("SystemService", "ExportDiagnosticZip", [outPath, anonymizePaths], () => undefined),
+      callGo<void>(
+        "SystemService",
+        "ExportDiagnosticZip",
+        [outPath, anonymizePaths],
+        () => undefined,
+      ),
     getTranslations: (lang: Language) =>
-      callGo<Record<string, string>>("SystemService", "GetTranslations", [lang], () => embeddedCatalogs[lang]),
+      callGo<Record<string, string>>(
+        "SystemService",
+        "GetTranslations",
+        [lang],
+        () => embeddedCatalogs[lang],
+      ),
   },
 
   update: {
-    getStatus: () => callGo<UpdateStatus>("UpdateService", "GetUpdateStatus", [], () => fallbackUpdate),
+    getStatus: () =>
+      callGo<UpdateStatus>("UpdateService", "GetUpdateStatus", [], () => fallbackUpdate),
     checkNow: () => callGo<UpdateStatus>("UpdateService", "CheckNow", [], () => fallbackUpdate),
     skipVersion: (version: string) =>
       callGo<void>("UpdateService", "SkipVersion", [version], () => {
@@ -275,8 +336,10 @@ export const kuraApi = {
   events: {
     onBackupProgress: (cb: (p: Progress) => void) => onEvent<Progress>("backup:progress", cb),
     onBackupCompleted: (cb: (rec: RunRecord) => void) => onEvent<RunRecord>("backup:completed", cb),
-    onMountChanged: (cb: (mounts: ActiveMount[]) => void) => onEvent<ActiveMount[]>("mount:changed", cb),
-    onUpdateAvailable: (cb: (info: ReleaseInfo) => void) => onEvent<ReleaseInfo>("update:available", cb),
+    onMountChanged: (cb: (mounts: ActiveMount[]) => void) =>
+      onEvent<ActiveMount[]>("mount:changed", cb),
+    onUpdateAvailable: (cb: (info: ReleaseInfo) => void) =>
+      onEvent<ReleaseInfo>("update:available", cb),
   },
 };
 
@@ -286,7 +349,7 @@ export function createDefaultProfile(
   paths: string[],
   repoPath: string,
   mountPoint = "",
-  markerFile = ".kura-target"
+  markerFile = ".kura-target",
 ): Profile {
   return {
     id,
