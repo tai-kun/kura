@@ -3,6 +3,9 @@ go = "1.27.4"
 node = "24"
 pnpm = "12.26.0"
 golangci-lint = "2"
+"github:mpyw/declscope" = "0.26.0"
+"go:go.uber.org/nilaway/cmd/nilaway" = "latest"
+"go:golang.org/x/vuln/cmd/govulncheck" = "latest"
 
 [env]
 GOTMPDIR = "{{config_root}}/.tmp/go"
@@ -106,13 +109,22 @@ pnpm --dir frontend run fmt:check
 '''
 
 [tasks.lint]
-description = "Run Go vet, golangci-lint, frontend Oxlint, and TypeScript 7 typecheck"
+description = "Run Go vet, golangci-lint, declscope, nilaway, frontend Oxlint (Cloudflare preset), and TypeScript 7 typecheck"
 run = '''
 mkdir -p "$GOTMPDIR"
 go vet -tags headless ./...
 golangci-lint run ./...
+go vet -tags headless -vettool="$(command -v declscope)" ./...
+go vet -tags headless -vettool="$(command -v nilaway)" ./...
 pnpm --dir frontend run lint
 pnpm --dir frontend run typecheck
+'''
+
+[tasks.vuln]
+description = "Scan Go dependencies and called symbols for known vulnerabilities (govulncheck)"
+run = '''
+mkdir -p "$GOTMPDIR"
+govulncheck -tags headless ./...
 '''
 
 [tasks.test]
@@ -125,7 +137,7 @@ pnpm --dir frontend run test
 
 [tasks.check]
 description = "Run all quality gates (fmt:check, lint, test, build:headless)"
-depends = ["fmt:check", "lint", "test", "build:headless"]
+depends = ["fmt:check", "lint", "vuln", "test", "build:headless"]
 
 [tasks.docs]
 description = "Assemble static documentation site into _site/ (matches GitHub Pages)"

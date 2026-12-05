@@ -36,6 +36,14 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: latest
+      - name: Install and run declscope, nilaway, and govulncheck
+        run: |
+          go install github.com/mpyw/declscope/cmd/declscope@v0.26.0
+          go install go.uber.org/nilaway/cmd/nilaway@latest
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go vet -tags headless -vettool="$(command -v declscope)" ./...
+          go vet -tags headless -vettool="$(command -v nilaway)" ./...
+          govulncheck -tags headless ./...
       - name: Install GTK4, WebKitGTK 6.0, restic, rclone, and fuse3
         run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
       - name: Run Go tests with race detector (headless + full)
