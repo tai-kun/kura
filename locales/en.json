@@ -23,7 +23,7 @@
   "profiles.new": "New Profile",
   "profiles.connect_existing": "Connect Existing Repo",
   "profiles.import_export": "Import / Export",
-  "profiles.local_baseline": "Local (Baseline)",
+  "profiles.local_baseline": "Primary destination",
   "profiles.additional_destinations": "Additional Destinations (Optional)",
   "profiles.inherit_selection": "Inherit Selection from Local",
   "profiles.inherit_retention": "Inherit Retention from Local",

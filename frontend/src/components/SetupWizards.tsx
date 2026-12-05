@@ -112,8 +112,11 @@ export function FirstRunWizardDialog(props: {
   const [customPathsText, setCustomPathsText] = useState("");
   const [excludeText, setExcludeText] = useState(DEFAULT_EXCLUDE_TEXT);
   const [respectGitignore, setRespectGitignore] = useState(true);
+  const [destinationType, setDestinationType] = useState<"local" | "gdrive">("local");
   const [repoPath, setRepoPath] = useState("/var/backups/kura/personal");
   const [mountPoint, setMountPoint] = useState("");
+  const [rcloneRemote, setRcloneRemote] = useState("kura-gdrive");
+  const [repoSubpath, setRepoSubpath] = useState("KuraBackups/personal");
   const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>("hourly");
   const [customSchedule, setCustomSchedule] = useState("*-*-* 03:00:00");
   const [keepLast, setKeepLast] = useState(5);
@@ -148,8 +151,15 @@ export function FirstRunWizardDialog(props: {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const conflictingSource = allPaths.find((src) => isSameOrSubpath(src, repoPath));
+  const conflictingSource =
+    destinationType === "local"
+      ? allPaths.find((src) => isSameOrSubpath(src, repoPath))
+      : undefined;
   const hasDestConflict = Boolean(conflictingSource);
+  const isDestinationValid =
+    destinationType === "local"
+      ? repoPath.trim().length > 0 && !hasDestConflict
+      : rcloneRemote.trim().length > 0 && repoSubpath.trim().length > 0;
 
   const effectiveSchedule =
     schedulePreset === "manual"
@@ -175,7 +185,7 @@ export function FirstRunWizardDialog(props: {
   const canProceed =
     (step === 0 && name.trim().length > 0) ||
     (step === 1 && allPaths.length > 0) ||
-    (step === 2 && repoPath.trim().length > 0 && !hasDestConflict) ||
+    (step === 2 && isDestinationValid) ||
     (step === 3 && !hasRetentionError && !hasScheduleError) ||
     (step === 4 && confirmed && password.length >= 4) ||
     step === 5;
@@ -448,74 +458,164 @@ export function FirstRunWizardDialog(props: {
               <>
                 <Field>
                   <span className="field-label-row">
-                    <FieldLabel>
-                      {ui(
-                        "バックアップの保存先フォルダーパスを入力",
-                        "Backup destination folder path",
-                      )}
-                    </FieldLabel>
+                    <FieldLabel>{ui("保存先の種類を選択", "Select destination type")}</FieldLabel>
                     <FieldHelp
-                      buttonLabel={ui("保存先フォルダーのヘルプ", "Help for destination folder")}
-                      title={ui("保存先フォルダーとは", "Where backups are stored")}
+                      buttonLabel={ui("保存先の種類のヘルプ", "Help for destination type")}
+                      title={ui("保存先の種類について", "Choosing where to store backups")}
                       body={ui(
-                        "暗号化されたバックアップデータを保存するフォルダーです。パソコン内の別ドライブ・別フォルダー、外付け SSD / HDD、NAS など任意の場所を指定できます。ただし、バックアップ対象のフォルダー自身やその配下は保存先に指定できません。",
-                        "Any folder where encrypted backup data is stored (another internal drive, external SSD/HDD, NAS, or dedicated local folder). It cannot be inside one of the backup source folders.",
+                        "パソコン内や外付けドライブだけでなく、ローカルに保存せず Google ドライブのみへ直接バックアップすることもできます。あとからもう一方の保存先を追加して二重化することも可能です。",
+                        "You can back up to a local/external folder, or directly to Google Drive without storing a local copy. You can also add a second destination later.",
                       )}
-                      example="/var/backups/kura/personal"
                     />
                   </span>
-                  <Input
-                    value={repoPath}
-                    onChange={(e) => setRepoPath(e.target.value)}
-                    placeholder={ui(
-                      "例：/var/backups/kura/personal",
-                      "e.g. /var/backups/kura/personal",
-                    )}
-                  />
-                  {hasDestConflict ? (
-                    <p className="field-error" role="alert">
-                      {ui(
-                        `バックアップ対象のフォルダー（${conflictingSource}）自身やその配下は保存先に指定できません。別の場所を指定してください。`,
-                        `Destination cannot be the same as or inside a source folder (${conflictingSource}). Choose a separate location.`,
-                      )}
-                    </p>
-                  ) : (
-                    <p className="field-hint">
-                      {ui(
-                        "パソコン内の別フォルダー、外付けドライブ、NAS など任意の場所を指定できます。",
-                        "Can be another folder on this computer, an external drive, or a NAS.",
-                      )}
-                    </p>
-                  )}
+                  <select
+                    className="native-select"
+                    aria-label={ui("保存先の種類", "Destination type")}
+                    value={destinationType}
+                    onChange={(e) => {
+                      if (e.target.value === "local" || e.target.value === "gdrive") {
+                        setDestinationType(e.target.value);
+                      }
+                    }}
+                  >
+                    <option value="local">{props.t("provider.local.name")}</option>
+                    <option value="gdrive">{props.t("provider.gdrive.name")}</option>
+                  </select>
                 </Field>
 
-                <Field>
-                  <span className="field-label-row">
-                    <FieldLabel>
-                      {ui(
-                        "接続確認パス（外付けドライブや NAS を使う場合のみ・任意）",
-                        "Mount check path (optional, for removable drives or NAS)",
+                {destinationType === "local" ? (
+                  <>
+                    <Field>
+                      <span className="field-label-row">
+                        <FieldLabel>
+                          {ui(
+                            "バックアップの保存先フォルダーパスを入力",
+                            "Backup destination folder path",
+                          )}
+                        </FieldLabel>
+                        <FieldHelp
+                          buttonLabel={ui(
+                            "保存先フォルダーのヘルプ",
+                            "Help for destination folder",
+                          )}
+                          title={ui("保存先フォルダーとは", "Where backups are stored")}
+                          body={ui(
+                            "暗号化されたバックアップデータを保存するフォルダーです。パソコン内の別ドライブ・別フォルダー、外付け SSD / HDD、NAS など任意の場所を指定できます。ただし、バックアップ対象のフォルダー自身やその配下は保存先に指定できません。",
+                            "Any folder where encrypted backup data is stored (another internal drive, external SSD/HDD, NAS, or dedicated local folder). It cannot be inside one of the backup source folders.",
+                          )}
+                          example="/var/backups/kura/personal"
+                        />
+                      </span>
+                      <Input
+                        value={repoPath}
+                        onChange={(e) => setRepoPath(e.target.value)}
+                        placeholder={ui(
+                          "例：/var/backups/kura/personal",
+                          "e.g. /var/backups/kura/personal",
+                        )}
+                      />
+                      {hasDestConflict ? (
+                        <p className="field-error" role="alert">
+                          {ui(
+                            `バックアップ対象のフォルダー（${conflictingSource}）自身やその配下は保存先に指定できません。別の場所を指定してください。`,
+                            `Destination cannot be the same as or inside a source folder (${conflictingSource}). Choose a separate location.`,
+                          )}
+                        </p>
+                      ) : (
+                        <p className="field-hint">
+                          {ui(
+                            "パソコン内の別フォルダー、外付けドライブ、NAS など任意の場所を指定できます。",
+                            "Can be another folder on this computer, an external drive, or a NAS.",
+                          )}
+                        </p>
                       )}
-                    </FieldLabel>
-                    <FieldHelp
-                      buttonLabel={ui("接続確認パスのヘルプ", "Help for mount check path")}
-                      title={ui("接続確認パスとは", "Preventing writes when unmounted")}
-                      body={ui(
-                        "外付けドライブや NAS に保存する場合のみ、その接続先パス（例：/mnt/backup）を入れておくと未接続時に安全にスキップします。常時接続のパソコン内フォルダーへ保存する場合は空欄のままで問題ありません。",
-                        "Only needed when backing up to a removable drive or NAS. If set and unmounted, backups safely skip. Leave blank for always-connected local folders.",
-                      )}
-                      example="/mnt/backup"
-                    />
-                  </span>
-                  <Input
-                    value={mountPoint}
-                    onChange={(e) => setMountPoint(e.target.value)}
-                    placeholder={ui(
-                      "例：/mnt/backup（不要なら空欄）",
-                      "e.g. /mnt/backup (optional)",
-                    )}
-                  />
-                </Field>
+                    </Field>
+
+                    <Field>
+                      <span className="field-label-row">
+                        <FieldLabel>
+                          {ui(
+                            "接続確認パス（外付けドライブや NAS を使う場合のみ・任意）",
+                            "Mount check path (optional, for removable drives or NAS)",
+                          )}
+                        </FieldLabel>
+                        <FieldHelp
+                          buttonLabel={ui("接続確認パスのヘルプ", "Help for mount check path")}
+                          title={ui("接続確認パスとは", "Preventing writes when unmounted")}
+                          body={ui(
+                            "外付けドライブや NAS に保存する場合のみ、その接続先パス（例：/mnt/backup）を入れておくと未接続時に安全にスキップします。常時接続のパソコン内フォルダーへ保存する場合は空欄のままで問題ありません。",
+                            "Only needed when backing up to a removable drive or NAS. If set and unmounted, backups safely skip. Leave blank for always-connected local folders.",
+                          )}
+                          example="/mnt/backup"
+                        />
+                      </span>
+                      <Input
+                        value={mountPoint}
+                        onChange={(e) => setMountPoint(e.target.value)}
+                        placeholder={ui(
+                          "例：/mnt/backup（不要なら空欄）",
+                          "e.g. /mnt/backup (optional)",
+                        )}
+                      />
+                    </Field>
+                  </>
+                ) : (
+                  <>
+                    <Field>
+                      <span className="field-label-row">
+                        <FieldLabel>
+                          {ui(
+                            "Google ドライブ上の保存先フォルダーを入力",
+                            "Google Drive folder path",
+                          )}
+                        </FieldLabel>
+                        <FieldHelp
+                          buttonLabel={ui(
+                            "Google ドライブ保存先のヘルプ",
+                            "Help for Google Drive path",
+                          )}
+                          title={ui("Google ドライブ上の保存先", "Google Drive backup folder")}
+                          body={ui(
+                            "Google ドライブ内に作成されるバックアップ専用フォルダーのパスです。データはすべて暗号化された状態でアップロードされます。",
+                            "The folder path inside your Google Drive where encrypted backup data will be stored.",
+                          )}
+                          example="KuraBackups/personal"
+                        />
+                      </span>
+                      <Input
+                        value={repoSubpath}
+                        onChange={(e) => setRepoSubpath(e.target.value)}
+                        placeholder={ui("例：KuraBackups/personal", "e.g. KuraBackups/personal")}
+                      />
+                    </Field>
+
+                    <Field>
+                      <span className="field-label-row">
+                        <FieldLabel>{ui("rclone リモート名", "rclone remote name")}</FieldLabel>
+                        <FieldHelp
+                          buttonLabel={ui("rclone リモート名のヘルプ", "Help for rclone remote")}
+                          title={ui("rclone リモート名とは", "What is an rclone remote?")}
+                          body={ui(
+                            "Kura が Google ドライブと通信するための接続設定名です。通常は既定の「kura-gdrive」のままで問題ありません。",
+                            "The rclone connection name Kura uses for Google Drive. The default 'kura-gdrive' works in most setups.",
+                          )}
+                          example="kura-gdrive"
+                        />
+                      </span>
+                      <Input
+                        value={rcloneRemote}
+                        onChange={(e) => setRcloneRemote(e.target.value)}
+                        placeholder={ui("例：kura-gdrive", "e.g. kura-gdrive")}
+                      />
+                      <p className="field-hint">
+                        {ui(
+                          "ローカルには保存せず、Google ドライブのみへバックアップする設定として作成されます。",
+                          "This plan will back up directly to Google Drive without requiring a local copy.",
+                        )}
+                      </p>
+                    </Field>
+                  </>
+                )}
               </>
             )}
 
@@ -867,10 +967,18 @@ export function FirstRunWizardDialog(props: {
                 <dd>
                   {respectGitignore ? ui("ルールに従う", "Follow rules") : ui("従わない", "Ignore")}
                 </dd>
+                <dt>{ui("保存先の種類", "Destination type")}</dt>
+                <dd>{props.t(`provider.${destinationType}.name`)}</dd>
                 <dt>{ui("保存先フォルダー", "Destination")}</dt>
-                <dd className="mono">{repoPath}</dd>
-                <dt>{ui("接続確認パス", "Mount check path")}</dt>
-                <dd className="mono">{mountPoint || ui("指定なし", "None")}</dd>
+                <dd className="mono">
+                  {destinationType === "local" ? repoPath : `${rcloneRemote}:${repoSubpath}`}
+                </dd>
+                {destinationType === "local" && (
+                  <>
+                    <dt>{ui("接続確認パス", "Mount check path")}</dt>
+                    <dd className="mono">{mountPoint || ui("指定なし", "None")}</dd>
+                  </>
+                )}
                 <dt>{ui("実行タイミング", "Schedule")}</dt>
                 <dd>{scheduleSummaryLabel}</dd>
                 <dt>{ui("世代管理", "Retention")}</dt>
@@ -909,7 +1017,7 @@ export function FirstRunWizardDialog(props: {
                 !confirmed ||
                 password.length < 4 ||
                 allPaths.length === 0 ||
-                hasDestConflict ||
+                !isDestinationValid ||
                 hasRetentionError ||
                 hasScheduleError
               }
@@ -928,6 +1036,9 @@ export function FirstRunWizardDialog(props: {
                     mountPoint.trim(),
                     ".kura-target",
                     {
+                      primaryType: destinationType,
+                      rcloneRemote: rcloneRemote.trim(),
+                      repoSubpath: repoSubpath.trim(),
                       exclude: excludePatterns,
                       respectGitignore,
                       schedule: effectiveSchedule,
