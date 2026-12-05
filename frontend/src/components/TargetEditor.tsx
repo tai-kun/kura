@@ -1,3 +1,4 @@
+import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
@@ -97,9 +98,12 @@ export function TargetEditor(props: {
   target: TargetConfig;
   primary?: TargetConfig;
   lang: Language;
+  isDirty?: boolean;
   onChange: (next: TargetConfig) => void;
+  onSave?: () => void;
+  onReset?: () => void;
 }) {
-  const { target, primary, lang, onChange } = props;
+  const { target, primary, lang, isDirty = false, onChange, onSave, onReset } = props;
   const isJa = lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
@@ -491,6 +495,31 @@ export function TargetEditor(props: {
         <p className="field-error" role="alert">
           {validationError}
         </p>
+      )}
+
+      {onSave && (
+        <div className="target-editor-footer">
+          <span className="field-hint" style={{ margin: 0 }}>
+            {isDirty
+              ? ui("未保存の変更があります。", "You have unsaved changes.")
+              : ui("変更すると保存できます。", "Edit fields above to save.")}
+          </span>
+          <div className="row-compact">
+            {onReset && (
+              <Button type="button" disabled={!isDirty} onClick={onReset}>
+                {ui("変更を破棄", "Discard")}
+              </Button>
+            )}
+            <Button
+              type="button"
+              data-variant="solid"
+              disabled={!isDirty || Boolean(validationError)}
+              onClick={onSave}
+            >
+              {ui("この保存先の設定を保存", "Save destination settings")}
+            </Button>
+          </div>
+        </div>
       )}
     </div>
   );
