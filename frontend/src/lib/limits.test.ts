@@ -1,7 +1,38 @@
 import { describe, expect, it } from "vite-plus/test";
-import { INPUT_LIMITS, validateLineItems } from "./limits";
+import {
+  INPUT_LIMITS,
+  parseConfigLines,
+  validateLineItems,
+  validateTextareaRawSize,
+} from "./limits";
 
-describe("INPUT_LIMITS & validateLineItems", () => {
+describe("INPUT_LIMITS, parseConfigLines & validation", () => {
+  it("ignores blank lines and #-prefixed comment lines", () => {
+    const raw = [
+      "# Work folders",
+      "  # Indented comment",
+      "/home/user/Work",
+      "",
+      "  /home/user/Notes  ",
+      "#/home/user/CommentedOut",
+    ].join("\n");
+
+    expect(parseConfigLines(raw)).toEqual(["/home/user/Work", "/home/user/Notes"]);
+  });
+
+  it("enforces raw textarea size limit including comments", () => {
+    const hugeComments = `# ${"a".repeat(INPUT_LIMITS.pathsTextMaxLen)}`;
+    const err = validateTextareaRawSize(
+      hugeComments,
+      INPUT_LIMITS.pathsTextMaxLen,
+      "対象のフォルダー",
+      "Target folders",
+      "ja",
+    );
+    expect(err).not.toBeNull();
+    expect(err).toContain("65,536");
+  });
+
   it("allows up to maxCount items and rejects exceeding maxCount", () => {
     const exactMax = Array.from(
       { length: INPUT_LIMITS.selectionPathsMaxCount },

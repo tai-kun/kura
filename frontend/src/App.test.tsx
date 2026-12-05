@@ -77,7 +77,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText("ドキュメント")).toBeTruthy();
     expect(screen.getByText("写真")).toBeTruthy();
     expect(screen.getByPlaceholderText("例：/home/user/Work")).toBeTruthy();
-    expect(screen.getByText(/glob パターンは使用できません/)).toBeTruthy();
+    expect(screen.getByText(/glob パターン不可・# 始まりはコメント/)).toBeTruthy();
     expect(screen.getByText(/除外パターンを入力/)).toBeTruthy();
     expect(screen.getByText(".gitignore のルールに従う")).toBeTruthy();
 

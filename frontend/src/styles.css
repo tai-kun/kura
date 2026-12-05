@@ -1774,3 +1774,18 @@ td {
   padding: 0 10px !important;
   font-size: 12px !important;
 }
+
+/* Multi-line password / encryption key textarea */
+.password-textarea {
+  font-family: var(--font-password);
+  font-size: 14px;
+  line-height: 1.6;
+  letter-spacing: 0.05em;
+  font-variant-ligatures: none;
+  resize: vertical;
+  min-height: 76px;
+}
+
+.password-textarea.masked {
+  -webkit-text-security: disc;
+}

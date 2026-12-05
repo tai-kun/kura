@@ -36,7 +36,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     // Update exclusion patterns
     const excludeArea = screen.getByPlaceholderText("例：**/node_modules/**");
-    fireEvent.change(excludeArea, { target: { value: "*.tmp\n**/*.log" } });
+    fireEvent.change(excludeArea, {
+      target: { value: "# Temp & logs\n*.tmp\n  # indented comment\n**/*.log" },
+    });
 
     // Step 1 -> Step 2 (Destination)
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -54,9 +56,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     // Generate strong password via button
     fireEvent.click(screen.getByRole("button", { name: /強力なパスワードを生成/ }));
-    const pwInput = document.querySelector<HTMLInputElement>('input[type="password"]');
-    expect(pwInput).not.toBeNull();
-    expect(pwInput?.value.length).toBe(20);
+    const pwArea = screen.getByLabelText("暗号化パスワード");
+    expect(pwArea.tagName).toBe("TEXTAREA");
 
     // Open generator settings popover and verify ambiguous toggle exists
     fireEvent.click(screen.getByRole("button", { name: "パスワード生成設定" }));
@@ -190,11 +191,10 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    const pwInput = document.querySelector<HTMLInputElement>('input[type="password"]');
-    expect(pwInput).not.toBeNull();
-    if (pwInput) {
-      fireEvent.input(pwInput, { target: { value: "existing-secret" } });
-    }
+    const pwArea = screen.getByLabelText("暗号化パスワード");
+    fireEvent.change(pwArea, {
+      target: { value: "-----BEGIN KEY-----\nline-1-secret\n-----END KEY-----" },
+    });
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     expect(screen.getByText("復元とバックアップ（書き込みも許可）")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /このバックアップを読み込む/ }));

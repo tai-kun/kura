@@ -23,6 +23,7 @@ const (
 	MaxExcludePatterns   = 500
 	MaxIncludePatterns   = 200
 	MaxTargetsPerProfile = 20
+	MaxPasswordLength    = 16384
 )
 
 // DefaultAppConfig returns a baseline AppConfig with safe local-first defaults.
