@@ -77,7 +77,7 @@ func TestSystemService_GetTranslationsAutoResolvesLocale(t *testing.T) {
 	enCatalog := svc.GetTranslations(context.Background(), "en")
 
 	// Assert
-	if jaCatalog["nav.dashboard"] != "ダッシュボード" {
+	if jaCatalog["nav.dashboard"] != "ホーム" {
 		t.Fatalf("expected Japanese auto catalog, got %q", jaCatalog["nav.dashboard"])
 	}
 	if enCatalog["nav.dashboard"] != "Dashboard" {

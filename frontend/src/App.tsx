@@ -19,21 +19,10 @@ import {
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@ui-sdk/react/dialog";
+
 import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
-import {
-  PasswordInput,
-  PasswordInputControl,
-  PasswordInputToggle,
-} from "@ui-sdk/react/password-input";
+
 import {
   Popover,
   PopoverClose,
@@ -54,8 +43,10 @@ import {
 } from "@ui-sdk/react/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
-import { Textarea } from "@ui-sdk/react/textarea";
-import { createDefaultProfile, embeddedCatalogs, kuraApi } from "./api/kura";
+
+import { embeddedCatalogs, kuraApi } from "./api/kura";
+import { FieldHelp } from "./components/FieldHelp";
+import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import {
   ChevronIcon,
   DashboardIcon,
@@ -88,7 +79,6 @@ import type {
   Profile,
   RecoverySheet,
   SnapshotInfo,
-  TargetMode,
 } from "./types/kura";
 
 function formatBytes(bytes: number): string {
@@ -328,6 +318,24 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     });
   };
 
+  const isJa = store.lang === "ja";
+  const ui = (ja: string, en: string) => (isJa ? ja : en);
+  const statusLabel = (st: string) => {
+    if (!isJa) return st;
+    if (st === "success") return "成功";
+    if (st === "warning") return "警告";
+    if (st === "failed") return "失敗";
+    if (st === "skipped") return "スキップ";
+    return st;
+  };
+  const opLabel = (op: string) => {
+    if (!isJa) return op;
+    if (op === "backup") return "バックアップ";
+    if (op === "prune") return "古い履歴の整理";
+    if (op === "check") return "整合性チェック";
+    if (op === "restore") return "復元";
+    return op;
+  };
   const activeJobCount = Object.keys(store.activeProgress).length;
 
   return (
@@ -404,6 +412,40 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 <EmptyBoxIcon />
                 <h3>{t("dashboard.no_profiles")}</h3>
                 <p>{t("app.tagline")}</p>
+                <div className="onboarding-steps">
+                  <div className="onboarding-step">
+                    <span className="onboarding-step-num">STEP 1</span>
+                    <strong>{ui("守るフォルダを選ぶ", "Pick folders to protect")}</strong>
+                    <span>
+                      {ui(
+                        "ドキュメントや写真など、大切なフォルダをチェックで選びます。",
+                        "Select Documents, Pictures, or any custom folder you want to protect.",
+                      )}
+                    </span>
+                  </div>
+                  <div className="onboarding-step">
+                    <span className="onboarding-step-num">STEP 2</span>
+                    <strong>
+                      {ui("保存先とパスワードを決める", "Choose destination & password")}
+                    </strong>
+                    <span>
+                      {ui(
+                        "外付けドライブやクラウドを指定し、暗号化パスワードを設定します。",
+                        "Pick an external drive or cloud storage and set your encryption password.",
+                      )}
+                    </span>
+                  </div>
+                  <div className="onboarding-step">
+                    <span className="onboarding-step-num">STEP 3</span>
+                    <strong>{ui("あとは自動でおまかせ", "Automatic encrypted backups")}</strong>
+                    <span>
+                      {ui(
+                        "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
+                        "Run anytime from Home and restore individual files whenever needed.",
+                      )}
+                    </span>
+                  </div>
+                </div>
                 <div className="row">
                   <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
                     <PlusIcon /> {t("dashboard.setup_wizard")}
@@ -564,6 +606,22 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
           <TabsPanel value="restore">
             <div className="card">
+              <div className="guide-strip">
+                <span className="guide-step">
+                  <span className="guide-num">1</span>
+                  <span>{ui("設定と保存先を選ぶ", "Choose plan & destination")}</span>
+                </span>
+                <span aria-hidden="true">→</span>
+                <span className="guide-step">
+                  <span className="guide-num">2</span>
+                  <span>{ui("「過去の履歴を読み込む」を押す", "Click Load history")}</span>
+                </span>
+                <span aria-hidden="true">→</span>
+                <span className="guide-step">
+                  <span className="guide-num">3</span>
+                  <span>{ui("復元したいファイルを選んで実行", "Select files and restore")}</span>
+                </span>
+              </div>
               <div className="row" style={{ marginBottom: 14 }}>
                 <select
                   className="native-select"
@@ -642,8 +700,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               ) : snapshots.length === 0 ? (
                 <div className="empty-state">
                   <EmptyBoxIcon />
-                  <h3>{t("restore.select_snapshot")}</h3>
-                  <p>{t("nav.restore")}</p>
+                  <h3>{ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}</h3>
+                  <p>
+                    {ui(
+                      "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
+                      "Choose your backup plan and destination above, then click Load history.",
+                    )}
+                  </p>
                 </div>
               ) : (
                 <div className="grid-2">
@@ -652,10 +715,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       <table>
                         <thead>
                           <tr>
-                            <th>ID</th>
-                            <th>Time</th>
-                            <th>Host</th>
-                            <th>Size</th>
+                            <th>{ui("履歴ID", "ID")}</th>
+                            <th>{ui("日時", "Time")}</th>
+                            <th>{ui("パソコン名", "Host")}</th>
+                            <th>{ui("容量", "Size")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -739,15 +802,17 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
                   <div className="stack">
                     <Input
-                      placeholder="Filter files"
+                      placeholder={ui("ファイル名で絞り込み", "Filter files")}
                       value={fileFilter}
                       onChange={(e) => setFileFilter(e.target.value)}
                     />
                     {filteredFiles.length === 0 ? (
                       <div className="empty-state" style={{ padding: "20px 12px" }}>
-                        <p>0 files</p>
+                        <p>{ui("表示するファイルがありません", "No files to display")}</p>
                         {fileFilter && (
-                          <Button onClick={() => setFileFilter("")}>Clear filter</Button>
+                          <Button onClick={() => setFileFilter("")}>
+                            {ui("絞り込みを解除", "Clear filter")}
+                          </Button>
                         )}
                       </div>
                     ) : (
@@ -782,18 +847,41 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       />
                     )}
                     <Field>
-                      <FieldLabel>{t("restore.to_folder")}</FieldLabel>
+                      <span className="field-label-row">
+                        <FieldLabel>
+                          {ui("復元先フォルダのパスを入力", "Destination folder path")}
+                        </FieldLabel>
+                        <FieldHelp
+                          buttonLabel={ui("復元先フォルダのヘルプ", "Help for restore folder")}
+                          title={ui("安全な別フォルダへの復元", "Restoring to a separate folder")}
+                          body={ui(
+                            "現在のファイルを壊さないよう、まずは別のフォルダへ取り出して中身を確認するのがおすすめです。",
+                            "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
+                          )}
+                          example="/tmp/kura-restore"
+                        />
+                      </span>
                       <Input
                         value={restoreDestDir}
                         onChange={(e) => setRestoreDestDir(e.target.value)}
                       />
                     </Field>
-                    <label className="toggle-label">
-                      <Switch checked={overwriteMode} onCheckedChange={setOverwriteMode}>
-                        <SwitchThumb />
-                      </Switch>
-                      <span>{t("restore.overwrite")}</span>
-                    </label>
+                    <div className="row-compact">
+                      <label className="toggle-label">
+                        <Switch checked={overwriteMode} onCheckedChange={setOverwriteMode}>
+                          <SwitchThumb />
+                        </Switch>
+                        <span>{t("restore.overwrite")}</span>
+                      </label>
+                      <FieldHelp
+                        buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
+                        title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
+                        body={ui(
+                          "オンにすると、復元先フォルダではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
+                          "When enabled, files are restored directly to their original paths after a confirmation prompt.",
+                        )}
+                      />
+                    </div>
                     <Button
                       data-variant="solid"
                       disabled={!selectedSnapshotId}
@@ -921,7 +1009,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               >
                                 <SwitchThumb />
                               </Switch>
-                              <span>Enabled</span>
+                              <span>{ui("有効にする", "Enabled")}</span>
                             </label>
                             <label className="toggle-label">
                               <Switch
@@ -982,7 +1070,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         <Collapsible>
                           <CollapsibleTrigger className="disclosure-trigger">
                             <span>
-                              Schedule: {tgt.schedule || "-"} · Retention: {tgt.retention.keepLast}/
+                              {ui("自動実行", "Schedule")}: {tgt.schedule || "-"} ·{" "}
+                              {ui("保存期間", "Retention")}: {tgt.retention.keepLast}/
                               {tgt.retention.keepDaily}/{tgt.retention.keepWeekly}/
                               {tgt.retention.keepMonthly}
                             </span>
@@ -990,12 +1079,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           </CollapsibleTrigger>
                           <CollapsiblePanel>
                             <div className="pre-box" style={{ marginTop: 8 }}>
-                              Paths: {tgt.selection.paths.join(", ") || "(inherited)"}
+                              {ui("守るフォルダ", "Folders")}:{" "}
+                              {tgt.selection.paths.join(", ") ||
+                                ui("（基本設定を継承）", "(inherited)")}
                               {"\n"}
-                              Maintenance: prune={tgt.maintenance.pruneSchedule}, check=
+                              {ui("定期点検", "Maintenance")}: {ui("整理", "prune")}=
+                              {tgt.maintenance.pruneSchedule}, {ui("検証", "check")}=
                               {tgt.maintenance.checkSchedule} ({tgt.maintenance.checkReadDataSubset}
                               ){"\n"}
-                              Upload Cap: {tgt.recovery.uploadLimitKiB} KiB/s
+                              {ui("通信速度上限", "Upload Cap")}:{" "}
+                              {tgt.recovery.uploadLimitKiB === 0
+                                ? ui("無制限", "Unlimited")
+                                : `${tgt.recovery.uploadLimitKiB} KiB/s`}
                             </div>
                           </CollapsiblePanel>
                         </Collapsible>
@@ -1082,7 +1177,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               </div>
 
               <div className="card stack">
-                <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
+                <span className="field-label-row">
+                  <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
+                  <FieldHelp
+                    buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
+                    title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
+                    body={ui(
+                      "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。下のチェックを入れるとユーザー名やフォルダ名も伏せ字になります。",
+                      "Bundles environment info and logs into a single ZIP without any passwords. Enable anonymization to mask usernames and local paths.",
+                    )}
+                    example="/tmp/kura-diag.zip"
+                  />
+                </span>
                 <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
                 <label className="toggle-label">
                   <Checkbox
@@ -1131,7 +1237,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 <div className="row-between">
                   <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
                   <CollapsibleTrigger className="filters-trigger">
-                    <span>Filters</span>
+                    <span>{ui("絞り込み", "Filters")}</span>
                     <ChevronIcon />
                   </CollapsibleTrigger>
                 </div>
@@ -1143,11 +1249,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       value={logStatusFilter}
                       onChange={(e) => setLogStatusFilter(e.target.value)}
                     >
-                      <option value="">All statuses</option>
-                      <option value="success">success</option>
-                      <option value="warning">warning</option>
-                      <option value="failed">failed</option>
-                      <option value="skipped">skipped</option>
+                      <option value="">{ui("すべての結果", "All statuses")}</option>
+                      <option value="success">{ui("成功", "success")}</option>
+                      <option value="warning">{ui("警告", "warning")}</option>
+                      <option value="failed">{ui("失敗", "failed")}</option>
+                      <option value="skipped">{ui("スキップ", "skipped")}</option>
                     </select>
                     <select
                       className="native-select"
@@ -1155,11 +1261,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       value={logOpFilter}
                       onChange={(e) => setLogOpFilter(e.target.value)}
                     >
-                      <option value="">All operations</option>
-                      <option value="backup">backup</option>
-                      <option value="prune">prune</option>
-                      <option value="check">check</option>
-                      <option value="restore">restore</option>
+                      <option value="">{ui("すべての作業", "All operations")}</option>
+                      <option value="backup">{ui("バックアップ", "backup")}</option>
+                      <option value="prune">{ui("古い履歴の整理", "prune")}</option>
+                      <option value="check">{ui("整合性チェック", "check")}</option>
+                      <option value="restore">{ui("復元", "restore")}</option>
                     </select>
                   </div>
                 </CollapsiblePanel>
@@ -1195,16 +1301,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       </span>
                       <span
                         className="truncate-text"
-                        title={`${r.profileId} / ${r.targetId} (${r.operation})`}
+                        title={`${r.profileId} / ${r.targetId} (${opLabel(r.operation)})`}
                       >
-                        {r.profileId} / {r.targetId} ({r.operation})
+                        {r.profileId} / {r.targetId}（{opLabel(r.operation)}）
                       </span>
                       <span
                         className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
                       >
-                        {r.status}
+                        {statusLabel(r.status)}
                       </span>
-                      <span style={{ whiteSpace: "nowrap" }}>skipped: {r.skippedCount}</span>
+                      <span style={{ whiteSpace: "nowrap" }}>
+                        {ui("スキップ", "skipped")}: {r.skippedCount}
+                      </span>
                     </div>
                   )}
                 />
@@ -1300,6 +1408,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       <FirstRunWizardDialog
         open={showFirstRunWizard}
         onOpenChange={setShowFirstRunWizard}
+        lang={store.lang}
         t={t}
         onComplete={(profile, password) => {
           setShowFirstRunWizard(false);
@@ -1310,6 +1419,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       <ConnectExistingDialog
         open={showConnectWizard}
         onOpenChange={setShowConnectWizard}
+        lang={store.lang}
         t={t}
         onComplete={(id, name, target, password) => {
           setShowConnectWizard(false);
@@ -1320,163 +1430,5 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         }}
       />
     </Tabs>
-  );
-}
-
-function FirstRunWizardDialog(props: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  t: (k: string) => string;
-  onComplete: (profile: Profile, password: string) => void;
-}) {
-  const [name, setName] = useState("Personal Backup");
-  const [pathsText, setPathsText] = useState("/home/user/Documents");
-  const [repoPath, setRepoPath] = useState("/mnt/backup/kura/personal");
-  const [mountPoint, setMountPoint] = useState("/mnt/backup");
-  const [password, setPassword] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
-
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogBackdrop />
-      <DialogContent className="wizard-content">
-        <DialogTitle>{props.t("wizard.first_run.title")}</DialogTitle>
-        <DialogDescription>{props.t("app.tagline")}</DialogDescription>
-        <div className="stack" style={{ marginTop: 12 }}>
-          <Field>
-            <FieldLabel>Profile Name</FieldLabel>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.first_run.step1")}</FieldLabel>
-            <Textarea rows={2} value={pathsText} onChange={(e) => setPathsText(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.first_run.step2")}</FieldLabel>
-            <Input
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="Repo path"
-            />
-            <Input
-              value={mountPoint}
-              onChange={(e) => setMountPoint(e.target.value)}
-              placeholder="Mount point"
-            />
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.first_run.step3")}</FieldLabel>
-            <PasswordInput value={password} onValueChange={setPassword}>
-              <PasswordInputControl />
-              <PasswordInputToggle aria-label="Show password" />
-            </PasswordInput>
-          </Field>
-          <label className="toggle-label">
-            <Checkbox checked={confirmed} onCheckedChange={(c) => setConfirmed(c === true)}>
-              <CheckboxIndicator />
-            </Checkbox>
-            <span>{props.t("wizard.first_run.confirm_backup")}</span>
-          </label>
-          <div className="row-between">
-            <DialogClose>{props.t("dashboard.cancel")}</DialogClose>
-            <Button
-              data-variant="solid"
-              disabled={!confirmed || password.length < 4}
-              onClick={() => {
-                const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "default";
-                const paths = pathsText
-                  .split("\n")
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                props.onComplete(
-                  createDefaultProfile(id, name, paths, repoPath, mountPoint),
-                  password,
-                );
-              }}
-            >
-              {props.t("profiles.save")}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ConnectExistingDialog(props: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  t: (k: string) => string;
-  onComplete: (id: string, name: string, target: Profile["targets"][0], password: string) => void;
-}) {
-  const [name, setName] = useState("Migrated Repo");
-  const [provider, setProvider] = useState<"local" | "gdrive">("local");
-  const [repoLocation, setRepoLocation] = useState("/mnt/backup/kura/old");
-  const [password, setPassword] = useState("");
-  const [mode, setMode] = useState<TargetMode>("restore_only");
-
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogBackdrop />
-      <DialogContent className="wizard-content">
-        <DialogTitle>{props.t("wizard.connect.title")}</DialogTitle>
-        <DialogDescription>{props.t("wizard.connect.step1")}</DialogDescription>
-        <div className="stack" style={{ marginTop: 12 }}>
-          <Field>
-            <FieldLabel>Name</FieldLabel>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.connect.step1")}</FieldLabel>
-            <select
-              className="native-select"
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as "local" | "gdrive")}
-            >
-              <option value="local">{props.t("provider.local.name")}</option>
-              <option value="gdrive">{props.t("provider.gdrive.name")}</option>
-            </select>
-            <Input value={repoLocation} onChange={(e) => setRepoLocation(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.connect.step2")}</FieldLabel>
-            <PasswordInput value={password} onValueChange={setPassword}>
-              <PasswordInputControl />
-              <PasswordInputToggle aria-label="Show password" />
-            </PasswordInput>
-          </Field>
-          <Field>
-            <FieldLabel>{props.t("wizard.connect.step3")}</FieldLabel>
-            <select
-              className="native-select"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as TargetMode)}
-            >
-              <option value="restore_only">{props.t("profiles.mode.restore_only")}</option>
-              <option value="read_write">{props.t("profiles.mode.read_write")}</option>
-            </select>
-          </Field>
-          <div className="row-between">
-            <DialogClose>{props.t("dashboard.cancel")}</DialogClose>
-            <Button
-              data-variant="solid"
-              disabled={!password}
-              onClick={() => {
-                const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "migrated";
-                const base = createDefaultProfile(id, name, [], repoLocation).targets[0];
-                base.type = provider;
-                base.mode = mode;
-                if (provider === "gdrive") {
-                  base.options = { rclone_remote: "kura-gdrive", repo_subpath: repoLocation };
-                }
-                props.onComplete(id, name, base, password);
-              }}
-            >
-              {props.t("profiles.connect_existing")}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }
