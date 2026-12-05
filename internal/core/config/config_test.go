@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -178,4 +180,53 @@ func TestValidateProfileAllowsGDriveOnlyWithoutLocal(t *testing.T) {
 	if len(jobs) != 3 {
 		t.Fatalf("expected 3 scheduled jobs for gdrive-only profile, got %d", len(jobs))
 	}
+}
+
+func TestValidateProfileEnforcesInputLimits(t *testing.T) {
+	t.Run("rejects too many selection paths", func(t *testing.T) {
+		paths := make([]string, MaxSelectionPaths+1)
+		for i := range paths {
+			paths[i] = fmt.Sprintf("/home/user/dir-%d", i)
+		}
+		p := NewGDriveProfile("many-paths", "Many Paths", paths, "kura-gdrive", "KuraBackups/many")
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config error for >%d paths, got %v", MaxSelectionPaths, err)
+		}
+	})
+
+	t.Run("rejects too many exclude patterns", func(t *testing.T) {
+		p := NewGDriveProfile("many-excludes", "Many Excludes", []string{"/home/user/Docs"}, "kura-gdrive", "KuraBackups/many")
+		excludes := make([]string, MaxExcludePatterns+1)
+		for i := range excludes {
+			excludes[i] = fmt.Sprintf("**/*.tmp-%d", i)
+		}
+		p.Targets[0].Selection.Exclude = excludes
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config error for >%d excludes, got %v", MaxExcludePatterns, err)
+		}
+	})
+
+	t.Run("rejects overly long profile name", func(t *testing.T) {
+		longName := strings.Repeat("あ", MaxProfileNameLen+1)
+		p := NewGDriveProfile("long-name", longName, []string{"/home/user/Docs"}, "kura-gdrive", "KuraBackups/long")
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config error for long name, got %v", err)
+		}
+	})
+
+	t.Run("allows maximum valid counts cleanly", func(t *testing.T) {
+		paths := make([]string, MaxSelectionPaths)
+		for i := range paths {
+			paths[i] = fmt.Sprintf("/home/user/dir-%d", i)
+		}
+		excludes := make([]string, MaxExcludePatterns)
+		for i := range excludes {
+			excludes[i] = fmt.Sprintf("**/*.tmp-%d", i)
+		}
+		p := NewGDriveProfile("max-valid", strings.Repeat("あ", MaxProfileNameLen), paths, "kura-gdrive", "KuraBackups/max")
+		p.Targets[0].Selection.Exclude = excludes
+		if err := ValidateProfile(p, nil); err != nil {
+			t.Fatalf("expected max valid profile to pass, got %v", err)
+		}
+	})
 }

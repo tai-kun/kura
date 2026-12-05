@@ -5,12 +5,25 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 )
 
 func boolPtr(v bool) *bool { return &v }
+
+// Defensive upper bounds for user-supplied configuration fields to prevent UI/CLI/memory exhaustion.
+const (
+	MaxProfileNameLen    = 120
+	MaxPathLength        = 1024
+	MaxPatternLength     = 512
+	MaxScheduleLength    = 128
+	MaxSelectionPaths    = 200
+	MaxExcludePatterns   = 500
+	MaxIncludePatterns   = 200
+	MaxTargetsPerProfile = 20
+)
 
 // DefaultAppConfig returns a baseline AppConfig with safe local-first defaults.
 func DefaultAppConfig(appVersion string) domain.AppConfig {
@@ -335,8 +348,14 @@ func ValidateProfile(p domain.Profile, registry port.DestinationRegistry) error 
 	if strings.TrimSpace(p.Name) == "" {
 		return invalidConfig("profile.name", "profile name is required")
 	}
+	if utf8.RuneCountInString(strings.TrimSpace(p.Name)) > MaxProfileNameLen {
+		return invalidConfig("profile.name", fmt.Sprintf("must not exceed %d characters", MaxProfileNameLen))
+	}
 	if len(p.Targets) == 0 {
 		return invalidConfig("profile.targets", "at least one target is required")
+	}
+	if len(p.Targets) > MaxTargetsPerProfile {
+		return invalidConfig("profile.targets", fmt.Sprintf("must not exceed %d targets", MaxTargetsPerProfile))
 	}
 
 	primaryCount := 0
@@ -395,6 +414,39 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 		t.Recovery.RetryInitialDelaySec < 0 ||
 		t.Recovery.UploadLimitKiB < 0 {
 		return invalidConfig("target.recovery", "recovery numeric values must be non-negative")
+	}
+
+	if utf8.RuneCountInString(t.Schedule) > MaxScheduleLength {
+		return invalidConfig("target.schedule", fmt.Sprintf("must not exceed %d characters", MaxScheduleLength))
+	}
+	if len(resolved.Selection.Paths) > MaxSelectionPaths {
+		return invalidConfig("target.selection.paths", fmt.Sprintf("must not exceed %d entries", MaxSelectionPaths))
+	}
+	for _, src := range resolved.Selection.Paths {
+		if utf8.RuneCountInString(src) > MaxPathLength {
+			return invalidConfig("target.selection.paths", fmt.Sprintf("each path must not exceed %d characters", MaxPathLength))
+		}
+	}
+	if len(resolved.Selection.Exclude) > MaxExcludePatterns {
+		return invalidConfig("target.selection.exclude", fmt.Sprintf("must not exceed %d entries", MaxExcludePatterns))
+	}
+	for _, pat := range resolved.Selection.Exclude {
+		if utf8.RuneCountInString(pat) > MaxPatternLength {
+			return invalidConfig("target.selection.exclude", fmt.Sprintf("each pattern must not exceed %d characters", MaxPatternLength))
+		}
+	}
+	if len(resolved.Selection.Include) > MaxIncludePatterns {
+		return invalidConfig("target.selection.include", fmt.Sprintf("must not exceed %d entries", MaxIncludePatterns))
+	}
+	for _, pat := range resolved.Selection.Include {
+		if utf8.RuneCountInString(pat) > MaxPatternLength {
+			return invalidConfig("target.selection.include", fmt.Sprintf("each pattern must not exceed %d characters", MaxPatternLength))
+		}
+	}
+	for k, v := range t.Options {
+		if s, ok := v.(string); ok && utf8.RuneCountInString(s) > MaxPathLength {
+			return invalidConfig("target.options."+k, fmt.Sprintf("must not exceed %d characters", MaxPathLength))
+		}
 	}
 
 	if t.Type == "local" {
