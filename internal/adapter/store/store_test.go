@@ -165,3 +165,70 @@ func TestSQLiteHistoryStore_LinearizableAdvanceCursor(t *testing.T) {
 		t.Fatalf("expected linearizable final counter 10, got %q (err=%v)", finalVal, err)
 	}
 }
+
+func TestTOMLConfigStore_RejectsDeepNestingAndOversizedProfile(t *testing.T) {
+	// Arrange
+	deep := make([]byte, 0, 100)
+	for range 40 {
+		deep = append(deep, '[')
+	}
+	for range 40 {
+		deep = append(deep, ']')
+	}
+	oversized := make([]byte, MaxProfileTOMLBytes+1)
+
+	// Act
+	_, errDeep := UnmarshalProfileTOML(deep)
+	_, errSize := UnmarshalProfileTOML(oversized)
+
+	// Assert
+	if domain.ErrorCode(errDeep) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for deep TOML nesting, got %v", errDeep)
+	}
+	if domain.ErrorCode(errSize) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for oversized TOML, got %v", errSize)
+	}
+}
+
+func TestSQLiteHistoryStore_SpecialCharsPathAndInvariants(t *testing.T) {
+	// Arrange
+	dbPath := filepath.Join(t.TempDir(), "dir#1?test", "history.db")
+	st, err := NewSQLiteHistoryStore(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteHistoryStore with # and ? in path failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Act
+	badRec := domain.RunRecord{
+		ID:        "bad",
+		StartedAt: time.Now().UTC(),
+		FilesNew:  -1,
+	}
+	invErr := st.RecordRun(context.Background(), badRec)
+
+	// Assert
+	if domain.ErrorCode(invErr) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invariant violation error for negative counter, got %v", invErr)
+	}
+}
+
+func TestTOMLConfigStore_MultilineStringDoesNotBypassNestingGuard(t *testing.T) {
+	// Arrange
+	nested := make([]byte, 0, 128)
+	nested = append(nested, []byte("a = \"\"\"hello \" world\"\"\"\nb = ")...)
+	for range 40 {
+		nested = append(nested, '[')
+	}
+	for range 40 {
+		nested = append(nested, ']')
+	}
+
+	// Act
+	_, err := UnmarshalProfileTOML(nested)
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected nesting guard to reject deep array after multiline string with quote, got %v", err)
+	}
+}

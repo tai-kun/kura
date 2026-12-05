@@ -5,12 +5,15 @@ package usecase
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 )
+
+type cursorAdvancer interface {
+	AdvanceCursor(ctx context.Context, key string, computeNext func(prev string) string) (string, error)
+}
 
 // RunMaintenance executes decoupled prune or rotating-subset check operations.
 func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID, mode string, trigger domain.TriggerSource) (domain.RunRecord, error) {
@@ -62,12 +65,17 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 		StartedAt:     startedAt,
 	}
 
+	targetKey := fmt.Sprintf("%s:%s", profileID, targetID)
+	if !u.acquireInProcessTarget(targetKey) {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": targetKey}))
+	}
+	defer u.releaseInProcessTarget(targetKey)
+
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
 
 	if u.locker != nil {
-		lockKey := fmt.Sprintf("%s:%s", profileID, targetID)
-		release, lockErr := u.locker.Acquire(runCtx, lockKey)
+		release, lockErr := u.locker.Acquire(runCtx, targetKey)
 		if lockErr != nil {
 			return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, lockErr)
 		}
@@ -99,12 +107,17 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
 	}
 
+	subset, err := domain.ParseReadDataSubset(target.Maintenance.CheckReadDataSubset)
+	if err != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+	}
+
 	cursorKey := fmt.Sprintf("check_subset:%s:%s", profileID, targetID)
 	var prevCursor string
 	if u.history != nil {
 		prevCursor, _ = u.history.GetCursor(runCtx, cursorKey)
 	}
-	nextSubset := nextRotatingSubset(target.Maintenance.CheckReadDataSubset, prevCursor)
+	nextSubset := subset.NextRotation(prevCursor)
 
 	var checkRes domain.CheckResult
 	err = u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
@@ -121,37 +134,11 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 	}
 
 	if u.history != nil && strings.Contains(nextSubset, "/") {
-		_ = u.history.SetCursor(ctx, cursorKey, nextSubset)
-	}
-	return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
-}
-
-func nextRotatingSubset(configured, prevCursor string) string {
-	configured = strings.TrimSpace(configured)
-	if configured == "" {
-		return ""
-	}
-	if !strings.HasSuffix(configured, "%") {
-		return configured
-	}
-
-	pctStr := strings.TrimSuffix(configured, "%")
-	pct, err := strconv.Atoi(strings.TrimSpace(pctStr))
-	if err != nil || pct <= 0 || pct > 100 {
-		return configured
-	}
-	total := 100 / pct
-	if total <= 1 {
-		return "1/1"
-	}
-
-	nextIdx := 1
-	if parts := strings.Split(prevCursor, "/"); len(parts) == 2 {
-		prevIdx, err1 := strconv.Atoi(parts[0])
-		prevTotal, err2 := strconv.Atoi(parts[1])
-		if err1 == nil && err2 == nil && prevTotal == total && prevIdx >= 1 {
-			nextIdx = (prevIdx % total) + 1
+		if adv, ok := u.history.(cursorAdvancer); ok {
+			_, _ = adv.AdvanceCursor(ctx, cursorKey, subset.NextRotation)
+		} else {
+			_ = u.history.SetCursor(ctx, cursorKey, nextSubset)
 		}
 	}
-	return fmt.Sprintf("%d/%d", nextIdx, total)
+	return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
 }

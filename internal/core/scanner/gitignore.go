@@ -3,10 +3,19 @@
 package scanner
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
+)
+
+const (
+	maxGitignoreBytes     = 1024 * 1024
+	maxGitignoreLines     = 10000
+	maxGitignoreLineBytes = 1024
 )
 
 type segMatcher struct {
@@ -28,8 +37,16 @@ type gitignoreLayer struct {
 }
 
 func compilePatternList(patterns []string, allowNegation bool) []patternRule {
-	rules := make([]patternRule, 0, len(patterns))
-	for _, line := range patterns {
+	limit := len(patterns)
+	if limit > maxGitignoreLines {
+		limit = maxGitignoreLines
+	}
+	rules := make([]patternRule, 0, limit)
+	for i := 0; i < limit; i++ {
+		line := patterns[i]
+		if len(line) > maxGitignoreLineBytes {
+			continue
+		}
 		if rule, ok := parsePatternLine(line, allowNegation); ok {
 			rules = append(rules, rule)
 		}
@@ -38,9 +55,51 @@ func compilePatternList(patterns []string, allowNegation bool) []patternRule {
 }
 
 func parseGitignoreFile(filePath string) ([]patternRule, error) {
-	data, err := os.ReadFile(filePath) //nolint:gosec // local .gitignore discovered during scan
+	info, err := os.Lstat(filePath) //nolint:gosec // user-configured global .gitignore path
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("gitignore is not a regular file")
+	}
+	if info.Size() > maxGitignoreBytes {
+		return nil, fmt.Errorf("gitignore exceeds maximum size")
+	}
+	f, err := os.Open(filePath) //nolint:gosec // validated regular global .gitignore file
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return parseGitignoreReader(f)
+}
+
+func parseGitignoreFromRoot(root *os.Root, relPath string) ([]patternRule, error) {
+	osRel := filepath.FromSlash(relPath)
+	info, err := root.Lstat(osRel)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("gitignore is not a regular file")
+	}
+	if info.Size() > maxGitignoreBytes {
+		return nil, fmt.Errorf("gitignore exceeds maximum size")
+	}
+	f, err := root.Open(osRel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return parseGitignoreReader(f)
+}
+
+func parseGitignoreReader(r io.Reader) ([]patternRule, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxGitignoreBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxGitignoreBytes {
+		return nil, fmt.Errorf("gitignore exceeds maximum size")
 	}
 	lines := strings.Split(string(data), "\n")
 	return compilePatternList(lines, true), nil
@@ -130,7 +189,7 @@ func compileSegMatchers(pattern string) []segMatcher {
 		}
 		re, err := regexp.Compile("^(?s)" + globToRegex(part) + "$")
 		if err != nil {
-			matchers = append(matchers, segMatcher{isDoubleStar: true})
+			matchers = append(matchers, segMatcher{re: regexp.MustCompile("a^")})
 			continue
 		}
 		matchers = append(matchers, segMatcher{re: re})
@@ -236,7 +295,10 @@ func parseCharClass(pattern string, start int) (string, int, bool) {
 			continue
 		}
 		if pattern[j] == ']' {
-			inner := pattern[contentStart:j]
+			inner := escapeCharClassInner(pattern[contentStart:j])
+			if inner == "" {
+				return "", 0, false
+			}
 			if negated {
 				return "[^/" + inner + "]", j + 1, true
 			}
@@ -245,6 +307,37 @@ func parseCharClass(pattern string, start int) (string, int, bool) {
 		j++
 	}
 	return "", 0, false
+}
+
+func escapeCharClassInner(inner string) string {
+	var b strings.Builder
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		switch c {
+		case '\\':
+			if i+1 < len(inner) {
+				next := inner[i+1]
+				b.WriteByte('\\')
+				b.WriteByte(next)
+				i++
+			} else {
+				b.WriteString(`\\`)
+			}
+		case ']':
+			b.WriteString(`\]`)
+		case '[':
+			b.WriteString(`\[`)
+		case '^':
+			if i == 0 {
+				b.WriteString(`\^`)
+			} else {
+				b.WriteByte('^')
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func (r patternRule) matches(relPath string, isDir bool) bool {

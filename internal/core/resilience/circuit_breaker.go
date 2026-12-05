@@ -11,6 +11,8 @@ import (
 // ErrCircuitOpen is returned when a circuit breaker blocks a call during its open cooldown window.
 var ErrCircuitOpen = errors.New("circuit breaker is open")
 
+const maxTrackedBreakers = 1024
+
 type CircuitState string
 
 const (
@@ -42,7 +44,7 @@ func NewCircuitBreaker(threshold int, cooldown time.Duration) *CircuitBreaker {
 	return &CircuitBreaker{
 		threshold: threshold,
 		cooldown:  cooldown,
-		nowFn:     func() time.Time { return time.Now().UTC() },
+		nowFn:     time.Now,
 		state:     StateClosed,
 	}
 }
@@ -59,17 +61,30 @@ func (cb *CircuitBreaker) State() CircuitState {
 
 // Execute runs fn if the circuit permits it, recording success or failure transitions.
 func (cb *CircuitBreaker) Execute(fn func() error) error {
+	return cb.ExecuteClassified(fn, func(err error) bool { return err != nil })
+}
+
+// ExecuteClassified runs fn and only counts errors where isFailure(err) is true as breaker failures;
+// non-failure errors do not reset failure counters or close a half-open breaker.
+func (cb *CircuitBreaker) ExecuteClassified(fn func() error, isFailure func(error) bool) error {
 	if err := cb.allow(); err != nil {
 		return err
 	}
 	completed := false
 	defer func() {
 		if !completed {
-			cb.record(false)
+			cb.recordFailure()
 		}
 	}()
 	err := fn()
-	cb.record(err == nil)
+	switch {
+	case err == nil:
+		cb.recordSuccess()
+	case isFailure != nil && isFailure(err):
+		cb.recordFailure()
+	default:
+		cb.recordIgnored()
+	}
 	completed = true
 	return err
 }
@@ -99,16 +114,25 @@ func (cb *CircuitBreaker) allow() error {
 	}
 }
 
-func (cb *CircuitBreaker) record(ok bool) {
+func (cb *CircuitBreaker) recordSuccess() {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
-	if ok {
-		cb.state = StateClosed
-		cb.consecutiveFails = 0
-		cb.halfOpenInFlight = false
-		return
-	}
+	cb.state = StateClosed
+	cb.consecutiveFails = 0
+	cb.halfOpenInFlight = false
+}
+
+func (cb *CircuitBreaker) recordIgnored() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+
+	cb.halfOpenInFlight = false
+}
+
+func (cb *CircuitBreaker) recordFailure() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
 
 	cb.halfOpenInFlight = false
 	cb.consecutiveFails++
@@ -141,23 +165,36 @@ func (k *KeyedBreakers) Get(key string) *CircuitBreaker {
 	defer k.mu.Unlock()
 	cb, ok := k.breakers[key]
 	if !ok {
+		if len(k.breakers) >= maxTrackedBreakers {
+			for evictKey, candidate := range k.breakers {
+				if candidate.State() == StateClosed {
+					delete(k.breakers, evictKey)
+					break
+				}
+			}
+		}
 		cb = NewCircuitBreaker(k.threshold, k.cooldown)
 		k.breakers[key] = cb
 	}
 	return cb
 }
 
+type refLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // OrderedLockManager guarantees deadlock freedom across multi-key lock acquisitions
 // by strictly ordering lock keys lexicographically and releasing in reverse order.
 type OrderedLockManager struct {
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	locks map[string]*refLock
 }
 
 // NewOrderedLockManager creates an OrderedLockManager.
 func NewOrderedLockManager() *OrderedLockManager {
 	return &OrderedLockManager{
-		locks: make(map[string]*sync.Mutex),
+		locks: make(map[string]*refLock),
 	}
 }
 
@@ -167,45 +204,59 @@ func (m *OrderedLockManager) Acquire(ctx context.Context, keys ...string) (func(
 		return nil, err
 	}
 	sorted := canonicalKeys(keys)
-	acquired := make([]*sync.Mutex, 0, len(sorted))
+	type heldLock struct {
+		key string
+		rl  *refLock
+	}
+	acquired := make([]heldLock, 0, len(sorted))
+
+	releaseAll := func() {
+		for i := len(acquired) - 1; i >= 0; i-- {
+			h := acquired[i]
+			h.rl.mu.Unlock()
+			m.releaseRef(h.key, h.rl)
+		}
+	}
 
 	for _, key := range sorted {
 		if err := ctx.Err(); err != nil {
-			releaseReverse(acquired)
+			releaseAll()
 			return nil, err
 		}
-		lk := m.mutexFor(key)
-		lk.Lock()
-		acquired = append(acquired, lk)
+		rl := m.acquireRef(key)
+		rl.mu.Lock()
+		acquired = append(acquired, heldLock{key: key, rl: rl})
 	}
 
 	var once sync.Once
 	return func() {
-		once.Do(func() {
-			releaseReverse(acquired)
-		})
+		once.Do(releaseAll)
 	}, nil
 }
 
-func (m *OrderedLockManager) mutexFor(key string) *sync.Mutex {
+func (m *OrderedLockManager) acquireRef(key string) *refLock {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	lk, ok := m.locks[key]
+	rl, ok := m.locks[key]
 	if !ok {
-		lk = &sync.Mutex{}
-		m.locks[key] = lk
+		rl = &refLock{}
+		m.locks[key] = rl
 	}
-	return lk
+	rl.refs++
+	return rl
+}
+
+func (m *OrderedLockManager) releaseRef(key string, rl *refLock) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rl.refs--
+	if rl.refs <= 0 && m.locks[key] == rl {
+		delete(m.locks, key)
+	}
 }
 
 func canonicalKeys(keys []string) []string {
 	cp := slices.Clone(keys)
 	slices.Sort(cp)
 	return slices.Compact(cp)
-}
-
-func releaseReverse(locks []*sync.Mutex) {
-	for i := len(locks) - 1; i >= 0; i-- {
-		locks[i].Unlock()
-	}
 }

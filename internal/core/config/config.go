@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -15,6 +17,7 @@ func boolPtr(v bool) *bool { return &v }
 
 // Defensive upper bounds for user-supplied configuration fields to prevent UI/CLI/memory exhaustion.
 const (
+	MaxProfiles          = 100
 	MaxProfileNameLen    = 120
 	MaxPathLength        = 1024
 	MaxPatternLength     = 512
@@ -24,7 +27,54 @@ const (
 	MaxIncludePatterns   = 200
 	MaxTargetsPerProfile = 20
 	MaxPasswordLength    = 16384
+	MinPasswordLength    = 12
 )
+
+var (
+	passwordKeyringKeyRe = regexp.MustCompile(`^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`)
+	scheduleExprRe       = regexp.MustCompile(`^[a-zA-Z0-9*:,./ -]{1,128}$`)
+)
+
+// ValidatePasswordKeyringKey verifies that a keyring key strictly follows Kura's namespace format.
+func ValidatePasswordKeyringKey(key string) error {
+	if !passwordKeyringKeyRe.MatchString(key) || strings.Contains(key, "..") {
+		return invalidConfig("target.password_keyring_key", "must match kura:profile:<profile>:<target>")
+	}
+	return nil
+}
+
+func validateScheduleExpr(field, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(trimmed) > MaxScheduleLength {
+		return invalidConfig(field, fmt.Sprintf("must not exceed %d characters", MaxScheduleLength))
+	}
+	if !scheduleExprRe.MatchString(trimmed) {
+		return invalidConfig(field, "contains disallowed characters or control characters")
+	}
+	return nil
+}
+
+func validateBinaryPath(field, raw, defaultName string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == defaultName {
+		return nil
+	}
+	if utf8.RuneCountInString(trimmed) > MaxPathLength {
+		return invalidConfig(field, fmt.Sprintf("must not exceed %d characters", MaxPathLength))
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return invalidConfig(field, "must not contain control characters")
+		}
+	}
+	if !filepath.IsAbs(trimmed) {
+		return invalidConfig(field, "custom binary path must be absolute")
+	}
+	return nil
+}
 
 // DefaultAppConfig returns a baseline AppConfig with safe local-first defaults.
 func DefaultAppConfig(appVersion string) domain.AppConfig {
@@ -327,6 +377,15 @@ func ValidateConfig(cfg domain.AppConfig, registry port.DestinationRegistry) err
 	if cfg.Updates.CheckIntervalHours < 0 {
 		return invalidConfig("updates.check_interval_hours", "must be non-negative")
 	}
+	if err := validateBinaryPath("binaries.restic_path", cfg.Binaries.ResticPath, "restic"); err != nil {
+		return err
+	}
+	if err := validateBinaryPath("binaries.rclone_path", cfg.Binaries.RclonePath, "rclone"); err != nil {
+		return err
+	}
+	if len(cfg.Profiles) > MaxProfiles {
+		return invalidConfig("profiles", fmt.Sprintf("must not exceed %d profiles", MaxProfiles))
+	}
 
 	seenProfiles := make(map[string]struct{}, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
@@ -395,6 +454,15 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 	if t.Mode != "" && t.Mode != domain.TargetModeReadWrite && t.Mode != domain.TargetModeRestoreOnly {
 		return invalidConfig("target.mode", "must be read_write or restore_only")
 	}
+	if strings.TrimSpace(t.PasswordKeyringKey) != "" {
+		if err := ValidatePasswordKeyringKey(t.PasswordKeyringKey); err != nil {
+			return err
+		}
+		expectedKey := fmt.Sprintf("kura:profile:%s:%s", p.ID, t.ID)
+		if t.PasswordKeyringKey != expectedKey {
+			return invalidConfig("target.password_keyring_key", "keyring key must match profile and target namespace")
+		}
+	}
 
 	resolved, err := ResolveTarget(p, t.ID)
 	if err != nil {
@@ -403,6 +471,13 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 
 	if resolved.Mode == domain.TargetModeReadWrite && resolved.Enabled {
 		if _, err := domain.ParseRetention(resolved.Retention, p.ID, t.ID); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(t.Retention.GroupBy) != "" {
+		probe := t.Retention
+		probe.MinKeepGuard = 1
+		probe.KeepLast = 1
+		if _, err := domain.ParseRetention(probe, p.ID, t.ID); err != nil {
 			return err
 		}
 	}
@@ -417,15 +492,25 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 		return invalidConfig("target.recovery", "recovery numeric values must be non-negative")
 	}
 
-	if utf8.RuneCountInString(t.Schedule) > MaxScheduleLength {
-		return invalidConfig("target.schedule", fmt.Sprintf("must not exceed %d characters", MaxScheduleLength))
+	if err := validateScheduleExpr("target.schedule", t.Schedule); err != nil {
+		return err
 	}
+	if err := validateScheduleExpr("target.maintenance.prune_schedule", t.Maintenance.PruneSchedule); err != nil {
+		return err
+	}
+	if err := validateScheduleExpr("target.maintenance.check_schedule", t.Maintenance.CheckSchedule); err != nil {
+		return err
+	}
+
 	if len(resolved.Selection.Paths) > MaxSelectionPaths {
 		return invalidConfig("target.selection.paths", fmt.Sprintf("must not exceed %d entries", MaxSelectionPaths))
 	}
 	for _, src := range resolved.Selection.Paths {
 		if utf8.RuneCountInString(src) > MaxPathLength {
 			return invalidConfig("target.selection.paths", fmt.Sprintf("each path must not exceed %d characters", MaxPathLength))
+		}
+		if strings.IndexByte(src, 0) >= 0 {
+			return invalidConfig("target.selection.paths", "path must not contain NUL byte")
 		}
 	}
 	if len(resolved.Selection.Exclude) > MaxExcludePatterns {
@@ -563,8 +648,41 @@ func invalidConfig(field, reason string) *domain.CodedError {
 	})
 }
 
+func normalizePathForContainment(p string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(p))
+	if err != nil {
+		return "", err
+	}
+	cur := abs
+	suffix := make([]string, 0)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			abs = filepath.Clean(resolved)
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		abs = strings.ToLower(abs)
+	}
+	return abs, nil
+}
+
 func isSameOrSubpath(parent, candidate string) bool {
-	rel, err := filepath.Rel(parent, candidate)
+	normParent, err1 := normalizePathForContainment(parent)
+	normCand, err2 := normalizePathForContainment(candidate)
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	rel, err := filepath.Rel(normParent, normCand)
 	if err != nil {
 		return false
 	}

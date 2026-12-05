@@ -316,3 +316,51 @@ func TestScan_ContextCanceledAndMissingPathSkipped(t *testing.T) {
 		t.Fatalf("expected 1 skipped path, got %v", missingRes.SkippedPaths)
 	}
 }
+
+func TestScanner_IgnoresSymlinkGitignoreAndHandlesCharClass(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	outside := filepath.Join(tmp, "outside-ignore")
+	if err := os.WriteFile(outside, []byte("*.txt\n"), 0o644); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	rootDir := filepath.Join(tmp, "project")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(rootDir, ".gitignore")); err != nil {
+		t.Fatalf("symlink .gitignore: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "keep.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "a.log"), []byte("log"), 0o644); err != nil {
+		t.Fatalf("write a.log: %v", err)
+	}
+
+	sc := scanner.New()
+
+	// Act
+	res, err := sc.Scan(context.Background(), domain.SelectionConfig{
+		Paths:            []string{rootDir},
+		RespectGitignore: true,
+		Exclude:          []string{"[!]]*.log"},
+	})
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	foundKeep := false
+	for _, f := range res.IncludedFiles {
+		if filepath.Base(f) == "keep.txt" {
+			foundKeep = true
+		}
+		if filepath.Base(f) == "a.log" {
+			t.Fatalf("expected a.log to be excluded by [!]]*.log")
+		}
+	}
+	if !foundKeep {
+		t.Fatalf("expected keep.txt to remain included when .gitignore is a symlink")
+	}
+}

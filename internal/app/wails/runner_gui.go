@@ -5,6 +5,7 @@ package wailsapp
 import (
 	"context"
 	"io/fs"
+	"net/http"
 	"sync"
 	"time"
 
@@ -76,6 +77,18 @@ func (b *EventBridge) EmitUpdateProgress(p domain.UpdateProgress) {
 	}
 }
 
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // RunGUI launches the Wails v3 desktop application with typed services, events, and shutdown hooks.
 func RunGUI(
 	ctx context.Context,
@@ -96,7 +109,8 @@ func RunGUI(
 			application.NewService(services.Update),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: securityHeadersMiddleware,
 		},
 	})
 
@@ -105,12 +119,14 @@ func RunGUI(
 	}
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:      "main",
-		Title:     "Kura",
-		Width:     1360,
-		Height:    880,
-		MinWidth:  960,
-		MinHeight: 680,
+		Name:                       "main",
+		Title:                      "Kura",
+		Width:                      1360,
+		Height:                     880,
+		MinWidth:                   960,
+		MinHeight:                  680,
+		DevToolsEnabled:            false,
+		DefaultContextMenuDisabled: true,
 	})
 
 	win.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {

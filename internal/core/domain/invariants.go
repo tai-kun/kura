@@ -6,14 +6,22 @@ func CheckProfileInvariants(p Profile) error {
 		return err
 	}
 	primaryCount := 0
+	seenTargets := make(map[string]struct{}, len(p.Targets))
 	for _, t := range p.Targets {
 		if _, err := ParseTargetID(t.ID); err != nil {
 			return err
 		}
+		if _, dup := seenTargets[t.ID]; dup {
+			return NewCodedError(ErrCodeInvalidConfig, map[string]any{
+				"field":  "profile.targets",
+				"reason": "invariant violation: duplicate target id",
+			})
+		}
+		seenTargets[t.ID] = struct{}{}
 		if t.Primary {
 			primaryCount++
 		}
-		if t.Mode == TargetModeReadWrite && t.Enabled && t.Primary {
+		if t.Mode == TargetModeReadWrite && t.Enabled && (t.Primary || !t.EffectiveInheritRetention()) {
 			if _, err := ParseRetention(t.Retention, p.ID, t.ID); err != nil {
 				return err
 			}

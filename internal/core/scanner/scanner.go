@@ -7,6 +7,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -22,6 +24,8 @@ const (
 	ReasonGitDir = "git_dir"
 	// ReasonDefault indicates the entry was included by default.
 	ReasonDefault = "default"
+
+	maxScanDepth = 256
 )
 
 // Option configures optional Scanner behavior.
@@ -57,7 +61,14 @@ type scanState struct {
 	result       *domain.DryRunScanResult
 }
 
-// Scan traverses all paths in cfg and produces the file list for restic --files-from-verbatim
+func isGitDirName(name string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.EqualFold(name, ".git")
+	}
+	return name == ".git"
+}
+
+// Scan traverses all paths in cfg and produces the file list for restic --files-from-raw
 // alongside the directory tree for GUI Dry-Run preview.
 func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain.DryRunScanResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -111,7 +122,7 @@ func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain
 			Reason:   ReasonDefault,
 		}
 
-		if rootNode.Name == ".git" && !cfg.IncludeGitDir {
+		if isGitDirName(rootNode.Name) && !cfg.IncludeGitDir {
 			rootNode.Included = false
 			rootNode.Reason = ReasonGitDir
 			result.ExcludedCount++
@@ -119,8 +130,15 @@ func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain
 			continue
 		}
 
-		if _, err := state.walkDir(ctx, cleanPath, "", baseLayers, false, "", rootNode); err != nil {
-			return nil, err
+		root, err := os.OpenRoot(cleanPath)
+		if err != nil {
+			result.SkippedPaths = append(result.SkippedPaths, cleanPath)
+			continue
+		}
+		_, walkErr := state.walkDir(ctx, root, cleanPath, "", 0, baseLayers, false, "", rootNode)
+		_ = root.Close()
+		if walkErr != nil {
+			return nil, walkErr
 		}
 		result.Tree = append(result.Tree, rootNode)
 	}
@@ -176,10 +194,25 @@ func (st *scanState) evaluateRootFile(fullPath string, info fs.FileInfo, layers 
 	return node
 }
 
+func readDirFromRoot(root *os.Root, dirRel string) ([]fs.DirEntry, error) {
+	target := "."
+	if dirRel != "" {
+		target = filepath.FromSlash(dirRel)
+	}
+	f, err := root.Open(target)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.ReadDir(-1)
+}
+
 func (st *scanState) walkDir(
 	ctx context.Context,
+	root *os.Root,
 	dirPath string,
 	dirRel string,
+	depth int,
 	layers []gitignoreLayer,
 	parentExcluded bool,
 	parentExcludeReason string,
@@ -188,13 +221,20 @@ func (st *scanState) walkDir(
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if depth > maxScanDepth {
+		st.result.SkippedPaths = append(st.result.SkippedPaths, dirPath)
+		return false, nil
+	}
 
 	if st.cfg.RespectGitignore {
-		gitignorePath := filepath.Join(dirPath, ".gitignore")
-		rules, err := parseGitignoreFile(gitignorePath)
+		gitignoreRel := ".gitignore"
+		if dirRel != "" {
+			gitignoreRel = path.Join(dirRel, ".gitignore")
+		}
+		rules, err := parseGitignoreFromRoot(root, gitignoreRel)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				st.result.SkippedPaths = append(st.result.SkippedPaths, gitignorePath)
+				st.result.SkippedPaths = append(st.result.SkippedPaths, filepath.Join(dirPath, ".gitignore"))
 			}
 		} else if len(rules) > 0 {
 			nextLayers := make([]gitignoreLayer, len(layers)+1)
@@ -204,7 +244,7 @@ func (st *scanState) walkDir(
 		}
 	}
 
-	entries, err := os.ReadDir(dirPath)
+	entries, err := readDirFromRoot(root, dirRel)
 	if err != nil {
 		st.result.SkippedPaths = append(st.result.SkippedPaths, dirPath)
 		return false, nil //nolint:nilerr // unreadable paths are recorded in skippedPaths
@@ -223,10 +263,10 @@ func (st *scanState) walkDir(
 			relPath = path.Join(dirRel, name)
 		}
 
-		// os.ReadDir does not follow symlinks, so entry.IsDir() is false for symlinks.
+		// ReadDir does not follow symlinks, so entry.IsDir() is false for symlinks.
 		isDir := entry.IsDir()
 
-		if isDir && name == ".git" && !st.cfg.IncludeGitDir {
+		if isDir && isGitDirName(name) && !st.cfg.IncludeGitDir {
 			child := &domain.DryRunTreeNode{
 				Name:     name,
 				Path:     fullPath,
@@ -253,7 +293,7 @@ func (st *scanState) walkDir(
 			}
 
 			if included {
-				subHasIncluded, err := st.walkDir(ctx, fullPath, relPath, layers, false, "", child)
+				subHasIncluded, err := st.walkDir(ctx, root, fullPath, relPath, depth+1, layers, false, "", child)
 				if err != nil {
 					return false, err
 				}
@@ -267,7 +307,7 @@ func (st *scanState) walkDir(
 
 			// Descend into an excluded directory only if a Tier 1 Include rule can match beneath it.
 			if anyRuleCanMatchDescendant(st.includeRules, relPath) {
-				subHasIncluded, err := st.walkDir(ctx, fullPath, relPath, layers, true, reason, child)
+				subHasIncluded, err := st.walkDir(ctx, root, fullPath, relPath, depth+1, layers, true, reason, child)
 				if err != nil {
 					return false, err
 				}
@@ -310,7 +350,7 @@ func (st *scanState) walkDir(
 
 		if included {
 			// Only files and symlinks are emitted to IncludedFiles because passing a directory
-			// to restic --files-from-verbatim would cause restic to back up excluded children.
+			// to restic --files-from-raw would cause restic to back up excluded children.
 			st.result.IncludedFiles = append(st.result.IncludedFiles, fullPath)
 			st.result.TotalBytes += size
 			dirNode.Size += size

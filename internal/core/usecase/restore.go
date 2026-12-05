@@ -48,7 +48,7 @@ func NewRestoreUseCase(
 		binaryPath = "kura"
 	}
 	if mountRoot == "" {
-		mountRoot = filepath.Join(os.TempDir(), "kura-mounts")
+		mountRoot = filepath.Join(os.TempDir(), fmt.Sprintf("kura-mounts-%d", os.Getuid()))
 	}
 	return &RestoreUseCase{
 		configStore: configStore,
@@ -115,7 +115,7 @@ func (u *RestoreUseCase) DiffSnapshots(ctx context.Context, profileID, targetID,
 	return u.engine.Diff(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), fromID, toID)
 }
 
-// RestoreFiles restores selected items non-destructively by default (into restored_<timestamp>).
+// RestoreFiles restores selected items non-destructively by default (into an atomic 0700 restored_<timestamp>-* dir).
 func (u *RestoreUseCase) RestoreFiles(
 	ctx context.Context,
 	profileID, targetID, snapshotID, destDir string,
@@ -131,13 +131,23 @@ func (u *RestoreUseCase) RestoreFiles(
 	if err != nil {
 		return "", err
 	}
+	if err := os.MkdirAll(safeDest.String(), 0o700); err != nil {
+		return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+	}
+
 	now := u.nowFn()
 	actualDest := safeDest.String()
 	if !overwrite {
-		actualDest = filepath.Join(destDir, fmt.Sprintf("restored_%s", now.Format("20060102_150405")))
-	}
-	if err := os.MkdirAll(actualDest, 0o755); err != nil {
-		return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		prefix := fmt.Sprintf("restored_%s-", now.Format("20060102_150405"))
+		created, err := os.MkdirTemp(safeDest.String(), prefix)
+		if err != nil {
+			return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		}
+		if err := os.Chmod(created, 0o700); err != nil {
+			_ = os.Remove(created)
+			return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		}
+		actualDest = created
 	}
 
 	rec := domain.RunRecord{
@@ -176,28 +186,51 @@ func (u *RestoreUseCase) RestoreFiles(
 
 // MountSnapshot mounts a repository via FUSE and tracks it for clean shutdown unmount.
 func (u *RestoreUseCase) MountSnapshot(ctx context.Context, profileID, targetID string) (domain.ActiveMount, error) {
-	target, spec, err := u.resolveTargetRepo(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.ActiveMount{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.ActiveMount{}, err
+	}
+	target, spec, err := u.resolveTargetRepo(ctx, pID.String(), tID.String())
 	if err != nil {
 		return domain.ActiveMount{}, err
 	}
 
+	if err := os.MkdirAll(u.mountRoot, 0o700); err != nil {
+		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+	}
+	rootInfo, lerr := os.Lstat(u.mountRoot)
+	if lerr != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return domain.ActiveMount{}, domain.NewCodedError(domain.ErrCodeIO, map[string]any{"detail": "mount root is not a secure directory"})
+	}
+	if oerr := verifyMountRootOwnership(rootInfo); oerr != nil {
+		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, oerr, map[string]any{"detail": oerr.Error()})
+	}
+
 	now := u.nowFn()
-	mountID := fmt.Sprintf("mount-%s-%s-%d", profileID, targetID, now.UnixNano())
-	mountDir := filepath.Join(u.mountRoot, mountID)
-	if err := os.MkdirAll(mountDir, 0o700); err != nil {
+	mountID := fmt.Sprintf("mount-%s-%s-%d", pID.String(), tID.String(), now.UnixNano())
+	mountDir, err := os.MkdirTemp(u.mountRoot, "mount-*")
+	if err != nil {
+		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+	}
+	if err := os.Chmod(mountDir, 0o700); err != nil {
+		_ = os.Remove(mountDir)
 		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
 
 	unmountFn, err := u.engine.Mount(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), mountDir)
 	if err != nil {
-		_ = os.RemoveAll(mountDir)
+		_ = os.Remove(mountDir)
 		return domain.ActiveMount{}, err
 	}
 
 	info := domain.ActiveMount{
 		ID:        mountID,
-		ProfileID: profileID,
-		TargetID:  targetID,
+		ProfileID: pID.String(),
+		TargetID:  tID.String(),
 		MountDir:  mountDir,
 		MountedAt: now,
 	}
@@ -221,7 +254,7 @@ func (u *RestoreUseCase) UnmountSnapshot(mountID string) error {
 	}
 	err := tm.unmount()
 	if err == nil {
-		_ = os.RemoveAll(tm.info.MountDir)
+		_ = os.Remove(tm.info.MountDir)
 	}
 	u.emitMounts()
 	return err
@@ -245,7 +278,7 @@ func (u *RestoreUseCase) UnmountAll() error {
 			}
 			continue
 		}
-		_ = os.RemoveAll(tm.info.MountDir)
+		_ = os.Remove(tm.info.MountDir)
 	}
 	u.emitMounts()
 	return firstErr

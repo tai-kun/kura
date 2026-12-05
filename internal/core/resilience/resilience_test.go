@@ -140,3 +140,77 @@ func TestFlightGroup_CoalescesConcurrentRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestFlightGroup_LeaderCancelDoesNotAbortWaiterAndPanicReturnsError(t *testing.T) {
+	// Arrange
+	var fg FlightGroup[string]
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+
+	var wg sync.WaitGroup
+	var waiterVal string
+	var waiterErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-started
+		waiterVal, waiterErr = fg.Do(context.Background(), "shared", func(context.Context) (string, error) {
+			return "unexpected", nil
+		})
+	}()
+
+	// Act
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := fg.Do(leaderCtx, "shared", func(fnCtx context.Context) (string, error) {
+			close(started)
+			<-release
+			if fnCtx.Err() != nil {
+				return "", fnCtx.Err()
+			}
+			return "ok-for-waiter", nil
+		})
+		leaderDone <- err
+	}()
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	cancelLeader()
+	leaderErr := <-leaderDone
+	close(release)
+	wg.Wait()
+
+	// Assert
+	if !errors.Is(leaderErr, context.Canceled) {
+		t.Fatalf("expected leader to see context.Canceled, got %v", leaderErr)
+	}
+	if waiterErr != nil || waiterVal != "ok-for-waiter" {
+		t.Fatalf("expected waiter to succeed despite leader cancel, got val=%q err=%v", waiterVal, waiterErr)
+	}
+
+	// Act
+	_, panicErr := fg.Do(context.Background(), "panic-key", func(context.Context) (string, error) {
+		panic("boom")
+	})
+	if panicErr == nil {
+		t.Fatalf("expected error on singleflight panic, got nil")
+	}
+}
+
+func TestCircuitBreaker_ExecuteClassifiedDoesNotResetOnNonTransientError(t *testing.T) {
+	// Arrange
+	cb := NewCircuitBreaker(2, 10*time.Second)
+	transient := errors.New("transient")
+	permanent := errors.New("permanent")
+	isTransient := func(err error) bool { return errors.Is(err, transient) }
+
+	// Act
+	_ = cb.ExecuteClassified(func() error { return transient }, isTransient)
+	_ = cb.ExecuteClassified(func() error { return permanent }, isTransient)
+	_ = cb.ExecuteClassified(func() error { return transient }, isTransient)
+
+	// Assert
+	if cb.State() != StateOpen {
+		t.Fatalf("expected breaker to open after 2 transient failures across a non-transient error, got %s", cb.State())
+	}
+}
