@@ -1,0 +1,24 @@
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
+import { HelpCircleIcon } from "./Icons";
+
+interface FieldHelpProps {
+  title: string;
+  body: string;
+  example?: string;
+  buttonLabel: string;
+}
+
+export function FieldHelp({ title, body, example, buttonLabel }: FieldHelpProps) {
+  return (
+    <Popover>
+      <PopoverTrigger className="help-trigger" aria-label={buttonLabel}>
+        <HelpCircleIcon size={14} />
+      </PopoverTrigger>
+      <PopoverContent className="help-popover">
+        <PopoverTitle>{title}</PopoverTitle>
+        <p className="help-body">{body}</p>
+        {example && <div className="help-example">{example}</div>}
+      </PopoverContent>
+    </Popover>
+  );
+}

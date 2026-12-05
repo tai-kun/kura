@@ -16,20 +16,21 @@ async function renderApp(): Promise<void> {
 }
 
 describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
-  it("renders empty state with onboarding CTAs after initial Suspense resolves", async () => {
+  it("renders empty state with 3-step onboarding guide and clear Japanese CTAs", async () => {
     // Arrange & Act
     await renderApp();
 
     // Assert
-    expect(screen.getByText("バックアッププロファイルがまだ設定されていません。")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /初回セットアップを開始/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /既存リポジトリを接続/ })).toBeTruthy();
+    expect(screen.getByText("まだバックアップ設定がありません")).toBeTruthy();
+    expect(screen.getByText("守るフォルダを選ぶ")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /はじめての設定をつくる/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /作成済みの保存先をつなぐ/ })).toBeTruthy();
   });
 
   it("switches language live between ja and en without reload", async () => {
     // Arrange
     await renderApp();
-    expect(screen.getByText("ダッシュボード")).toBeTruthy();
+    expect(screen.getByText("ホーム")).toBeTruthy();
 
     // Act
     await act(async () => {
@@ -41,26 +42,36 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText("Restore & Diff")).toBeTruthy();
   });
 
-  it("opens First-Run Setup dialog with accessible dialog role and saves optimistically", async () => {
+  it("walks through the Timeshift-style horizontal stepper wizard with selectable folders and field help", async () => {
     // Arrange
     await renderApp();
-    const setupButton = screen.getByRole("button", { name: /初回セットアップを開始/ });
+    fireEvent.click(screen.getByRole("button", { name: /はじめての設定をつくる/ }));
 
-    // Act
-    fireEvent.click(setupButton);
-
-    // Assert
+    // Assert Step 1 (Name) + Help popover
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("初回セットアップ")).toBeTruthy();
+    expect(screen.getByText("はじめてのバックアップ設定")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "設定の名前のヘルプ" }));
+    expect(screen.getByText("設定の名前とは")).toBeTruthy();
+
+    // Act: Move to Step 2 (Selectable folders)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    expect(screen.getByText("よく使われるフォルダから選択")).toBeTruthy();
+    expect(screen.getByText("ドキュメント")).toBeTruthy();
+    expect(screen.getByText("写真")).toBeTruthy();
+
+    // Act: Move to Step 3 (Destination + Drive connection check)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    expect(screen.getByText("バックアップの保存先フォルダパスを入力")).toBeTruthy();
+    expect(screen.getByText("外付けドライブの接続確認パスを入力（任意）")).toBeTruthy();
   });
 
-  it("supports progressive disclosure in Logs & Diagnostics filters", async () => {
+  it("supports progressive disclosure in History & Diagnostics filters", async () => {
     // Arrange
     await renderApp();
-    fireEvent.click(screen.getByRole("tab", { name: /ログ・診断/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
 
     // Act
-    const filterTrigger = screen.getByRole("button", { name: /Filters/ });
+    const filterTrigger = screen.getByRole("button", { name: /絞り込み/ });
     fireEvent.click(filterTrigger);
 
     // Assert
