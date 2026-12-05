@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -337,6 +338,24 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 		return invalidConfig("target.recovery", "recovery numeric values must be non-negative")
 	}
 
+	if t.Type == "local" {
+		if rawRepo, ok := t.Options["repo_path"].(string); ok && strings.TrimSpace(rawRepo) != "" {
+			cleanRepo := filepath.Clean(strings.TrimSpace(rawRepo))
+			for _, src := range resolved.Selection.Paths {
+				cleanSrc := filepath.Clean(strings.TrimSpace(src))
+				if cleanSrc == "" {
+					continue
+				}
+				if isSameOrSubpath(cleanSrc, cleanRepo) {
+					return invalidConfig(
+						"target.options.repo_path",
+						fmt.Sprintf("backup destination %q cannot be the same as or inside source %q", cleanRepo, cleanSrc),
+					)
+				}
+			}
+		}
+	}
+
 	if registry != nil {
 		provider, ok := registry.Get(t.Type)
 		if !ok {
@@ -430,4 +449,12 @@ func invalidConfig(field, reason string) *domain.CodedError {
 		"field":  field,
 		"reason": reason,
 	})
+}
+
+func isSameOrSubpath(parent, candidate string) bool {
+	rel, err := filepath.Rel(parent, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
