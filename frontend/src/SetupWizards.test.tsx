@@ -142,6 +142,39 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(profile.targets[0]?.options.repo_subpath).toBe("KuraBackups/cloud-docs");
   });
 
+  it("saves custom default exclusion patterns and blocks proceeding when exclusion count exceeds limit", () => {
+    // Arrange
+    const onSaveDefaultExclude = vi.fn();
+    render(
+      <FirstRunWizardDialog
+        open
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        defaultExcludePatterns={["**/*.log"]}
+        onSaveDefaultExclude={onSaveDefaultExclude}
+        onComplete={() => {}}
+      />,
+    );
+
+    // Step 0 -> Step 1
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    const excludeArea = screen.getByPlaceholderText("例：**/node_modules/**");
+    expect(screen.getByDisplayValue("**/*.log")).toBe(excludeArea);
+
+    // Save updated default
+    fireEvent.change(excludeArea, { target: { value: "**/*.log\n**/dist/**" } });
+    fireEvent.click(screen.getByRole("button", { name: "既定値として保存" }));
+    expect(onSaveDefaultExclude).toHaveBeenCalledWith(["**/*.log", "**/dist/**"]);
+    expect(screen.getByRole("button", { name: "既定値として保存しました" })).toBeTruthy();
+
+    // Exceed 500 exclusion patterns -> blocks Next button & shows alert
+    const tooMany = Array.from({ length: 501 }, (_, i) => `**/*.tmp-${i}`).join("\n");
+    fireEvent.change(excludeArea, { target: { value: tooMany } });
+    expect(screen.getByRole("alert").textContent).toContain("500");
+    expect(screen.getByRole("button", { name: /次へ/ }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("emits backend-compatible repo_path and displays updated read_write label in ConnectExistingDialog", () => {
     // Arrange
     const onComplete = vi.fn();

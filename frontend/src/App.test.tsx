@@ -27,14 +27,32 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByRole("button", { name: /既存のバックアップを読み込む/ })).toBeTruthy();
   });
 
-  it("switches language live between ja and en without reload", async () => {
+  it("switches language and theme via top-nav selects without reload", async () => {
     // Arrange
     await renderApp();
     expect(screen.getByText("ホーム")).toBeTruthy();
 
-    // Act
+    // Act: switch theme to dark, then light, then system
+    const themeSelect = screen.getByLabelText("テーマ");
     await act(async () => {
-      fireEvent.click(screen.getByText("EN"));
+      fireEvent.change(themeSelect, { target: { value: "dark" } });
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    await act(async () => {
+      fireEvent.change(themeSelect, { target: { value: "light" } });
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await act(async () => {
+      fireEvent.change(themeSelect, { target: { value: "system" } });
+    });
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+
+    // Act: switch language via select
+    const langSelect = screen.getByLabelText("言語");
+    await act(async () => {
+      fireEvent.change(langSelect, { target: { value: "en" } });
     });
 
     // Assert

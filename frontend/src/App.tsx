@@ -36,11 +36,6 @@ import {
   ProgressTrack,
   ProgressValue,
 } from "@ui-sdk/react/progress";
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
@@ -48,6 +43,7 @@ import { createSecondaryTarget, embeddedCatalogs, kuraApi } from "./api/kura";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { TargetEditor } from "./components/TargetEditor";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
+import { INPUT_LIMITS } from "./lib/limits";
 import { FieldHelp } from "./components/FieldHelp";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import {
@@ -65,9 +61,11 @@ import {
 import { VirtualList } from "./components/VirtualList";
 import {
   changeStoreLanguage,
+  changeStoreTheme,
   getInitialLoadPromise,
   getKuraSnapshot,
   refreshKuraData,
+  saveStoreDefaultExcludePatterns,
   setStoreBanner,
   setStoreMounts,
   setStoreProfiles,
@@ -450,19 +448,37 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           </TabsList>
         </div>
 
-        <SegmentedControl
-          aria-label="Language"
-          value={store.lang}
-          onValueChange={(val) => {
-            if (val === "ja" || val === "en") {
-              changeStoreLanguage(val);
-            }
-          }}
-        >
-          <SegmentedControlIndicator />
-          <SegmentedControlItem value="ja">日本語</SegmentedControlItem>
-          <SegmentedControlItem value="en">EN</SegmentedControlItem>
-        </SegmentedControl>
+        <div className="top-nav-controls">
+          <select
+            className="native-select"
+            aria-label={ui("テーマ", "Theme")}
+            value={store.theme}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "system" || val === "light" || val === "dark") {
+                changeStoreTheme(val);
+              }
+            }}
+          >
+            <option value="system">{ui("システム（既定）", "System (Default)")}</option>
+            <option value="light">{ui("ライト", "Light")}</option>
+            <option value="dark">{ui("ダーク", "Dark")}</option>
+          </select>
+          <select
+            className="native-select"
+            aria-label={ui("言語", "Language")}
+            value={store.lang}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "ja" || val === "en") {
+                changeStoreLanguage(val);
+              }
+            }}
+          >
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+          </select>
+        </div>
       </header>
 
       <main className="main-content" aria-busy={isPending}>
@@ -911,6 +927,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     <div className="stack">
                       <Input
                         aria-label={ui("ファイル名で絞り込み", "Filter files")}
+                        maxLength={INPUT_LIMITS.patternMaxLen}
                         placeholder={ui("ファイル名で絞り込み", "Filter files")}
                         value={fileFilter}
                         onChange={(e) => setFileFilter(e.target.value)}
@@ -1289,6 +1306,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                     <CollapsiblePanel>
                                       <TargetEditor
                                         target={tgt}
+                                        onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
                                         primary={primaryTarget}
                                         lang={store.lang}
                                         isDirty={targetDirty}
@@ -1478,7 +1496,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   </span>
                   <Field>
                     <FieldLabel>{ui("保存先のファイルパス", "Output ZIP path")}</FieldLabel>
-                    <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+                    <Input
+                      maxLength={INPUT_LIMITS.pathMaxLen}
+                      value={diagOutPath}
+                      onChange={(e) => setDiagOutPath(e.target.value)}
+                    />
                   </Field>
                   <label className="toggle-label">
                     <Checkbox
@@ -1799,6 +1821,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
       <FirstRunWizardDialog
         open={showFirstRunWizard}
+        defaultExcludePatterns={store.defaultExcludePatterns}
+        onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
         onOpenChange={setShowFirstRunWizard}
         lang={store.lang}
         t={t}
