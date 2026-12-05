@@ -206,7 +206,7 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 		error_code, error_params_json, detail_log
 		FROM runs`
 	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
+		query += " WHERE " + strings.Join(where, " AND ") //nolint:gosec // parameterized placeholders only
 	}
 	query += " ORDER BY started_at DESC"
 
@@ -226,7 +226,7 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	results := []domain.RunRecord{}
 	for rows.Next() {
@@ -355,7 +355,7 @@ func (s *SQLiteHistoryStore) AdvanceCursor(ctx context.Context, key string, comp
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return "", err

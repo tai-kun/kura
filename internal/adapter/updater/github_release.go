@@ -79,7 +79,7 @@ func (s *GitHubReleaseSource) fetchLatest(ctx context.Context) (domain.ReleaseIn
 	if err != nil {
 		return domain.ReleaseInfo{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return domain.ReleaseInfo{}, fmt.Errorf("github releases API returned status %d", resp.StatusCode)
@@ -198,7 +198,7 @@ func (s *GitHubReleaseSource) downloadBytes(ctx context.Context, url string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s returned status %d", url, resp.StatusCode)
 	}
@@ -220,7 +220,7 @@ func (s *GitHubReleaseSource) downloadFileWithHash(
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download %s returned status %d", url, resp.StatusCode)
 	}
@@ -234,7 +234,7 @@ func (s *GitHubReleaseSource) downloadFileWithHash(
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	hasher := sha256.New()
 	buf := make([]byte, 32*1024)

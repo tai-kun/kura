@@ -36,7 +36,7 @@ func compilePatternList(patterns []string, allowNegation bool) []patternRule {
 }
 
 func parseGitignoreFile(filePath string) ([]patternRule, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := os.ReadFile(filePath) //nolint:gosec // local .gitignore discovered during scan
 	if err != nil {
 		return nil, err
 	}

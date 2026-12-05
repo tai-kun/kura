@@ -586,7 +586,7 @@ func computeBackoff(base time.Duration, attempt int) time.Duration {
 	if d > maxBackoff {
 		d = maxBackoff
 	}
-	jitter := time.Duration(rand.Float64() * float64(d) * 0.25)
+	jitter := time.Duration(rand.Float64() * float64(d) * 0.25) //nolint:gosec // non-cryptographic retry backoff jitter
 	return d + jitter
 }
 

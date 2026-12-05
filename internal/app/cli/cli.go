@@ -58,7 +58,7 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		a.printUsage()
 		return 0
 	default:
-		fmt.Fprintf(a.Stderr, "unknown command: %s\n", args[0])
+		_, _ = fmt.Fprintf(a.Stderr, "unknown command: %s\n", args[0])
 		a.printUsage()
 		return 2
 	}
@@ -74,21 +74,21 @@ func (a *App) runBackup(ctx context.Context, args []string) int {
 		return 2
 	}
 	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" {
-		fmt.Fprintln(a.Stderr, "error: --profile and --target are required")
+		_, _ = fmt.Fprintln(a.Stderr, "error: --profile and --target are required")
 		return 2
 	}
 
 	rec, err := a.Backup.RunBackup(ctx, *profileID, *targetID, domain.TriggerSource(*trigger))
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
-			fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 			return 0
 		}
-		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
 
-	fmt.Fprintf(a.Stdout, "backup %s: snapshot=%s new=%d changed=%d bytes_added=%d\n",
+	_, _ = fmt.Fprintf(a.Stdout, "backup %s: snapshot=%s new=%d changed=%d bytes_added=%d\n",
 		rec.Status, rec.SnapshotID, rec.FilesNew, rec.FilesChanged, rec.BytesAdded)
 	return 0
 }
@@ -104,20 +104,20 @@ func (a *App) runMaintain(ctx context.Context, args []string) int {
 		return 2
 	}
 	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" || strings.TrimSpace(*mode) == "" {
-		fmt.Fprintln(a.Stderr, "error: --profile, --target, and --mode are required")
+		_, _ = fmt.Fprintln(a.Stderr, "error: --profile, --target, and --mode are required")
 		return 2
 	}
 
 	rec, err := a.Backup.RunMaintenance(ctx, *profileID, *targetID, *mode, domain.TriggerSource(*trigger))
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
-			fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 			return 0
 		}
-		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
-	fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", *mode, rec.Status)
+	_, _ = fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", *mode, rec.Status)
 	return 0
 }
 
@@ -146,14 +146,14 @@ func (a *App) runDiag(ctx context.Context, args []string) int {
 		return 2
 	}
 	if strings.TrimSpace(*outPath) == "" {
-		fmt.Fprintln(a.Stderr, "error: --out is required")
+		_, _ = fmt.Fprintln(a.Stderr, "error: --out is required")
 		return 2
 	}
 	if err := a.Diagnostics.ExportDiagnosticZIP(ctx, *outPath, *anonymize); err != nil {
-		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
-	fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", *outPath)
+	_, _ = fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", *outPath)
 	return 0
 }
 
@@ -166,7 +166,7 @@ func (a *App) runCheckEnv(ctx context.Context, args []string) int {
 	}
 	cfg, err := a.ConfigStore.Load(ctx)
 	if err != nil {
-		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
 	health := a.EnvChecker.Check(ctx, cfg, a.Build.Version)
@@ -175,13 +175,13 @@ func (a *App) runCheckEnv(ctx context.Context, args []string) int {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(health)
 	} else {
-		fmt.Fprintf(a.Stdout, "Kura %s (%s/%s)\n", health.AppVersion, health.OS, health.Arch)
-		fmt.Fprintf(a.Stdout, "  restic:    available=%v (%s)\n", health.Restic.Available, health.Restic.Version)
-		fmt.Fprintf(a.Stdout, "  rclone:    available=%v (%s, go=%s, pq-tls=%v)\n",
+		_, _ = fmt.Fprintf(a.Stdout, "Kura %s (%s/%s)\n", health.AppVersion, health.OS, health.Arch)
+		_, _ = fmt.Fprintf(a.Stdout, "  restic:    available=%v (%s)\n", health.Restic.Available, health.Restic.Version)
+		_, _ = fmt.Fprintf(a.Stdout, "  rclone:    available=%v (%s, go=%s, pq-tls=%v)\n",
 			health.Rclone.Available, health.Rclone.Version, health.Rclone.GoVersion, health.Rclone.PQTLSReady)
-		fmt.Fprintf(a.Stdout, "  fuse:      supported=%v available=%v (%s)\n",
+		_, _ = fmt.Fprintf(a.Stdout, "  fuse:      supported=%v available=%v (%s)\n",
 			health.Fuse.Supported, health.Fuse.Available, health.Fuse.Binary)
-		fmt.Fprintf(a.Stdout, "  scheduler: ok=%v (%s)\n", health.SchedulerOK, health.SchedulerNote)
+		_, _ = fmt.Fprintf(a.Stdout, "  scheduler: ok=%v (%s)\n", health.SchedulerOK, health.SchedulerNote)
 	}
 	if !health.Healthy {
 		return 1
@@ -190,7 +190,7 @@ func (a *App) runCheckEnv(ctx context.Context, args []string) int {
 }
 
 func (a *App) runVersion() int {
-	fmt.Fprintf(a.Stdout, "kura %s (commit=%s built=%s)\n", a.Build.Version, a.Build.Commit, a.Build.Date)
+	_, _ = fmt.Fprintf(a.Stdout, "kura %s (commit=%s built=%s)\n", a.Build.Version, a.Build.Commit, a.Build.Date)
 	return 0
 }
 
@@ -209,5 +209,5 @@ func (a *App) formatError(ctx context.Context, err error) string {
 }
 
 func (a *App) printUsage() {
-	fmt.Fprintln(a.Stderr, "Usage: kura <run|maintain|password-helper|diag|check-env|version> [flags]")
+	_, _ = fmt.Fprintln(a.Stderr, "Usage: kura <run|maintain|password-helper|diag|check-env|version> [flags]")
 }

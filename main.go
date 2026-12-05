@@ -88,7 +88,7 @@ func run(args []string) int {
 		_ = os.MkdirAll(plat.Paths.StateDir, 0o700)
 		logPath := filepath.Join(plat.Paths.StateDir, "kura.jsonl")
 		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			defer lf.Close()
+			defer func() { _ = lf.Close() }()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(lf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		}
 	}
@@ -104,7 +104,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "failed to open history store: %v\n", err)
 		return 1
 	}
-	defer historyStore.Close()
+	defer func() { _ = historyStore.Close() }()
 
 	translator, err := i18n.NewEmbeddedTranslator()
 	if err != nil {

@@ -61,10 +61,10 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 	if err != nil {
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	zw := zip.NewWriter(f)
-	defer zw.Close()
+	defer func() { _ = zw.Close() }()
 
 	homeDir, _ := os.UserHomeDir()
 	username := ""

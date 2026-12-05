@@ -90,7 +90,7 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 func (s *systemdScheduler) Status(ctx context.Context, jobID string) (domain.ScheduleStatus, error) {
 	unit := "kura-" + sanitizeKey(jobID) + ".timer"
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return domain.ScheduleStatus{}, nil
+		return domain.ScheduleStatus{}, nil //nolint:nilerr // systemctl non-zero indicates inactive timer
 	}
 	out, err := exec.CommandContext(ctx, "systemctl", "--user", "is-enabled", unit).Output()
 	enabled := err == nil && strings.TrimSpace(string(out)) == "enabled"
@@ -160,7 +160,7 @@ func isMountPointInMountInfo(path, targetMountPoint string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -186,9 +186,10 @@ type dbusNotifier struct{}
 
 func (n *dbusNotifier) Notify(ctx context.Context, level domain.NotifyLevel, title, body string) error {
 	urgency := "normal"
-	if level == domain.NotifyLevelError {
+	switch level {
+	case domain.NotifyLevelError:
 		urgency = "critical"
-	} else if level == domain.NotifyLevelInfo {
+	case domain.NotifyLevelInfo:
 		urgency = "low"
 	}
 	if _, err := exec.LookPath("notify-send"); err == nil {
@@ -283,7 +284,7 @@ func atomicReplaceExecutable(targetExe, srcPath string) error {
 		_ = tmp.Close()
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	if _, err := io.Copy(tmp, in); err != nil {
 		_ = tmp.Close()
