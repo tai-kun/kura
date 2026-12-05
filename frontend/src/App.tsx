@@ -456,10 +456,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 <div className="onboarding-steps">
                   <div className="onboarding-step">
                     <span className="onboarding-step-num">STEP 1</span>
-                    <strong>{ui("守るフォルダを選ぶ", "Pick folders to protect")}</strong>
+                    <strong>{ui("対象のフォルダーを選ぶ", "Pick folders to back up")}</strong>
                     <span>
                       {ui(
-                        "ドキュメントや写真など、大切なフォルダをチェックで選びます。",
+                        "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
                         "Select Documents, Pictures, or any custom folder you want to protect.",
                       )}
                     </span>
@@ -471,7 +471,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     </strong>
                     <span>
                       {ui(
-                        "外付けドライブやクラウドを指定し、暗号化パスワードを設定します。",
+                        "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
                         "Pick an external drive or cloud storage and set your encryption password.",
                       )}
                     </span>
@@ -904,13 +904,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     <Field>
                       <span className="field-label-row">
                         <FieldLabel>
-                          {ui("復元先フォルダのパスを入力", "Destination folder path")}
+                          {ui("復元先フォルダーのパスを入力", "Destination folder path")}
                         </FieldLabel>
                         <FieldHelp
-                          buttonLabel={ui("復元先フォルダのヘルプ", "Help for restore folder")}
-                          title={ui("安全な別フォルダへの復元", "Restoring to a separate folder")}
+                          buttonLabel={ui("復元先フォルダーのヘルプ", "Help for restore folder")}
+                          title={ui("安全な別フォルダーへの復元", "Restoring to a separate folder")}
                           body={ui(
-                            "現在のファイルを壊さないよう、まずは別のフォルダへ取り出して中身を確認するのがおすすめです。",
+                            "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
                             "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
                           )}
                           example="/tmp/kura-restore"
@@ -932,7 +932,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
                         title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
                         body={ui(
-                          "オンにすると、復元先フォルダではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
+                          "オンにすると、復元先フォルダーではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
                           "When enabled, files are restored directly to their original paths after a confirmation prompt.",
                         )}
                       />
@@ -1134,7 +1134,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           </CollapsibleTrigger>
                           <CollapsiblePanel>
                             <div className="pre-box" style={{ marginTop: 8 }}>
-                              {ui("守るフォルダ", "Folders")}:{" "}
+                              {ui("対象のフォルダー", "Target folders")}:{" "}
                               {tgt.selection.paths.join(", ") ||
                                 ui("（基本設定を継承）", "(inherited)")}
                               {"\n"}
@@ -1238,7 +1238,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
                     title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
                     body={ui(
-                      "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。下のチェックを入れるとユーザー名やフォルダ名も伏せ字になります。",
+                      "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。下のチェックを入れるとユーザー名やフォルダー名も伏せ字になります。",
                       "Bundles environment info and logs into a single ZIP without any passwords. Enable anonymization to mask usernames and local paths.",
                     )}
                     example="/tmp/kura-diag.zip"

@@ -365,6 +365,10 @@ export function createDefaultProfile(
   repoPath: string,
   mountPoint = "",
   markerFile = ".kura-target",
+  selectionOverrides?: {
+    exclude?: Array<string>;
+    respectGitignore?: boolean;
+  },
 ): Profile {
   return {
     id,
@@ -387,11 +391,11 @@ export function createDefaultProfile(
         },
         selection: {
           paths,
-          respectGitignore: true,
+          respectGitignore: selectionOverrides?.respectGitignore ?? true,
           includeGitDir: true,
           useGlobalGitignore: false,
           include: ["**/.env", "**/.env.local"],
-          exclude: ["**/node_modules/", "**/*.tmp", "**/target/"],
+          exclude: selectionOverrides?.exclude ?? ["**/node_modules/", "**/*.tmp", "**/target/"],
         },
         retention: {
           groupBy: "tags",
