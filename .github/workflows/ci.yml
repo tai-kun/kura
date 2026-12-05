@@ -18,19 +18,21 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Install restic & rclone for integration tests
-        run: sudo apt-get update && sudo apt-get install -y restic rclone fuse3
+      - name: Install GTK4, WebKitGTK 6.0, restic, rclone, and fuse3
+        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
       - name: Run Go tests with race detector
-        run: go test -tags server -race -v ./internal/... ./locales/...
+        run: go test -race -v ./internal/... ./locales/...
       - name: Prepare placeholder frontend assets for Go build check
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+      - name: Build native Linux Wails v3 binary (GTK4 + WebKitGTK 6.0)
+        run: go build -o /tmp/kura . && /tmp/kura version
       - name: Cross-compile headless binary (Linux, macOS, Windows)
         run: |
           GOOS=linux GOARCH=amd64 go build -tags headless ./...
           GOOS=darwin GOARCH=arm64 go build -tags headless ./...
           GOOS=windows GOARCH=amd64 go build -tags headless ./...
       - name: Run go vet
-        run: go vet -tags server ./...
+        run: go vet ./...
 
   frontend:
     runs-on: ubuntu-latest
