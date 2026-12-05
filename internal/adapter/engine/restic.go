@@ -948,7 +948,9 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		_ = <-doneCh
+		if err := <-doneCh; err != nil && unmountErr == nil {
+			return err
+		}
 		return unmountErr
 	}
 }
