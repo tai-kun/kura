@@ -107,6 +107,65 @@ func NewLocalFirstProfile(id, name string, paths []string, repoPath, mountPoint,
 	}
 }
 
+// NewGDriveProfile creates a Google Drive-only profile without requiring a local target.
+func NewGDriveProfile(id, name string, paths []string, rcloneRemote, repoSubpath string) domain.Profile {
+	if strings.TrimSpace(rcloneRemote) == "" {
+		rcloneRemote = "kura-gdrive"
+	}
+	if strings.TrimSpace(repoSubpath) == "" {
+		repoSubpath = "KuraBackups/" + id
+	}
+	return domain.Profile{
+		ID:                id,
+		Name:              name,
+		Enabled:           true,
+		EmbedConfigInRepo: true,
+		Targets: []domain.TargetConfig{
+			{
+				ID:                 "gdrive",
+				Type:               "gdrive",
+				Primary:            true,
+				Mode:               domain.TargetModeReadWrite,
+				Enabled:            true,
+				Schedule:           "daily",
+				PasswordKeyringKey: fmt.Sprintf("kura:profile:%s:gdrive", id),
+				Options: map[string]any{
+					"rclone_remote":            rcloneRemote,
+					"repo_subpath":             repoSubpath,
+					"custom_client_id_enabled": false,
+				},
+				Selection: domain.SelectionConfig{
+					Paths:              append([]string(nil), paths...),
+					RespectGitignore:   true,
+					IncludeGitDir:      true,
+					UseGlobalGitignore: false,
+					Include:            []string{"**/.env", "**/.env.local"},
+					Exclude:            []string{"**/node_modules/", "**/*.tmp", "**/target/"},
+				},
+				Retention: domain.RetentionConfig{
+					GroupBy:      "tags",
+					KeepLast:     5,
+					KeepDaily:    14,
+					KeepWeekly:   8,
+					KeepMonthly:  12,
+					MinKeepGuard: 1,
+				},
+				Maintenance: domain.MaintenanceConfig{
+					PruneSchedule:       "Sun *-*-* 04:00:00",
+					CheckSchedule:       "*-*-15 04:30:00",
+					CheckReadDataSubset: "5%",
+				},
+				Recovery: domain.RecoveryConfig{
+					AutoUnlockStaleMinutes: 30,
+					RetryMaxAttempts:       5,
+					RetryInitialDelaySec:   10,
+					UploadLimitKiB:         0,
+				},
+			},
+		},
+	}
+}
+
 // NewOptionalGDriveTarget returns a disabled Google Drive target inheriting local settings by default.
 func NewOptionalGDriveTarget(profileID, rcloneRemote, repoSubpath string) domain.TargetConfig {
 	return domain.TargetConfig{
