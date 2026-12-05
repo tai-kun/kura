@@ -1,0 +1,441 @@
+package config
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/port"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+// DefaultAppConfig returns a baseline AppConfig with safe local-first defaults.
+func DefaultAppConfig(appVersion string) domain.AppConfig {
+	return domain.AppConfig{
+		Version: domain.CurrentConfigVersion,
+		General: domain.GeneralConfig{
+			Language:             "auto",
+			LastSyncedAppVersion: appVersion,
+		},
+		Updates: domain.UpdatesConfig{
+			CheckEnabled:       true,
+			CheckIntervalHours: 24,
+		},
+		Binaries: domain.BinariesConfig{
+			ResticPath: "restic",
+			RclonePath: "rclone",
+		},
+		Notifications: domain.NotificationsConfig{
+			OnSuccess: false,
+			OnWarning: true,
+			OnFailure: true,
+		},
+		Profiles: []domain.Profile{},
+	}
+}
+
+// DefaultLocalRetention returns the recommended GFS retention preset for local targets.
+func DefaultLocalRetention() domain.RetentionConfig {
+	return domain.RetentionConfig{
+		GroupBy:      "tags",
+		KeepLast:     5,
+		KeepDaily:    14,
+		KeepWeekly:   8,
+		KeepMonthly:  12,
+		MinKeepGuard: 1,
+	}
+}
+
+// DefaultGDriveRetention returns the recommended GFS retention preset for Google Drive targets.
+func DefaultGDriveRetention() domain.RetentionConfig {
+	return domain.RetentionConfig{
+		GroupBy:      "tags",
+		KeepLast:     3,
+		KeepDaily:    7,
+		KeepWeekly:   4,
+		KeepMonthly:  6,
+		MinKeepGuard: 1,
+	}
+}
+
+// NewLocalFirstProfile creates a new profile with only the primary local target enabled.
+func NewLocalFirstProfile(id, name string, paths []string, repoPath, mountPoint, markerFile string) domain.Profile {
+	return domain.Profile{
+		ID:                id,
+		Name:              name,
+		Enabled:           true,
+		EmbedConfigInRepo: true,
+		Targets: []domain.TargetConfig{
+			{
+				ID:                 "local",
+				Type:               "local",
+				Primary:            true,
+				Mode:               domain.TargetModeReadWrite,
+				Enabled:            true,
+				Schedule:           "hourly",
+				PasswordKeyringKey: fmt.Sprintf("kura:profile:%s:local", id),
+				Options: map[string]any{
+					"repo_path":   repoPath,
+					"mount_point": mountPoint,
+					"marker_file": markerFile,
+				},
+				Selection: domain.SelectionConfig{
+					Paths:              slices.Clone(paths),
+					RespectGitignore:   true,
+					IncludeGitDir:      true,
+					UseGlobalGitignore: false,
+					Include:            []string{"**/.env", "**/.env.local"},
+					Exclude:            []string{"**/node_modules/", "**/*.tmp", "**/target/"},
+				},
+				Retention: DefaultLocalRetention(),
+				Maintenance: domain.MaintenanceConfig{
+					PruneSchedule:       "Sun *-*-* 03:00:00",
+					CheckSchedule:       "*-*-01 04:00:00",
+					CheckReadDataSubset: "10%",
+				},
+				Recovery: domain.RecoveryConfig{
+					AutoUnlockStaleMinutes: 30,
+					RetryMaxAttempts:       4,
+					RetryInitialDelaySec:   5,
+					UploadLimitKiB:         0,
+				},
+			},
+		},
+	}
+}
+
+// NewOptionalGDriveTarget returns a disabled Google Drive target inheriting local settings by default.
+func NewOptionalGDriveTarget(profileID, rcloneRemote, repoSubpath string) domain.TargetConfig {
+	return domain.TargetConfig{
+		ID:                 "gdrive",
+		Type:               "gdrive",
+		Primary:            false,
+		Mode:               domain.TargetModeReadWrite,
+		Enabled:            false,
+		Schedule:           "daily",
+		PasswordKeyringKey: fmt.Sprintf("kura:profile:%s:gdrive", profileID),
+		InheritSelection:   boolPtr(true),
+		InheritRetention:   boolPtr(true),
+		Options: map[string]any{
+			"rclone_remote":            rcloneRemote,
+			"repo_subpath":             repoSubpath,
+			"custom_client_id_enabled": false,
+		},
+		Retention: DefaultGDriveRetention(),
+		Maintenance: domain.MaintenanceConfig{
+			PruneSchedule:       "Sun *-*-* 04:00:00",
+			CheckSchedule:       "*-*-15 04:30:00",
+			CheckReadDataSubset: "5%",
+		},
+		Recovery: domain.RecoveryConfig{
+			AutoUnlockStaleMinutes: 30,
+			RetryMaxAttempts:       5,
+			RetryInitialDelaySec:   10,
+			UploadLimitKiB:         4096,
+		},
+	}
+}
+
+// FindProfile locates a profile by ID.
+func FindProfile(cfg domain.AppConfig, profileID string) (domain.Profile, error) {
+	for _, p := range cfg.Profiles {
+		if p.ID == profileID {
+			return p, nil
+		}
+	}
+	return domain.Profile{}, domain.NewCodedError(domain.ErrCodeProfileNotFound, map[string]any{
+		"profile_id": profileID,
+	})
+}
+
+// FindPrimaryTarget returns the primary target within a profile.
+func FindPrimaryTarget(profile domain.Profile) (domain.TargetConfig, bool) {
+	for _, t := range profile.Targets {
+		if t.Primary {
+			return t, true
+		}
+	}
+	return domain.TargetConfig{}, false
+}
+
+// ResolveTarget resolves a target by ID, dynamically applying primary selection/retention inheritance.
+func ResolveTarget(profile domain.Profile, targetID string) (domain.TargetConfig, error) {
+	var found *domain.TargetConfig
+	for i := range profile.Targets {
+		if profile.Targets[i].ID == targetID {
+			found = &profile.Targets[i]
+			break
+		}
+	}
+	if found == nil {
+		return domain.TargetConfig{}, domain.NewCodedError(domain.ErrCodeTargetNotFound, map[string]any{
+			"profile_id": profile.ID,
+			"target_id":  targetID,
+		})
+	}
+
+	resolved := cloneTarget(*found)
+	if !resolved.Primary {
+		if primary, ok := FindPrimaryTarget(profile); ok {
+			if resolved.EffectiveInheritSelection() {
+				resolved.Selection = cloneSelection(primary.Selection)
+			}
+			if resolved.EffectiveInheritRetention() {
+				resolved.Retention = primary.Retention
+			}
+		}
+	}
+
+	if resolved.Retention.GroupBy == "" {
+		resolved.Retention.GroupBy = "tags"
+	}
+	if resolved.Mode == "" {
+		resolved.Mode = domain.TargetModeReadWrite
+	}
+
+	return resolved, nil
+}
+
+// DetachInheritance disables inheritance flags on an optional target and snapshots the primary values into it.
+func DetachInheritance(profile *domain.Profile, targetID string, detachSelection, detachRetention bool) error {
+	primary, hasPrimary := FindPrimaryTarget(*profile)
+	for i := range profile.Targets {
+		if profile.Targets[i].ID != targetID {
+			continue
+		}
+		if profile.Targets[i].Primary {
+			return nil
+		}
+		if detachSelection {
+			if hasPrimary && profile.Targets[i].EffectiveInheritSelection() {
+				profile.Targets[i].Selection = cloneSelection(primary.Selection)
+			}
+			profile.Targets[i].InheritSelection = boolPtr(false)
+		}
+		if detachRetention {
+			if hasPrimary && profile.Targets[i].EffectiveInheritRetention() {
+				profile.Targets[i].Retention = primary.Retention
+			}
+			profile.Targets[i].InheritRetention = boolPtr(false)
+		}
+		return nil
+	}
+	return domain.NewCodedError(domain.ErrCodeTargetNotFound, map[string]any{
+		"profile_id": profile.ID,
+		"target_id":  targetID,
+	})
+}
+
+// EnsureWritable rejects write operations (backup, forget, prune, schedule) on restore_only targets.
+func EnsureWritable(target domain.TargetConfig) error {
+	if target.Mode == domain.TargetModeRestoreOnly {
+		return domain.NewCodedError(domain.ErrCodeTargetRestoreOnly, map[string]any{
+			"target_id": target.ID,
+		})
+	}
+	return nil
+}
+
+// ValidateConfig checks structural, semantic, retention, and provider option invariants.
+func ValidateConfig(cfg domain.AppConfig, registry port.DestinationRegistry) error {
+	if cfg.Version != 0 && cfg.Version != domain.CurrentConfigVersion {
+		return invalidConfig("version", "unsupported config version")
+	}
+
+	switch cfg.General.Language {
+	case "", "auto", "ja", "en":
+	default:
+		return invalidConfig("general.language", "must be auto, ja, or en")
+	}
+
+	if cfg.Updates.CheckIntervalHours < 0 {
+		return invalidConfig("updates.check_interval_hours", "must be non-negative")
+	}
+
+	seenProfiles := make(map[string]struct{}, len(cfg.Profiles))
+	for _, p := range cfg.Profiles {
+		if err := ValidateProfile(p, registry); err != nil {
+			return err
+		}
+		if _, dup := seenProfiles[p.ID]; dup {
+			return invalidConfig("profiles.id", fmt.Sprintf("duplicate profile id %q", p.ID))
+		}
+		seenProfiles[p.ID] = struct{}{}
+	}
+	return nil
+}
+
+// ValidateProfile validates a single profile and all of its targets.
+func ValidateProfile(p domain.Profile, registry port.DestinationRegistry) error {
+	if strings.TrimSpace(p.ID) == "" {
+		return invalidConfig("profile.id", "profile id is required")
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		return invalidConfig("profile.name", "profile name is required")
+	}
+	if len(p.Targets) == 0 {
+		return invalidConfig("profile.targets", "at least one target is required")
+	}
+
+	primaryCount := 0
+	seenTargets := make(map[string]struct{}, len(p.Targets))
+	for _, t := range p.Targets {
+		if strings.TrimSpace(t.ID) == "" {
+			return invalidConfig("target.id", "target id is required")
+		}
+		if _, dup := seenTargets[t.ID]; dup {
+			return invalidConfig("target.id", fmt.Sprintf("duplicate target id %q", t.ID))
+		}
+		seenTargets[t.ID] = struct{}{}
+
+		if t.Primary {
+			primaryCount++
+		}
+	}
+
+	if primaryCount != 1 {
+		return invalidConfig("profile.targets", "profile must have exactly one primary target")
+	}
+
+	for _, t := range p.Targets {
+		if err := validateTarget(p, t, registry); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.DestinationRegistry) error {
+	if strings.TrimSpace(t.Type) == "" {
+		return invalidConfig("target.type", "target type is required")
+	}
+	if t.Mode != "" && t.Mode != domain.TargetModeReadWrite && t.Mode != domain.TargetModeRestoreOnly {
+		return invalidConfig("target.mode", "must be read_write or restore_only")
+	}
+
+	resolved, err := ResolveTarget(p, t.ID)
+	if err != nil {
+		return err
+	}
+
+	if resolved.Mode == domain.TargetModeReadWrite && resolved.Enabled {
+		if resolved.Retention.MinKeepGuard < 1 {
+			return domain.NewCodedError(domain.ErrCodeMinKeepGuard, map[string]any{
+				"profile_id": p.ID,
+				"target_id":  t.ID,
+			})
+		}
+		totalKeep := resolved.Retention.KeepLast + resolved.Retention.KeepDaily +
+			resolved.Retention.KeepWeekly + resolved.Retention.KeepMonthly
+		if totalKeep < resolved.Retention.MinKeepGuard {
+			return domain.NewCodedError(domain.ErrCodeMinKeepGuard, map[string]any{
+				"profile_id": p.ID,
+				"target_id":  t.ID,
+			})
+		}
+	}
+
+	if t.Recovery.AutoUnlockStaleMinutes < 0 ||
+		t.Recovery.RetryMaxAttempts < 0 ||
+		t.Recovery.RetryInitialDelaySec < 0 ||
+		t.Recovery.UploadLimitKiB < 0 {
+		return invalidConfig("target.recovery", "recovery numeric values must be non-negative")
+	}
+
+	if registry != nil {
+		provider, ok := registry.Get(t.Type)
+		if !ok {
+			return domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{
+				"type": t.Type,
+			})
+		}
+		if err := provider.ValidateOptions(t.Options); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// BuildScheduleJobs derives native OS scheduler jobs for all active read-write targets.
+func BuildScheduleJobs(cfg domain.AppConfig, binaryPath string) []domain.ScheduleJob {
+	if binaryPath == "" {
+		binaryPath = "kura"
+	}
+
+	var jobs []domain.ScheduleJob
+	for _, p := range cfg.Profiles {
+		if !p.Enabled {
+			continue
+		}
+		for _, t := range p.Targets {
+			if !t.Enabled || t.Mode == domain.TargetModeRestoreOnly {
+				continue
+			}
+			if sched := strings.TrimSpace(t.Schedule); sched != "" {
+				jobs = append(jobs, domain.ScheduleJob{
+					ID:         fmt.Sprintf("backup-%s-%s", p.ID, t.ID),
+					OnCalendar: sched,
+					Command:    []string{binaryPath, "run", "--profile", p.ID, "--target", t.ID},
+					Persistent: true,
+				})
+			}
+			if sched := strings.TrimSpace(t.Maintenance.PruneSchedule); sched != "" {
+				jobs = append(jobs, domain.ScheduleJob{
+					ID:         fmt.Sprintf("prune-%s-%s", p.ID, t.ID),
+					OnCalendar: sched,
+					Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "prune"},
+					Persistent: true,
+				})
+			}
+			if sched := strings.TrimSpace(t.Maintenance.CheckSchedule); sched != "" {
+				jobs = append(jobs, domain.ScheduleJob{
+					ID:         fmt.Sprintf("check-%s-%s", p.ID, t.ID),
+					OnCalendar: sched,
+					Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "check"},
+					Persistent: true,
+				})
+			}
+		}
+	}
+	return jobs
+}
+
+func cloneTarget(t domain.TargetConfig) domain.TargetConfig {
+	cp := t
+	cp.Selection = cloneSelection(t.Selection)
+	if t.Options != nil {
+		cp.Options = make(map[string]any, len(t.Options))
+		for k, v := range t.Options {
+			cp.Options[k] = v
+		}
+	}
+	if t.InheritSelection != nil {
+		cp.InheritSelection = boolPtr(*t.InheritSelection)
+	}
+	if t.InheritRetention != nil {
+		cp.InheritRetention = boolPtr(*t.InheritRetention)
+	}
+	return cp
+}
+
+func cloneSelection(s domain.SelectionConfig) domain.SelectionConfig {
+	return domain.SelectionConfig{
+		Paths:              slices.Clone(s.Paths),
+		RespectGitignore:   s.RespectGitignore,
+		IncludeGitDir:      s.IncludeGitDir,
+		UseGlobalGitignore: s.UseGlobalGitignore,
+		Include:            slices.Clone(s.Include),
+		Exclude:            slices.Clone(s.Exclude),
+	}
+}
+
+func invalidConfig(field, reason string) *domain.CodedError {
+	return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+		"field":  field,
+		"reason": reason,
+	})
+}
