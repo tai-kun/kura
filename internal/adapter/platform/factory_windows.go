@@ -5,15 +5,48 @@ package platform
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
+
+const (
+	winCredTargetPrefix     = "app.kura.backup:"
+	credTypeGeneric         = 1
+	credPersistLocalMachine = 2
+	credMaxBlobSize         = 512
+)
+
+var (
+	advapi32DLL    = windows.NewLazySystemDLL("advapi32.dll")
+	procCredReadW  = advapi32DLL.NewProc("CredReadW")
+	procCredWriteW = advapi32DLL.NewProc("CredWriteW")
+	procCredDelete = advapi32DLL.NewProc("CredDeleteW")
+	procCredFree   = advapi32DLL.NewProc("CredFree")
+)
+
+type winCredential struct {
+	Flags              uint32
+	Type               uint32
+	TargetName         *uint16
+	Comment            *uint16
+	LastWritten        windows.Filetime
+	CredentialBlobSize uint32
+	CredentialBlob     *byte
+	Persist            uint32
+	AttributeCount     uint32
+	Attributes         uintptr
+	TargetAlias        *uint16
+	UserName           *uint16
+}
 
 // NewBundle builds all Windows-native platform adapters (Task Scheduler, Credential Manager, Drive, Toast, LockFileEx).
 func NewBundle() (*Bundle, error) {
@@ -35,66 +68,184 @@ func NewBundle() (*Bundle, error) {
 	}, nil
 }
 
+func systemExecutablePath(rel ...string) string {
+	sysDir, err := windows.GetSystemDirectory()
+	if err != nil || sysDir == "" {
+		return rel[len(rel)-1]
+	}
+	parts := append([]string{sysDir}, rel...)
+	return filepath.Join(parts...)
+}
+
 type winTaskScheduler struct{}
 
 func (s *winTaskScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) error {
+	schtasks := systemExecutablePath("schtasks.exe")
 	for _, job := range jobs {
+		if len(job.Command) == 0 {
+			return fmt.Errorf("empty command for scheduled job %q", job.ID)
+		}
+		quoted := make([]string, len(job.Command))
+		for i, arg := range job.Command {
+			if hasControlOrNewline(arg) {
+				return fmt.Errorf("control character in scheduled command argument")
+			}
+			quoted[i] = windows.EscapeArg(arg)
+		}
 		taskName := `\Kura\` + sanitizeKey(job.ID)
 		schedule := "HOURLY"
 		if strings.EqualFold(job.OnCalendar, "daily") {
 			schedule = "DAILY"
 		}
-		cmdLine := strings.Join(job.Command, " ")
-		_ = exec.CommandContext(ctx, "schtasks", "/Create", "/F", "/TN", taskName, "/SC", schedule, "/TR", cmdLine).Run()
+		cmdLine := strings.Join(quoted, " ")
+		if err := exec.CommandContext(ctx, schtasks, "/Create", "/F", "/TN", taskName, "/SC", schedule, "/TR", cmdLine).Run(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (s *winTaskScheduler) Status(ctx context.Context, jobID string) (domain.ScheduleStatus, error) {
 	taskName := `\Kura\` + sanitizeKey(jobID)
-	err := exec.CommandContext(ctx, "schtasks", "/Query", "/TN", taskName).Run()
+	err := exec.CommandContext(ctx, systemExecutablePath("schtasks.exe"), "/Query", "/TN", taskName).Run()
 	return domain.ScheduleStatus{Enabled: err == nil}, nil
 }
 
 type winCredentialStore struct{}
 
-func (s *winCredentialStore) Get(ctx context.Context, key string) (string, error) {
-	ps := fmt.Sprintf(`$c = Get-StoredCredential -Target %q -ErrorAction Stop; $c.GetNetworkCredential().Password`, key)
-	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
+func (s *winCredentialStore) Get(_ context.Context, key string) (string, error) {
+	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
+		return "", domain.NewCodedError(domain.ErrCodeSecretNotFound, map[string]any{"key": key})
+	}
+	targetName, err := windows.UTF16PtrFromString(winCredTargetPrefix + key)
 	if err != nil {
 		return "", domain.WrapCodedError(domain.ErrCodeSecretNotFound, err, map[string]any{"key": key})
 	}
-	return strings.TrimRight(string(out), "\r\n"), nil
+	var cred *winCredential
+	r1, _, callErr := procCredReadW.Call(
+		uintptr(unsafe.Pointer(targetName)),
+		uintptr(credTypeGeneric),
+		0,
+		uintptr(unsafe.Pointer(&cred)),
+	)
+	if r1 == 0 || cred == nil {
+		return "", domain.WrapCodedError(domain.ErrCodeSecretNotFound, callErr, map[string]any{"key": key})
+	}
+	defer func() {
+		_, _, _ = procCredFree.Call(uintptr(unsafe.Pointer(cred)))
+	}()
+
+	if cred.CredentialBlob == nil || cred.CredentialBlobSize == 0 {
+		return "", nil
+	}
+	raw := unsafe.Slice(cred.CredentialBlob, cred.CredentialBlobSize)
+	buf := make([]byte, len(raw))
+	copy(buf, raw)
+	defer clear(buf)
+	return string(buf), nil
 }
 
-func (s *winCredentialStore) Set(ctx context.Context, key, value string) error {
-	return exec.CommandContext(ctx, "cmdkey", "/generic:"+key, "/user:kura", "/pass:"+value).Run()
+func (s *winCredentialStore) Set(_ context.Context, key, value string) error {
+	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+	}
+	targetName, err := windows.UTF16PtrFromString(winCredTargetPrefix + key)
+	if err != nil {
+		return err
+	}
+	userName, err := windows.UTF16PtrFromString("kura")
+	if err != nil {
+		return err
+	}
+	blob := []byte(value)
+	defer clear(blob)
+	if len(blob) > credMaxBlobSize {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "password",
+			"reason": "password exceeds Windows Credential Manager 512-byte limit",
+		})
+	}
+
+	cred := winCredential{
+		Type:       credTypeGeneric,
+		TargetName: targetName,
+		UserName:   userName,
+		Persist:    credPersistLocalMachine,
+	}
+	if len(blob) > 0 {
+		cred.CredentialBlobSize = uint32(len(blob))
+		cred.CredentialBlob = unsafe.SliceData(blob)
+	}
+	r1, _, callErr := procCredWriteW.Call(
+		uintptr(unsafe.Pointer(&cred)),
+		0,
+	)
+	runtime.KeepAlive(targetName)
+	runtime.KeepAlive(userName)
+	runtime.KeepAlive(blob)
+	if r1 == 0 {
+		return callErr
+	}
+	return nil
 }
 
-func (s *winCredentialStore) Delete(ctx context.Context, key string) error {
-	return exec.CommandContext(ctx, "cmdkey", "/delete:"+key).Run()
+func (s *winCredentialStore) Delete(_ context.Context, key string) error {
+	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+	}
+	targetName, err := windows.UTF16PtrFromString(winCredTargetPrefix + key)
+	if err != nil {
+		return err
+	}
+	r1, _, callErr := procCredDelete.Call(
+		uintptr(unsafe.Pointer(targetName)),
+		uintptr(credTypeGeneric),
+		0,
+	)
+	if r1 == 0 {
+		return callErr
+	}
+	return nil
 }
 
 type winMountChecker struct{}
 
 func (m *winMountChecker) VerifyMounted(_ context.Context, mountPoint, markerFile string) error {
 	cleanMP := filepath.Clean(mountPoint)
-	if _, err := os.Stat(cleanMP); err != nil {
+	info, err := os.Stat(cleanMP)
+	if err != nil || !info.IsDir() {
 		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
 	}
-	if strings.TrimSpace(markerFile) != "" {
-		if _, err := os.Stat(filepath.Join(cleanMP, markerFile)); err != nil {
-			return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
-		}
+	mpPtr, err := windows.UTF16PtrFromString(cleanMP)
+	if err != nil {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
 	}
-	return nil
+	volBuf := make([]uint16, windows.MAX_LONG_PATH)
+	if err := windows.GetVolumePathName(mpPtr, &volBuf[0], uint32(len(volBuf))); err != nil {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	volPath := filepath.Clean(windows.UTF16ToString(volBuf))
+	if !strings.EqualFold(volPath, cleanMP) {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	driveType := windows.GetDriveType(&volBuf[0])
+	if driveType == windows.DRIVE_UNKNOWN || driveType == windows.DRIVE_NO_ROOT_DIR {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	return verifyMarkerFile(cleanMP, markerFile)
 }
 
 type winNotifier struct{}
 
 func (n *winNotifier) Notify(ctx context.Context, _ domain.NotifyLevel, title, body string) error {
-	ps := fmt.Sprintf(`[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; Write-Output %q`, title+": "+body)
-	return exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Run()
+	const script = `[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; Write-Output ($env:KURA_NOTIFY_TITLE + ': ' + $env:KURA_NOTIFY_BODY)`
+	psPath := systemExecutablePath("WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.CommandContext(ctx, psPath, "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Env = append(os.Environ(),
+		"KURA_NOTIFY_TITLE="+title,
+		"KURA_NOTIFY_BODY="+body,
+	)
+	return cmd.Run()
 }
 
 type winProcessLocker struct {
@@ -138,7 +289,7 @@ func (i *winProcessInspector) IsProcessAlive(pid int) bool {
 	if err != nil {
 		return false
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	var code uint32
 	if err := windows.GetExitCodeProcess(h, &code); err != nil {
 		return false
@@ -150,13 +301,30 @@ type winAppInstaller struct{}
 
 func (i *winAppInstaller) Mode() domain.InstallMode {
 	exe, err := os.Executable()
-	if err == nil && strings.Contains(strings.ToLower(exe), "program files") {
-		return domain.InstallModeWinInstaller
+	if err != nil {
+		return domain.InstallModeWinPortable
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	lowerExe := strings.ToLower(filepath.Clean(exe))
+	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+		pf := strings.TrimSpace(os.Getenv(envKey))
+		if pf == "" {
+			continue
+		}
+		prefix := strings.ToLower(filepath.Clean(pf)) + string(filepath.Separator)
+		if strings.HasPrefix(lowerExe, prefix) {
+			return domain.InstallModeWinInstaller
+		}
 	}
 	return domain.InstallModeWinPortable
 }
 
 func (i *winAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePath string) error {
+	if !filepath.IsAbs(verifiedPackagePath) {
+		return fmt.Errorf("package path must be absolute")
+	}
 	if i.Mode() == domain.InstallModeWinInstaller {
 		return exec.CommandContext(ctx, verifiedPackagePath, "/SILENT").Start()
 	}
@@ -164,16 +332,54 @@ func (i *winAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePa
 	if err != nil {
 		return err
 	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	tmpPath, err := copyToSameVolume(filepath.Dir(exe), verifiedPackagePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmpPath) }()
+
 	oldPath := exe + ".old"
 	_ = os.Remove(oldPath)
 	if err := os.Rename(exe, oldPath); err != nil {
 		return err
 	}
-	if err := os.Rename(verifiedPackagePath, exe); err != nil {
+	if err := os.Rename(tmpPath, exe); err != nil {
 		_ = os.Rename(oldPath, exe)
 		return err
 	}
-	return exec.Command(exe).Start()
+	return exec.Command(exe).Start() //nolint:gosec // restarting verified self-executable
+}
+
+func copyToSameVolume(dstDir, srcPath string) (string, error) {
+	in, err := os.Open(srcPath) //nolint:gosec // verified upgrade binary path
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = in.Close() }()
+
+	tmp, err := os.CreateTemp(dstDir, ".kura-upgrade-*.exe")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
 }
 
 func cleanupOldExecutable() {

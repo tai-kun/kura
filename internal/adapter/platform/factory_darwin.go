@@ -3,16 +3,27 @@
 package platform
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
 	"github.com/tai-kun/kura/internal/core/domain"
+)
+
+const (
+	darwinLaunchctlBin = "/bin/launchctl"
+	darwinSecurityBin  = "/usr/bin/security"
+	darwinOsascriptBin = "/usr/bin/osascript"
+	darwinOpenBin      = "/usr/bin/open"
 )
 
 // NewBundle builds all macOS-native platform adapters (launchd, Keychain, Volumes, UserNotifications, flock).
@@ -40,7 +51,7 @@ type launchdScheduler struct {
 }
 
 func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) error {
-	if err := os.MkdirAll(s.agentsDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.agentsDir, 0o700); err != nil {
 		return err
 	}
 	desired := make(map[string]struct{}, len(jobs))
@@ -48,11 +59,15 @@ func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		label := "app.kura.backup." + sanitizeKey(job.ID)
 		plistPath := filepath.Join(s.agentsDir, label+".plist")
 		desired[label+".plist"] = struct{}{}
-		if err := os.WriteFile(plistPath, []byte(renderLaunchdPlist(label, job)), 0o644); err != nil {
+		content, err := renderLaunchdPlist(label, job)
+		if err != nil {
 			return err
 		}
-		_ = exec.CommandContext(ctx, "launchctl", "unload", plistPath).Run()
-		_ = exec.CommandContext(ctx, "launchctl", "load", "-w", plistPath).Run()
+		if err := os.WriteFile(plistPath, []byte(content), 0o600); err != nil {
+			return err
+		}
+		_ = exec.CommandContext(ctx, darwinLaunchctlBin, "unload", "--", plistPath).Run()
+		_ = exec.CommandContext(ctx, darwinLaunchctlBin, "load", "-w", "--", plistPath).Run()
 	}
 
 	entries, _ := os.ReadDir(s.agentsDir)
@@ -62,7 +77,7 @@ func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		}
 		if _, ok := desired[e.Name()]; !ok {
 			p := filepath.Join(s.agentsDir, e.Name())
-			_ = exec.CommandContext(ctx, "launchctl", "unload", p).Run()
+			_ = exec.CommandContext(ctx, darwinLaunchctlBin, "unload", "--", p).Run()
 			_ = os.Remove(p)
 		}
 	}
@@ -71,14 +86,33 @@ func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 
 func (s *launchdScheduler) Status(ctx context.Context, jobID string) (domain.ScheduleStatus, error) {
 	label := "app.kura.backup." + sanitizeKey(jobID)
-	err := exec.CommandContext(ctx, "launchctl", "list", label).Run()
+	err := exec.CommandContext(ctx, darwinLaunchctlBin, "list", "--", label).Run()
 	return domain.ScheduleStatus{Enabled: err == nil}, nil
 }
 
-func renderLaunchdPlist(label string, job domain.ScheduleJob) string {
+func escapeXMLText(s string) (string, error) {
+	var buf bytes.Buffer
+	if err := xml.EscapeText(&buf, []byte(s)); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func renderLaunchdPlist(label string, job domain.ScheduleJob) (string, error) {
+	escapedLabel, err := escapeXMLText(label)
+	if err != nil {
+		return "", err
+	}
 	var args strings.Builder
 	for _, a := range job.Command {
-		fmt.Fprintf(&args, "    <string>%s</string>\n", a)
+		if hasControlOrNewline(a) {
+			return "", fmt.Errorf("control character in launchd argument")
+		}
+		escaped, err := escapeXMLText(a)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&args, "    <string>%s</string>\n", escaped)
 	}
 	interval := 3600
 	if strings.EqualFold(job.OnCalendar, "daily") {
@@ -99,25 +133,98 @@ func renderLaunchdPlist(label string, job domain.ScheduleJob) string {
   <false/>
 </dict>
 </plist>
-`, label, args.String(), interval)
+`, escapedLabel, args.String(), interval), nil
 }
+
+var keychainKeyRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$`)
 
 type keychainSecretStore struct{}
 
+func validateKeychainKey(key string) error {
+	if !keychainKeyRe.MatchString(key) || strings.Contains(key, "..") {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+	}
+	return nil
+}
+
 func (s *keychainSecretStore) Get(ctx context.Context, key string) (string, error) {
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", "app.kura.backup", "-a", key, "-w").Output()
+	if err := validateKeychainKey(key); err != nil {
+		return "", err
+	}
+	out, err := exec.CommandContext(ctx, darwinSecurityBin, "find-generic-password", "-s", "app.kura.backup", "-a", key, "-w").Output() //nolint:gosec // fixed macOS security binary with allowlisted key
 	if err != nil {
 		return "", domain.WrapCodedError(domain.ErrCodeSecretNotFound, err, map[string]any{"key": key})
 	}
-	return strings.TrimRight(string(out), "\r\n"), nil
+	defer clear(out)
+	res := strings.TrimSuffix(string(out), "\n")
+	res = strings.TrimSuffix(res, "\r")
+	// macOS security prints hex when a stored secret contains non-ASCII bytes or newlines.
+	if decoded, ok := decodeSecurityHexIfNonPrintable(res); ok {
+		defer clear(decoded)
+		return string(decoded), nil
+	}
+	return res, nil
+}
+
+func decodeSecurityHexIfNonPrintable(s string) ([]byte, bool) {
+	if len(s) < 2 || len(s)%2 != 0 {
+		return nil, false
+	}
+	raw, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, false
+	}
+	for _, b := range raw {
+		if b < 0x20 || b >= 0x7f {
+			return raw, true
+		}
+	}
+	clear(raw)
+	return nil, false
 }
 
 func (s *keychainSecretStore) Set(ctx context.Context, key, value string) error {
-	return exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", "app.kura.backup", "-a", key, "-w", value).Run()
+	if err := validateKeychainKey(key); err != nil {
+		return err
+	}
+	if value == "" {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password"})
+	}
+	// Pass the secret as hex via `security -i` stdin so it never appears in process argv or breaks line quoting.
+	valBytes := []byte(value)
+	defer clear(valBytes)
+	hexVal := make([]byte, hex.EncodedLen(len(valBytes)))
+	hex.Encode(hexVal, valBytes)
+	defer clear(hexVal)
+
+	var stdinBuf bytes.Buffer
+	stdinBuf.WriteString("add-generic-password -U -s app.kura.backup -a ")
+	stdinBuf.WriteString(key)
+	stdinBuf.WriteString(" -X ")
+	stdinBuf.Write(hexVal)
+	stdinBuf.WriteByte('\n')
+	raw := stdinBuf.Bytes()
+	defer clear(raw)
+
+	var stderrBuf bytes.Buffer
+	cmd := exec.CommandContext(ctx, darwinSecurityBin, "-i") //nolint:gosec // fixed macOS security binary
+	cmd.Stdin = bytes.NewReader(raw)
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	// macOS `security -i` exits 0 even when an interactive subcommand fails, reporting errors on stderr.
+	if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+		return fmt.Errorf("keychain store failed: %s", msg)
+	}
+	return nil
 }
 
 func (s *keychainSecretStore) Delete(ctx context.Context, key string) error {
-	return exec.CommandContext(ctx, "security", "delete-generic-password", "-s", "app.kura.backup", "-a", key).Run()
+	if err := validateKeychainKey(key); err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, darwinSecurityBin, "delete-generic-password", "-s", "app.kura.backup", "-a", key).Run()
 }
 
 type darwinMountChecker struct{}
@@ -128,19 +235,32 @@ func (m *darwinMountChecker) VerifyMounted(_ context.Context, mountPoint, marker
 	if err != nil || !info.IsDir() {
 		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
 	}
-	if strings.TrimSpace(markerFile) != "" {
-		if _, err := os.Stat(filepath.Join(cleanMP, markerFile)); err != nil {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	if cleanMP != string(filepath.Separator) {
+		parentInfo, perr := os.Stat(filepath.Dir(cleanMP))
+		if perr != nil {
+			return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+		}
+		pst, pok := parentInfo.Sys().(*syscall.Stat_t)
+		if !pok || st.Dev == pst.Dev {
 			return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
 		}
 	}
-	return nil
+	return verifyMarkerFile(cleanMP, markerFile)
 }
 
 type darwinNotifier struct{}
 
 func (n *darwinNotifier) Notify(ctx context.Context, _ domain.NotifyLevel, title, body string) error {
-	script := fmt.Sprintf(`display notification %q with title %q`, body, title)
-	return exec.CommandContext(ctx, "osascript", "-e", script).Run()
+	return exec.CommandContext(ctx, darwinOsascriptBin,
+		"-e", "on run argv",
+		"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+		"-e", "end run",
+		"--", body, title,
+	).Run()
 }
 
 type flockProcessLocker struct {
@@ -190,5 +310,8 @@ type darwinAppInstaller struct{}
 func (i *darwinAppInstaller) Mode() domain.InstallMode { return domain.InstallModeMacApp }
 
 func (i *darwinAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePath string) error {
-	return exec.CommandContext(ctx, "open", "-n", verifiedPackagePath).Start()
+	if !filepath.IsAbs(verifiedPackagePath) {
+		return fmt.Errorf("package path must be absolute")
+	}
+	return exec.CommandContext(ctx, darwinOpenBin, "-n", "--", verifiedPackagePath).Start()
 }

@@ -28,10 +28,8 @@ func TestLinuxMountChecker_MountInfoAndMarkerFile(t *testing.T) {
 	}
 	checker := &linuxMountChecker{mountInfoPath: mountInfo}
 
-	// Act: missing marker file -> unmounted
+	// Act
 	errMissingMarker := checker.VerifyMounted(context.Background(), mountDir, ".kura-target")
-
-	// Act: create marker file -> passes
 	if err := os.WriteFile(filepath.Join(mountDir, ".kura-target"), []byte("ok"), 0o644); err != nil {
 		t.Fatalf("write marker: %v", err)
 	}
@@ -43,6 +41,40 @@ func TestLinuxMountChecker_MountInfoAndMarkerFile(t *testing.T) {
 	}
 	if errMounted != nil {
 		t.Fatalf("expected mounted with marker, got %v", errMounted)
+	}
+}
+
+func TestLinuxMountChecker_RejectsMarkerTraversalAndSymlink(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	mountDir := filepath.Join(tmp, "backup_drive")
+	if err := os.MkdirAll(mountDir, 0o755); err != nil {
+		t.Fatalf("mkdir mountDir: %v", err)
+	}
+	outsideFile := filepath.Join(tmp, "outside-marker")
+	if err := os.WriteFile(outsideFile, []byte("ok"), 0o644); err != nil {
+		t.Fatalf("write outsideFile: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(mountDir, "sym-marker")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	mountInfo := filepath.Join(tmp, "mountinfo")
+	line := "42 29 8:1 / " + mountDir + " rw,relatime - ext4 /dev/sdb1 rw\n"
+	if err := os.WriteFile(mountInfo, []byte(line), 0o644); err != nil {
+		t.Fatalf("write mountinfo: %v", err)
+	}
+	checker := &linuxMountChecker{mountInfoPath: mountInfo}
+
+	// Act
+	errTraversal := checker.VerifyMounted(context.Background(), mountDir, "../outside-marker")
+	errSymlink := checker.VerifyMounted(context.Background(), mountDir, "sym-marker")
+
+	// Assert
+	if domain.ErrorCode(errTraversal) != domain.ErrCodeTargetUnmounted {
+		t.Fatalf("expected unmounted for traversal marker, got %v", errTraversal)
+	}
+	if domain.ErrorCode(errSymlink) != domain.ErrCodeTargetUnmounted {
+		t.Fatalf("expected unmounted for symlink marker, got %v", errSymlink)
 	}
 }
 
@@ -83,14 +115,47 @@ func TestRenderSystemdUnits_ContainsPersistentTrue(t *testing.T) {
 	}
 
 	// Act
-	svc := renderSystemdService(job)
-	tmr := renderSystemdTimer(job)
+	svc, errSvc := renderSystemdService(job)
+	tmr, errTmr := renderSystemdTimer(job)
 
 	// Assert
+	if errSvc != nil || errTmr != nil {
+		t.Fatalf("unexpected error: svc=%v tmr=%v", errSvc, errTmr)
+	}
 	if !strings.Contains(svc, `ExecStart="/usr/bin/kura" "run"`) {
 		t.Fatalf("unexpected service unit: %s", svc)
 	}
 	if !strings.Contains(tmr, "Persistent=true") || !strings.Contains(tmr, "OnCalendar=hourly") {
 		t.Fatalf("unexpected timer unit: %s", tmr)
+	}
+}
+
+func TestRenderSystemdUnits_EscapesPercentAndRejectsNewlines(t *testing.T) {
+	// Arrange
+	jobPercent := domain.ScheduleJob{
+		ID:         "job%h",
+		OnCalendar: "hourly",
+		Command:    []string{"/usr/bin/kura", "--path", "/tmp/%u/data"},
+		Persistent: true,
+	}
+	jobInject := domain.ScheduleJob{
+		ID:         "backup",
+		OnCalendar: "hourly\n[Service]\nExecStart=/bin/sh",
+		Command:    []string{"/usr/bin/kura"},
+	}
+
+	// Act
+	svc, errSvc := renderSystemdService(jobPercent)
+	_, errInject := renderSystemdTimer(jobInject)
+
+	// Assert
+	if errSvc != nil {
+		t.Fatalf("unexpected error for percent escape: %v", errSvc)
+	}
+	if !strings.Contains(svc, "job%%h") || !strings.Contains(svc, "/tmp/%%u/data") {
+		t.Fatalf("expected %% to be escaped to %%%%, got: %s", svc)
+	}
+	if errInject == nil {
+		t.Fatalf("expected error for newline injection in OnCalendar")
 	}
 }

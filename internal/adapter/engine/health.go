@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -74,8 +75,16 @@ func checkBinary(ctx context.Context, bin, arg string) domain.BinaryStatus {
 			Error:     err.Error(),
 		}
 	}
-	cmd := exec.CommandContext(ctx, resolved, arg)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd := exec.CommandContext(ctx, resolved, arg) //nolint:gosec // version probe for validated binary with sanitized env
+	envMap := buildSanitizedParentEnvMap()
+	envMap["LC_ALL"] = "C"
+	envMap["LANG"] = "C"
+	env := make([]string, 0, len(envMap))
+	for k, v := range envMap {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return domain.BinaryStatus{
@@ -85,7 +94,8 @@ func checkBinary(ctx context.Context, bin, arg string) domain.BinaryStatus {
 		}
 	}
 	firstLine := strings.TrimSpace(string(out))
-	if nl := strings.IndexByte(firstLine, '\n'); nl > 0 && bin == "restic" {
+	baseName := strings.TrimSuffix(strings.ToLower(filepath.Base(resolved)), ".exe")
+	if nl := strings.IndexByte(firstLine, '\n'); nl > 0 && baseName == "restic" {
 		firstLine = strings.TrimSpace(firstLine[:nl])
 	}
 	return domain.BinaryStatus{

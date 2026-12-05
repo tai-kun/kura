@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,8 +15,9 @@ import (
 )
 
 var (
-	rcloneVerRe   = regexp.MustCompile(`(?m)^rclone\s+(v[^\s]+)`)
-	rcloneGoVerRe = regexp.MustCompile(`(?m)^-?\s*go/version:\s*go(\d+)\.(\d+)(\.\d+)?`)
+	rcloneVerRe      = regexp.MustCompile(`(?m)^rclone\s+(v[^\s]+)`)
+	rcloneGoVerRe    = regexp.MustCompile(`(?m)^-?\s*go/version:\s*go(\d+)\.(\d+)(\.\d+)?`)
+	rcloneRemoteName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 )
 
 // ParseRcloneVersion extracts rclone version, Go toolchain version, and PQ-TLS readiness (Go 1.24+).
@@ -30,27 +32,61 @@ func ParseRcloneVersion(output, godebug string) (rcloneVer, goVer string, pqTLSR
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 	goVer = fmt.Sprintf("go%s.%s%s", m[1], m[2], m[3])
-	if strings.Contains(godebug, "tlsmlkem=0") {
+
+	settings := parseGoDebugLastWins(godebug)
+	if settings["tls13"] == "0" || settings["tlsmlkem"] == "0" || settings["tlssecpmlkem"] == "0" {
 		return rcloneVer, goVer, false
 	}
 	pqTLSReady = major > 1 || (major == 1 && minor >= 24)
 	return rcloneVer, goVer, pqTLSReady
 }
 
+func parseGoDebugLastWins(godebug string) map[string]string {
+	out := make(map[string]string)
+	for _, entry := range strings.Split(godebug, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return out
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // WriteGDriveRemote safely writes or updates a Google Drive remote in the isolated 0600 rclone.conf.
 func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret string) error {
-	if strings.ContainsAny(remoteName, "\r\n[]") ||
-		strings.ContainsAny(clientID, "\r\n") ||
-		strings.ContainsAny(clientSecret, "\r\n") ||
-		strings.ContainsAny(tokenJSON, "\r\n") {
+	if !rcloneRemoteName.MatchString(remoteName) {
+		return fmt.Errorf("invalid rclone remote name")
+	}
+	if hasControlChars(clientID) || hasControlChars(clientSecret) || hasControlChars(tokenJSON) {
 		return fmt.Errorf("invalid control characters in rclone remote configuration")
+	}
+	trimmedToken := strings.TrimSpace(tokenJSON)
+	if trimmedToken != "" && !json.Valid([]byte(trimmedToken)) {
+		return fmt.Errorf("invalid OAuth token JSON")
+	}
+	if info, err := os.Lstat(configPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink rclone config")
 	}
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		return err
 	}
 
 	existing := ""
-	if raw, err := os.ReadFile(configPath); err == nil {
+	if raw, err := os.ReadFile(configPath); err == nil { //nolint:gosec // app-isolated rclone.conf after symlink check
 		existing = string(raw)
 	}
 
@@ -87,8 +123,8 @@ func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret
 	if strings.TrimSpace(clientSecret) != "" {
 		b.WriteString("client_secret = " + strings.TrimSpace(clientSecret) + "\n")
 	}
-	if strings.TrimSpace(tokenJSON) != "" {
-		b.WriteString("token = " + strings.TrimSpace(tokenJSON) + "\n")
+	if trimmedToken != "" {
+		b.WriteString("token = " + trimmedToken + "\n")
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(configPath), ".rclone-*.conf.tmp")
@@ -121,12 +157,26 @@ func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, cli
 	if strings.TrimSpace(rclonePath) == "" {
 		rclonePath = "rclone"
 	}
-	args := []string{"authorize", "drive"}
-	if clientID != "" && clientSecret != "" {
-		args = append(args, clientID, clientSecret)
+	if hasControlChars(clientID) || hasControlChars(clientSecret) {
+		return "", fmt.Errorf("invalid control characters in OAuth client credentials")
 	}
-	cmd := exec.CommandContext(ctx, rclonePath, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "RCLONE_CONFIG="+configPath)
+	cmd := exec.CommandContext(ctx, rclonePath, "authorize", "--", "drive")
+	envMap := buildSanitizedParentEnvMap()
+	envMap["LC_ALL"] = "C"
+	envMap["LANG"] = "C"
+	envMap["RCLONE_CONFIG"] = configPath
+	if strings.TrimSpace(clientID) != "" {
+		envMap["RCLONE_DRIVE_CLIENT_ID"] = strings.TrimSpace(clientID)
+	}
+	if strings.TrimSpace(clientSecret) != "" {
+		envMap["RCLONE_DRIVE_CLIENT_SECRET"] = strings.TrimSpace(clientSecret)
+	}
+	env := make([]string, 0, len(envMap))
+	for k, v := range envMap {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
@@ -136,6 +186,9 @@ func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, cli
 	token := extractRcloneToken(stdoutBuf.String())
 	if token == "" {
 		return "", fmt.Errorf("failed to extract OAuth token from rclone authorize output")
+	}
+	if !json.Valid([]byte(token)) {
+		return "", fmt.Errorf("extracted OAuth token is not valid JSON")
 	}
 	return token, nil
 }
