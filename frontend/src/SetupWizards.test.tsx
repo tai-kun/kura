@@ -29,15 +29,18 @@ describe("SetupWizards contract & Japanese ID regression tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
-    const pwInput = document.querySelector('input[type="password"]') as HTMLInputElement;
-    fireEvent.input(pwInput, { target: { value: "strong-passphrase" } });
+    const pwInput = document.querySelector<HTMLInputElement>('input[type="password"]');
+    expect(pwInput).not.toBeNull();
+    if (pwInput) {
+      fireEvent.input(pwInput, { target: { value: "strong-passphrase" } });
+    }
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
 
     // Assert
     expect(onComplete).toHaveBeenCalledTimes(1);
-    const [profile, password] = onComplete.mock.calls[0]!;
+    const [profile, password] = onComplete.mock.calls[0];
     expect(profile.id).toBe("default");
     expect(profile.name).toBe("大切なファイル");
     expect(profile.targets[0]?.selection.paths).toContain("/home/user/Documents");
@@ -59,14 +62,17 @@ describe("SetupWizards contract & Japanese ID regression tests", () => {
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    const pwInput = document.querySelector('input[type="password"]') as HTMLInputElement;
-    fireEvent.input(pwInput, { target: { value: "existing-secret" } });
+    const pwInput = document.querySelector<HTMLInputElement>('input[type="password"]');
+    expect(pwInput).not.toBeNull();
+    if (pwInput) {
+      fireEvent.input(pwInput, { target: { value: "existing-secret" } });
+    }
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /この保存先をつなぐ/ }));
 
     // Assert
     expect(onComplete).toHaveBeenCalledTimes(1);
-    const [id, _name, target] = onComplete.mock.calls[0]!;
+    const [id, _name, target] = onComplete.mock.calls[0];
     expect(id).toBe("migrated");
     expect(target.options).toEqual({ repo_path: "/mnt/backup/kura/old" });
   });

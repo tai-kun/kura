@@ -23,7 +23,7 @@ import { FieldHelp } from "./FieldHelp";
 import { CheckIcon } from "./Icons";
 
 interface StepperProps {
-  steps: readonly string[];
+  steps: ReadonlyArray<string>;
   currentStep: number;
   onSelectStep: (idx: number) => void;
 }
@@ -42,7 +42,9 @@ function HorizontalStepper({ steps, currentStep, onSelectStep }: StepperProps) {
               aria-current={isActive ? "step" : undefined}
               disabled={idx > currentStep}
               onClick={() => {
-                if (idx <= currentStep) onSelectStep(idx);
+                if (idx <= currentStep) {
+                  onSelectStep(idx);
+                }
               }}
             >
               <span className="stepper-badge">{isDone ? <CheckIcon size={12} /> : idx + 1}</span>
@@ -80,7 +82,7 @@ export function FirstRunWizardDialog(props: {
 
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "大切なファイル" : "Personal Backup");
-  const [selectedPresets, setSelectedPresets] = useState<string[]>(["/home/user/Documents"]);
+  const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["/home/user/Documents"]);
   const [customPathsText, setCustomPathsText] = useState("");
   const [repoPath, setRepoPath] = useState("/mnt/backup/kura/personal");
   const [mountPoint, setMountPoint] = useState("/mnt/backup");
@@ -356,8 +358,8 @@ export function FirstRunWizardDialog(props: {
                   const id =
                     name
                       .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, "-")
-                      .replace(/^-+|-+$/g, "") || "default";
+                      .replaceAll(/[^a-z0-9]+/g, "-")
+                      .replaceAll(/^-+|-+$/g, "") || "default";
                   props.onComplete(
                     createDefaultProfile(
                       id,
@@ -454,7 +456,11 @@ export function ConnectExistingDialog(props: {
                 <select
                   className="native-select"
                   value={provider}
-                  onChange={(e) => setProvider(e.target.value as "local" | "gdrive")}
+                  onChange={(e) => {
+                    if (e.target.value === "local" || e.target.value === "gdrive") {
+                      setProvider(e.target.value);
+                    }
+                  }}
                 >
                   <option value="local">{props.t("provider.local.name")}</option>
                   <option value="gdrive">{props.t("provider.gdrive.name")}</option>
@@ -518,7 +524,11 @@ export function ConnectExistingDialog(props: {
               <select
                 className="native-select"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as TargetMode)}
+                onChange={(e) => {
+                  if (e.target.value === "restore_only" || e.target.value === "read_write") {
+                    setMode(e.target.value);
+                  }
+                }}
               >
                 <option value="restore_only">{props.t("profiles.mode.restore_only")}</option>
                 <option value="read_write">{props.t("profiles.mode.read_write")}</option>
@@ -554,11 +564,13 @@ export function ConnectExistingDialog(props: {
                   const id =
                     name
                       .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, "-")
-                      .replace(/^-+|-+$/g, "") || "migrated";
+                      .replaceAll(/[^a-z0-9]+/g, "-")
+                      .replaceAll(/^-+|-+$/g, "") || "migrated";
                   const base = createDefaultProfile(id, name.trim(), [], repoLocation.trim());
                   const tgt = base.targets[0];
-                  if (!tgt) return;
+                  if (!tgt) {
+                    return;
+                  }
                   tgt.type = provider;
                   tgt.mode = mode;
                   tgt.options =

@@ -1,7 +1,8 @@
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 interface VirtualListProps<T> {
-  items: readonly T[];
+  items: ReadonlyArray<T>;
   itemHeight: number;
   viewportHeight: number;
   overscan?: number;
@@ -35,7 +36,9 @@ export function VirtualList<T>({
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     // Batch DOM read via requestAnimationFrame and avoid interleaved style writes to prevent layout thrashing.
     pendingTopRef.current = e.currentTarget.scrollTop;
-    if (rafRef.current !== null) return;
+    if (rafRef.current !== null) {
+      return;
+    }
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       setScrollTop(pendingTopRef.current);

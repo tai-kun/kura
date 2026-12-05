@@ -14,20 +14,20 @@ export interface KuraSnapshot {
   revalidating: boolean;
   lang: Language;
   dict: Record<string, string>;
-  profiles: Profile[];
-  runs: RunRecord[];
+  profiles: Array<Profile>;
+  runs: Array<RunRecord>;
   health: EnvHealth | null;
-  mounts: ActiveMount[];
+  mounts: Array<ActiveMount>;
   updateStatus: UpdateStatus | null;
   activeProgress: Record<string, Progress>;
   banner: string;
 }
 
 interface SWRCachePayload {
-  profiles: Profile[];
-  runs: RunRecord[];
+  profiles: Array<Profile>;
+  runs: Array<RunRecord>;
   health: EnvHealth | null;
-  mounts: ActiveMount[];
+  mounts: Array<ActiveMount>;
   updateStatus: UpdateStatus | null;
 }
 
@@ -39,19 +39,98 @@ let revalidateInFlight: Promise<void> | null = null;
 
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
+function isProfile(val: unknown): val is Profile {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "id" in val &&
+    typeof val.id === "string" &&
+    "name" in val &&
+    typeof val.name === "string" &&
+    "targets" in val &&
+    Array.isArray(val.targets)
+  );
+}
+
+function isRunRecord(val: unknown): val is RunRecord {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "id" in val &&
+    typeof val.id === "string" &&
+    "profileId" in val &&
+    typeof val.profileId === "string" &&
+    "status" in val &&
+    typeof val.status === "string"
+  );
+}
+
+function isActiveMount(val: unknown): val is ActiveMount {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "id" in val &&
+    typeof val.id === "string" &&
+    "mountDir" in val &&
+    typeof val.mountDir === "string"
+  );
+}
+
+function isEnvHealth(val: unknown): val is EnvHealth {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "healthy" in val &&
+    typeof val.healthy === "boolean" &&
+    "restic" in val &&
+    typeof val.restic === "object" &&
+    val.restic !== null
+  );
+}
+
+function isUpdateStatus(val: unknown): val is UpdateStatus {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "currentVersion" in val &&
+    typeof val.currentVersion === "string" &&
+    "available" in val &&
+    typeof val.available === "boolean"
+  );
+}
+
 function readSWRCache(): SWRCachePayload | null {
   try {
-    if (typeof localStorage === "undefined") return null;
+    if (typeof localStorage === "undefined") {
+      return null;
+    }
     const raw = localStorage.getItem(SWR_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SWRCachePayload>;
-    if (!Array.isArray(parsed.profiles) || !Array.isArray(parsed.runs)) return null;
+    if (!raw) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("profiles" in parsed) ||
+      !Array.isArray(parsed.profiles) ||
+      !("runs" in parsed) ||
+      !Array.isArray(parsed.runs)
+    ) {
+      return null;
+    }
     return {
-      profiles: parsed.profiles,
-      runs: parsed.runs,
-      health: parsed.health ?? null,
-      mounts: Array.isArray(parsed.mounts) ? parsed.mounts : [],
-      updateStatus: parsed.updateStatus ?? null,
+      profiles: parsed.profiles.filter(isProfile),
+      runs: parsed.runs.filter(isRunRecord),
+      health: "health" in parsed && isEnvHealth(parsed.health) ? parsed.health : null,
+      mounts:
+        "mounts" in parsed && Array.isArray(parsed.mounts)
+          ? parsed.mounts.filter(isActiveMount)
+          : [],
+      updateStatus:
+        "updateStatus" in parsed && isUpdateStatus(parsed.updateStatus)
+          ? parsed.updateStatus
+          : null,
     };
   } catch {
     return null;
@@ -60,7 +139,9 @@ function readSWRCache(): SWRCachePayload | null {
 
 function writeSWRCache(data: SWRCachePayload): void {
   try {
-    if (typeof localStorage === "undefined") return;
+    if (typeof localStorage === "undefined") {
+      return;
+    }
     localStorage.setItem(SWR_STORAGE_KEY, JSON.stringify(data));
   } catch {
     // Fail-open when storage quota or private mode blocks caching.
@@ -96,7 +177,9 @@ function updateSnapshot(updater: (prev: KuraSnapshot) => KuraSnapshot): void {
 }
 
 function attachRuntimeEvents(): void {
-  if (detachEvents !== null) return;
+  if (detachEvents !== null) {
+    return;
+  }
   const offProgress = kuraApi.events.onBackupProgress((p) => {
     updateSnapshot((prev) => ({
       ...prev,
@@ -211,7 +294,7 @@ export function setStoreBanner(banner: string): void {
   updateSnapshot((prev) => ({ ...prev, banner }));
 }
 
-export function setStoreProfiles(profiles: Profile[]): void {
+export function setStoreProfiles(profiles: Array<Profile>): void {
   updateSnapshot((prev) => {
     writeSWRCache({
       profiles,
@@ -224,7 +307,7 @@ export function setStoreProfiles(profiles: Profile[]): void {
   });
 }
 
-export function setStoreMounts(mounts: ActiveMount[]): void {
+export function setStoreMounts(mounts: Array<ActiveMount>): void {
   updateSnapshot((prev) => ({ ...prev, mounts }));
 }
 
