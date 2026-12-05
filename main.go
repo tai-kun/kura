@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/tai-kun/kura/internal/adapter/destination"
+	"github.com/tai-kun/kura/internal/adapter/engine"
+	"github.com/tai-kun/kura/internal/adapter/i18n"
+	"github.com/tai-kun/kura/internal/adapter/platform"
+	"github.com/tai-kun/kura/internal/adapter/store"
+	"github.com/tai-kun/kura/internal/adapter/updater"
+	"github.com/tai-kun/kura/internal/app/cli"
+	wailsapp "github.com/tai-kun/kura/internal/app/wails"
+	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/scanner"
+	"github.com/tai-kun/kura/internal/core/usecase"
+)
+
+var (
+	version   = "0.1.0"
+	commit    = "dev"
+	buildDate = "unknown"
+)
+
+//go:embed all:frontend/dist
+var embeddedFrontend embed.FS
+
+type tomlProfileCodec struct{}
+
+func (tomlProfileCodec) MarshalProfile(p domain.Profile) ([]byte, error) {
+	return store.MarshalProfileTOML(p)
+}
+
+func (tomlProfileCodec) UnmarshalProfile(data []byte) (domain.Profile, error) {
+	return store.UnmarshalProfileTOML(data)
+}
+
+type activeGuards struct {
+	backup  *usecase.BackupUseCase
+	restore *usecase.RestoreUseCase
+}
+
+func (g activeGuards) ActiveJobCount() int   { return g.backup.ActiveJobCount() }
+func (g activeGuards) ActiveMountCount() int { return len(g.restore.ListActiveMounts()) }
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	plat, err := platform.NewBundle()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize platform bundle: %v\n", err)
+		return 1
+	}
+
+	// Structured diagnostic logs are fixed to English; password-helper suppresses all log output.
+	isPasswordHelper := len(args) > 0 && args[0] == "password-helper"
+	if !isPasswordHelper {
+		_ = os.MkdirAll(plat.Paths.StateDir, 0o700)
+		logPath := filepath.Join(plat.Paths.StateDir, "kura.jsonl")
+		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			defer lf.Close()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(lf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		}
+	}
+
+	configPath := filepath.Join(plat.Paths.ConfigDir, "config.toml")
+	rcloneConfigPath := filepath.Join(plat.Paths.ConfigDir, "rclone.conf")
+	historyPath := filepath.Join(plat.Paths.DataDir, "history.db")
+	mountRoot := filepath.Join(plat.Paths.RuntimeDir, "mounts")
+
+	configStore := store.NewTOMLConfigStore(configPath, version)
+	historyStore, err := store.NewSQLiteHistoryStore(ctx, historyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to open history store: %v\n", err)
+		return 1
+	}
+	defer historyStore.Close()
+
+	translator, err := i18n.NewEmbeddedTranslator()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load locale catalogs: %v\n", err)
+		return 1
+	}
+
+	cfg, _ := configStore.Load(ctx)
+	binaryPath, err := os.Executable()
+	if err != nil || binaryPath == "" {
+		binaryPath = "kura"
+	}
+
+	resticEng := engine.NewResticEngine(cfg.Binaries.ResticPath)
+	envChecker := engine.NewDefaultEnvChecker(rcloneConfigPath)
+	registry := destination.NewRegistry(
+		destination.NewLocalProvider(plat.MountChecker),
+		destination.NewGDriveProvider(rcloneConfigPath),
+	)
+	eventBridge := &wailsapp.EventBridge{}
+
+	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
+		ConfigStore: configStore,
+		History:     historyStore,
+		Registry:    registry,
+		Engine:      resticEng,
+		Locker:      plat.ProcessLocker,
+		Inspector:   plat.ProcessInspector,
+		Notifier:    plat.Notifier,
+		Translator:  translator,
+		Locale:      plat.LocaleDetector,
+		Events:      eventBridge,
+		Scanner:     scanner.New(),
+		BinaryPath:  binaryPath,
+	})
+
+	restoreUC := usecase.NewRestoreUseCase(
+		configStore,
+		historyStore,
+		registry,
+		resticEng,
+		eventBridge,
+		binaryPath,
+		mountRoot,
+	)
+
+	migrationUC := usecase.NewMigrationUseCase(
+		configStore,
+		plat.SecretStore,
+		registry,
+		resticEng,
+		plat.Scheduler,
+		tomlProfileCodec{},
+		binaryPath,
+	)
+
+	diagnosticsUC := usecase.NewDiagnosticsUseCase(
+		configStore,
+		historyStore,
+		envChecker,
+		plat.Paths.StateDir,
+		version,
+	)
+
+	// Headless CLI mode: never initialize Wails, GTK4, or WebView when subcommands are supplied.
+	if len(args) > 0 {
+		cliApp := &cli.App{
+			Backup:      backupUC,
+			Diagnostics: diagnosticsUC,
+			ConfigStore: configStore,
+			Secrets:     plat.SecretStore,
+			EnvChecker:  envChecker,
+			Translator:  translator,
+			Locale:      plat.LocaleDetector,
+			Build:       cli.BuildInfo{Version: version, Commit: commit, Date: buildDate},
+			Stdout:      os.Stdout,
+			Stderr:      os.Stderr,
+		}
+		return cliApp.Execute(ctx, args)
+	}
+
+	releaseSrc := updater.NewGitHubReleaseSource("tai-kun/kura", "", string(plat.AppInstaller.Mode()))
+	updateUC := usecase.NewUpdateUseCase(
+		configStore,
+		historyStore,
+		releaseSrc,
+		plat.AppInstaller,
+		plat.Scheduler,
+		eventBridge,
+		activeGuards{backup: backupUC, restore: restoreUC},
+		version,
+		binaryPath,
+	)
+
+	_ = updateUC.RunPostUpgradeHook(ctx)
+
+	services := wailsapp.Services{
+		Profile: wailsapp.NewProfileService(configStore, registry, plat.Scheduler, backupUC, migrationUC, plat.SecretStore, resticEng, binaryPath),
+		Backup:  wailsapp.NewBackupService(backupUC, historyStore),
+		Restore: wailsapp.NewRestoreService(restoreUC),
+		System:  wailsapp.NewSystemService(configStore, envChecker, migrationUC, diagnosticsUC, translator, plat.LocaleDetector, rcloneConfigPath, version),
+		Update:  wailsapp.NewUpdateService(updateUC),
+	}
+
+	distFS, err := fs.Sub(embeddedFrontend, "frontend/dist")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load embedded frontend assets: %v\n", err)
+		return 1
+	}
+
+	if err := wailsapp.RunGUI(ctx, distFS, services, eventBridge, func(startupCtx context.Context) {
+		_, _ = updateUC.CheckUpdate(startupCtx, false)
+	}, func() {
+		_ = restoreUC.UnmountAll()
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "GUI exited with error: %v\n", err)
+		return 1
+	}
+	return 0
+}
