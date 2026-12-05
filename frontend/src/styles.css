@@ -26,6 +26,7 @@
     "Yu Gothic UI", system-ui, -apple-system, sans-serif;
   --font-mono:
     "Noto Sans Mono CJK JP", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-password: "Atkinson Hyperlegible Mono", var(--font-mono);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -281,7 +282,7 @@ code,
   color: var(--text-secondary);
 }
 
-.empty-state svg {
+.empty-state > svg {
   color: var(--text-muted);
 }
 
@@ -939,4 +940,11 @@ td {
   .summary-dl {
     grid-template-columns: 1fr;
   }
+}
+
+.password-mono input,
+.password-mono {
+  font-family: var(--font-password);
+  letter-spacing: 0.04em;
+  font-variant-ligatures: none;
 }
