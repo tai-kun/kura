@@ -1,0 +1,148 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var (
+	rcloneVerRe   = regexp.MustCompile(`(?m)^rclone\s+(v[^\s]+)`)
+	rcloneGoVerRe = regexp.MustCompile(`(?m)^-?\s*go/version:\s*go(\d+)\.(\d+)(\.\d+)?`)
+)
+
+// ParseRcloneVersion extracts rclone version, Go toolchain version, and PQ-TLS readiness (Go 1.24+).
+func ParseRcloneVersion(output, godebug string) (rcloneVer, goVer string, pqTLSReady bool) {
+	if m := rcloneVerRe.FindStringSubmatch(output); len(m) >= 2 {
+		rcloneVer = m[1]
+	}
+	m := rcloneGoVerRe.FindStringSubmatch(output)
+	if len(m) < 3 {
+		return rcloneVer, "", false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	goVer = fmt.Sprintf("go%s.%s%s", m[1], m[2], m[3])
+	if strings.Contains(godebug, "tlsmlkem=0") {
+		return rcloneVer, goVer, false
+	}
+	pqTLSReady = major > 1 || (major == 1 && minor >= 24)
+	return rcloneVer, goVer, pqTLSReady
+}
+
+// WriteGDriveRemote safely writes or updates a Google Drive remote in the isolated 0600 rclone.conf.
+func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret string) error {
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		return err
+	}
+
+	existing := ""
+	if raw, err := os.ReadFile(configPath); err == nil {
+		existing = string(raw)
+	}
+
+	var kept []string
+	inTarget := false
+	header := "[" + remoteName + "]"
+	sc := bufio.NewScanner(strings.NewReader(existing))
+	for sc.Scan() {
+		line := sc.Text()
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inTarget = trimmed == header
+		}
+		if !inTarget {
+			kept = append(kept, line)
+		}
+	}
+
+	var b strings.Builder
+	for _, line := range kept {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n\n") {
+		b.WriteByte('\n')
+	}
+
+	b.WriteString(header + "\n")
+	b.WriteString("type = drive\n")
+	b.WriteString("scope = drive.file\n")
+	if strings.TrimSpace(clientID) != "" {
+		b.WriteString("client_id = " + strings.TrimSpace(clientID) + "\n")
+	}
+	if strings.TrimSpace(clientSecret) != "" {
+		b.WriteString("client_secret = " + strings.TrimSpace(clientSecret) + "\n")
+	}
+	if strings.TrimSpace(tokenJSON) != "" {
+		b.WriteString("token = " + strings.TrimSpace(tokenJSON) + "\n")
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(configPath), ".rclone-*.conf.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, configPath)
+}
+
+// StartGDriveOAuth invokes `rclone authorize drive` with isolated config and returns the OAuth token JSON.
+func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, clientSecret string) (string, error) {
+	if strings.TrimSpace(rclonePath) == "" {
+		rclonePath = "rclone"
+	}
+	args := []string{"authorize", "drive"}
+	if clientID != "" && clientSecret != "" {
+		args = append(args, clientID, clientSecret)
+	}
+	cmd := exec.CommandContext(ctx, rclonePath, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "RCLONE_CONFIG="+configPath)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("rclone authorize failed: %w (%s)", err, strings.TrimSpace(stderrBuf.String()))
+	}
+	token := extractRcloneToken(stdoutBuf.String())
+	if token == "" {
+		return "", fmt.Errorf("failed to extract OAuth token from rclone authorize output")
+	}
+	return token, nil
+}
+
+func extractRcloneToken(output string) string {
+	start := strings.Index(output, "--->")
+	if start < 0 {
+		return ""
+	}
+	rest := output[start+len("--->"):]
+	end := strings.Index(rest, "<---")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
+}
