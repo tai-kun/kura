@@ -1,0 +1,642 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/tai-kun/kura/internal/core/config"
+	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/resilience"
+	"github.com/tai-kun/kura/internal/core/scanner"
+)
+
+// BackupUseCase coordinates backups, dry-runs, auto-unlock, retries, and cancellation.
+type BackupUseCase struct {
+	configStore port.ConfigStore
+	history     port.HistoryStore
+	registry    port.DestinationRegistry
+	engine      port.SnapshotEngine
+	locker      port.ProcessLocker
+	inspector   port.ProcessInspector
+	notifier    port.Notifier
+	translator  port.Translator
+	locale      port.LocaleDetector
+	events      port.EventSink
+	scanner     *scanner.Scanner
+	binaryPath   string
+	profileCodec ProfileCodec
+	nowFn       func() time.Time
+	sleepFn     func(ctx context.Context, d time.Duration) error
+
+	breakers      *resilience.KeyedBreakers
+	maxRetryTime  time.Duration
+
+	mu            sync.Mutex
+	activeRuns    map[string]context.CancelFunc
+	activeTargets map[string]struct{}
+	idempotentRes map[string]domain.RunRecord
+}
+
+// BackupDeps groups dependencies injected into BackupUseCase.
+type BackupDeps struct {
+	ConfigStore port.ConfigStore
+	History     port.HistoryStore
+	Registry    port.DestinationRegistry
+	Engine      port.SnapshotEngine
+	Locker      port.ProcessLocker
+	Inspector   port.ProcessInspector
+	Notifier    port.Notifier
+	Translator  port.Translator
+	Locale      port.LocaleDetector
+	Events      port.EventSink
+	Scanner     *scanner.Scanner
+	BinaryPath   string
+	ProfileCodec ProfileCodec
+}
+
+// NewBackupUseCase creates a BackupUseCase with injected ports.
+func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
+	sc := deps.Scanner
+	if sc == nil {
+		sc = scanner.New()
+	}
+	bin := deps.BinaryPath
+	if bin == "" {
+		bin = "kura"
+	}
+	return &BackupUseCase{
+		configStore: deps.ConfigStore,
+		history:     deps.History,
+		registry:    deps.Registry,
+		engine:      deps.Engine,
+		locker:      deps.Locker,
+		inspector:   deps.Inspector,
+		notifier:    deps.Notifier,
+		translator:  deps.Translator,
+		locale:      deps.Locale,
+		events:      deps.Events,
+		scanner:     sc,
+		binaryPath:   bin,
+		profileCodec: deps.ProfileCodec,
+		nowFn:       func() time.Time { return time.Now().UTC() },
+		sleepFn:     sleepWithContext,
+		breakers:      resilience.NewKeyedBreakers(3, 60*time.Second),
+		maxRetryTime:  15 * time.Minute,
+		activeRuns:    make(map[string]context.CancelFunc),
+		activeTargets: make(map[string]struct{}),
+		idempotentRes: make(map[string]domain.RunRecord),
+	}
+}
+
+// ActiveJobCount returns the number of currently executing backup/maintenance runs.
+func (u *BackupUseCase) ActiveJobCount() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.activeRuns)
+}
+
+// CancelRun cancels a running backup or maintenance job by runID.
+func (u *BackupUseCase) CancelRun(runID string) bool {
+	u.mu.Lock()
+	cancel, ok := u.activeRuns[runID]
+	u.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
+}
+
+func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Context, func()) {
+	runCtx, cancel := context.WithCancel(ctx)
+	u.mu.Lock()
+	u.activeRuns[runID] = cancel
+	u.mu.Unlock()
+	return runCtx, func() {
+		cancel()
+		u.mu.Lock()
+		delete(u.activeRuns, runID)
+		u.mu.Unlock()
+	}
+}
+
+// RunBackupWithKey guarantees idempotency: repeated calls with the same completed idempotencyKey return the recorded result.
+func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource, idempotencyKey string) (domain.RunRecord, error) {
+	if idempotencyKey != "" {
+		u.mu.Lock()
+		if prev, ok := u.idempotentRes[idempotencyKey]; ok {
+			u.mu.Unlock()
+			return prev, nil
+		}
+		u.mu.Unlock()
+	}
+	rec, err := u.RunBackup(ctx, profileID, targetID, trigger)
+	if err == nil && idempotencyKey != "" {
+		u.mu.Lock()
+		u.idempotentRes[idempotencyKey] = rec
+		u.mu.Unlock()
+	}
+	return rec, err
+}
+
+// RunBackup executes a full backup + lightweight forget cycle for a profile target.
+func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource) (domain.RunRecord, error) {
+	cfg, err := u.configStore.Load(ctx)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	profile, err := config.FindProfile(cfg, profileID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	target, err := config.ResolveTarget(profile, targetID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	if err := config.EnsureWritable(target); err != nil {
+		return domain.RunRecord{}, err
+	}
+	if !target.Enabled {
+		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeTargetDisabled, map[string]any{"target_id": targetID})
+	}
+
+	provider, ok := u.registry.Get(target.Type)
+	if !ok {
+		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+	}
+
+	startedAt := u.nowFn()
+	runID := fmt.Sprintf("%s-%s-%d", profileID, targetID, startedAt.UnixNano())
+	rec := domain.RunRecord{
+		ID:            runID,
+		ProfileID:     profileID,
+		TargetID:      targetID,
+		Operation:     domain.RunOpBackup,
+		TriggerSource: trigger,
+		Status:        domain.RunStatusRunning,
+		StartedAt:     startedAt,
+	}
+
+	targetKey := fmt.Sprintf("%s:%s", profileID, targetID)
+	if !u.acquireInProcessTarget(targetKey) {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": targetKey}))
+	}
+	defer u.releaseInProcessTarget(targetKey)
+
+	runCtx, untrack := u.trackRun(ctx, runID)
+	defer untrack()
+
+	if u.locker != nil {
+		lockKey := fmt.Sprintf("%s:%s", profileID, targetID)
+		release, lockErr := u.locker.Acquire(runCtx, lockKey)
+		if lockErr != nil {
+			return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, lockErr)
+		}
+		defer func() { _ = release() }()
+	}
+
+	if err := provider.Preflight(runCtx, target); err != nil {
+		status := domain.RunStatusFailed
+		if domain.ErrorCode(err) == domain.ErrCodeTargetUnmounted {
+			status = domain.RunStatusSkipped
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
+	}
+
+	if u.history != nil {
+		_ = u.history.RecordRun(ctx, rec)
+	}
+
+	spec, err := provider.ResolveRepo(runCtx, target)
+	if err != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+	}
+
+	scanRes, err := u.scanner.Scan(runCtx, target.Selection)
+	if err != nil {
+		status := domain.RunStatusFailed
+		if errors.Is(err, context.Canceled) {
+			status = domain.RunStatusCanceled
+			err = domain.WrapCodedError(domain.ErrCodeCanceled, err, nil)
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
+	}
+
+	files := append([]string(nil), scanRes.IncludedFiles...)
+	rec.SkippedCount = int64(len(scanRes.SkippedPaths))
+
+	if profile.EmbedConfigInRepo {
+		if embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile, u.profileCodec); embedErr == nil {
+			defer cleanup()
+			files = append(files, embeddedPath)
+		}
+	}
+
+	passwordCmd := u.passwordCommand(target.PasswordKeyringKey)
+	tags := []string{"profile:" + profile.ID}
+
+	var backupRes domain.BackupResult
+	err = u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
+		var callErr error
+		backupRes, callErr = u.engine.Backup(attemptCtx, spec, domain.BackupRequest{
+			PasswordCmd:    passwordCmd,
+			Files:          files,
+			Tags:           tags,
+			UploadLimitKiB: target.Recovery.UploadLimitKiB,
+		}, func(p domain.Progress) {
+			p.RunID = runID
+			p.ProfileID = profileID
+			p.TargetID = targetID
+			if u.events != nil {
+				u.events.EmitBackupProgress(p)
+			}
+		})
+		return callErr
+	})
+	if err != nil {
+		status := domain.RunStatusFailed
+		if domain.ErrorCode(err) == domain.ErrCodeCanceled || errors.Is(err, context.Canceled) {
+			status = domain.RunStatusCanceled
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
+	}
+
+	rec.SnapshotID = backupRes.SnapshotID
+	rec.FilesNew = backupRes.FilesNew
+	rec.FilesChanged = backupRes.FilesChanged
+	rec.FilesUnmodified = backupRes.FilesUnmodified
+	rec.BytesAdded = backupRes.BytesAdded
+	rec.BytesProcessed = backupRes.BytesProcessed
+	rec.SkippedCount += backupRes.SkippedCount
+	rec.DetailLog = backupRes.DetailLog
+
+	forgetErr := u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
+		_, callErr := u.engine.Forget(attemptCtx, spec, domain.ForgetRequest{
+			PasswordCmd: passwordCmd,
+			Tags:        tags,
+			Retention:   target.Retention,
+			DryRun:      false,
+		})
+		return callErr
+	})
+	if forgetErr != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusWarning, forgetErr)
+	}
+
+	finalStatus := domain.RunStatusSuccess
+	if rec.SkippedCount > 0 {
+		finalStatus = domain.RunStatusWarning
+	}
+	return u.finishRun(ctx, cfg, rec, finalStatus, nil)
+}
+
+// DryRunScan evaluates file selection rules for a target without invoking restic.
+func (u *BackupUseCase) DryRunScan(ctx context.Context, profileID, targetID string) (*domain.DryRunScanResult, error) {
+	cfg, err := u.configStore.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := config.FindProfile(cfg, profileID)
+	if err != nil {
+		return nil, err
+	}
+	target, err := config.ResolveTarget(profile, targetID)
+	if err != nil {
+		return nil, err
+	}
+	return u.scanner.Scan(ctx, target.Selection)
+}
+
+// DryRunForget previews which snapshots would be kept or removed under the target's retention policy.
+func (u *BackupUseCase) DryRunForget(ctx context.Context, profileID, targetID string) (domain.ForgetResult, error) {
+	cfg, err := u.configStore.Load(ctx)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	profile, err := config.FindProfile(cfg, profileID)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	target, err := config.ResolveTarget(profile, targetID)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	provider, ok := u.registry.Get(target.Type)
+	if !ok {
+		return domain.ForgetResult{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+	}
+	spec, err := provider.ResolveRepo(ctx, target)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	return u.engine.Forget(ctx, spec, domain.ForgetRequest{
+		PasswordCmd: u.passwordCommand(target.PasswordKeyringKey),
+		Tags:        []string{"profile:" + profile.ID},
+		Retention:   target.Retention,
+		DryRun:      true,
+	})
+}
+
+// ManualUnlock performs a user-confirmed restic unlock (never using --remove-all).
+func (u *BackupUseCase) ManualUnlock(ctx context.Context, profileID, targetID string) error {
+	cfg, err := u.configStore.Load(ctx)
+	if err != nil {
+		return err
+	}
+	profile, err := config.FindProfile(cfg, profileID)
+	if err != nil {
+		return err
+	}
+	target, err := config.ResolveTarget(profile, targetID)
+	if err != nil {
+		return err
+	}
+	provider, ok := u.registry.Get(target.Type)
+	if !ok {
+		return domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+	}
+	spec, err := provider.ResolveRepo(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	now := u.nowFn()
+	rec := domain.RunRecord{
+		ID:            fmt.Sprintf("unlock-%s-%s-%d", profileID, targetID, now.UnixNano()),
+		ProfileID:     profileID,
+		TargetID:      targetID,
+		Operation:     domain.RunOpUnlock,
+		TriggerSource: domain.TriggerManual,
+		Status:        domain.RunStatusRunning,
+		StartedAt:     now,
+	}
+
+	err = u.engine.Unlock(ctx, spec, u.passwordCommand(target.PasswordKeyringKey))
+	status := domain.RunStatusSuccess
+	if err != nil {
+		status = domain.RunStatusFailed
+	}
+	_, _ = u.finishRun(ctx, cfg, rec, status, err)
+	return err
+}
+
+func (u *BackupUseCase) executeWithRecovery(
+	ctx context.Context,
+	spec port.RepoSpec,
+	passwordCmd []string,
+	recCfg domain.RecoveryConfig,
+	fn func(context.Context) error,
+) error {
+	maxAttempts := recCfg.RetryMaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	baseDelay := time.Duration(recCfg.RetryInitialDelaySec) * time.Second
+	if baseDelay <= 0 {
+		baseDelay = 5 * time.Second
+	}
+
+	breaker := u.breakers.Get(spec.URI)
+	deadline := u.nowFn().Add(u.maxRetryTime)
+	unlockedOnce := false
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if u.maxRetryTime > 0 && u.nowFn().After(deadline) {
+			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
+		}
+		var err error
+		cbErr := breaker.Execute(func() error {
+			err = fn(ctx)
+			if domain.ErrorCode(err) == domain.ErrCodeEngineTransient {
+				return err
+			}
+			return nil
+		})
+		if errors.Is(cbErr, resilience.ErrCircuitOpen) {
+			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cbErr, map[string]any{"detail": "circuit breaker open for target"})
+		}
+		if err == nil {
+			return nil
+		}
+
+		code := domain.ErrorCode(err)
+		if code == domain.ErrCodeEngineRepoLocked && !unlockedOnce {
+			unlockedOnce = true
+			if unlockErr := u.trySafeAutoUnlock(ctx, spec, passwordCmd, recCfg.AutoUnlockStaleMinutes); unlockErr != nil {
+				return unlockErr
+			}
+			continue
+		}
+
+		if code != domain.ErrCodeEngineTransient || attempt == maxAttempts-1 {
+			return err
+		}
+
+		backoff := computeBackoff(baseDelay, attempt)
+		if sleepErr := u.sleepFn(ctx, backoff); sleepErr != nil {
+			return domain.WrapCodedError(domain.ErrCodeCanceled, sleepErr, nil)
+		}
+	}
+	return nil
+}
+
+func (u *BackupUseCase) trySafeAutoUnlock(ctx context.Context, spec port.RepoSpec, passwordCmd []string, staleMinutes int) error {
+	if staleMinutes <= 0 {
+		staleMinutes = 30
+	}
+	if u.inspector == nil {
+		return domain.NewCodedError(domain.ErrCodeEngineRepoLocked, nil)
+	}
+
+	localHost, err := u.inspector.Hostname()
+	if err != nil {
+		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, err, nil)
+	}
+
+	locks, err := u.engine.ListLocks(ctx, spec, passwordCmd)
+	if err != nil {
+		return err
+	}
+	if len(locks) == 0 {
+		return nil
+	}
+
+	threshold := time.Duration(staleMinutes) * time.Minute
+	now := u.nowFn()
+	for _, lock := range locks {
+		if lock.Hostname != localHost {
+			return domain.NewCodedError(domain.ErrCodeLockActiveOtherHost, map[string]any{
+				"hostname": lock.Hostname,
+			})
+		}
+		if u.inspector.IsProcessAlive(lock.PID) {
+			return domain.NewCodedError(domain.ErrCodeLockActiveSameHost, map[string]any{
+				"hostname": lock.Hostname,
+				"pid":      lock.PID,
+			})
+		}
+		age := now.Sub(lock.CreatedAt)
+		if age < threshold {
+			return domain.NewCodedError(domain.ErrCodeLockTooFresh, map[string]any{
+				"age_minutes":       int(age.Minutes()),
+				"threshold_minutes": staleMinutes,
+			})
+		}
+	}
+
+	return u.engine.Unlock(ctx, spec, passwordCmd)
+}
+
+func (u *BackupUseCase) finishRun(
+	ctx context.Context,
+	cfg domain.AppConfig,
+	rec domain.RunRecord,
+	status domain.RunStatus,
+	runErr error,
+) (domain.RunRecord, error) {
+	finished := u.nowFn()
+	rec.Status = status
+	rec.FinishedAt = &finished
+	if runErr != nil {
+		rec.ErrorCode = domain.ErrorCode(runErr)
+		if rec.ErrorCode == "" {
+			rec.ErrorCode = domain.ErrCodeEngineFailed
+		}
+		rec.ErrorParams = domain.ErrorParams(runErr)
+		if rec.DetailLog == "" {
+			rec.DetailLog = runErr.Error()
+		}
+	}
+
+	if u.history != nil {
+		_ = u.history.RecordRun(ctx, rec)
+	}
+	if u.events != nil {
+		u.events.EmitBackupCompleted(rec)
+	}
+	u.sendNotification(ctx, cfg, rec, runErr)
+	return rec, runErr
+}
+
+func (u *BackupUseCase) sendNotification(ctx context.Context, cfg domain.AppConfig, rec domain.RunRecord, runErr error) {
+	if u.notifier == nil || u.translator == nil {
+		return
+	}
+	lang := u.resolveLanguage(ctx, cfg)
+	params := map[string]any{
+		"profile": rec.ProfileID,
+		"target":  rec.TargetID,
+	}
+	if runErr != nil {
+		params["detail"] = u.translator.T(lang, rec.ErrorCode, rec.ErrorParams)
+	}
+
+	switch rec.Status {
+	case domain.RunStatusSuccess:
+		if cfg.Notifications.OnSuccess {
+			_ = u.notifier.Notify(ctx, domain.NotifyLevelInfo,
+				u.translator.T(lang, "notify.backup.success.title", nil),
+				u.translator.T(lang, "notify.backup.success.body", params),
+			)
+		}
+	case domain.RunStatusWarning, domain.RunStatusSkipped:
+		if cfg.Notifications.OnWarning {
+			_ = u.notifier.Notify(ctx, domain.NotifyLevelWarning,
+				u.translator.T(lang, "notify.backup.warning.title", nil),
+				u.translator.T(lang, "notify.backup.warning.body", params),
+			)
+		}
+	case domain.RunStatusFailed:
+		if cfg.Notifications.OnFailure {
+			_ = u.notifier.Notify(ctx, domain.NotifyLevelError,
+				u.translator.T(lang, "notify.backup.failed.title", nil),
+				u.translator.T(lang, "notify.backup.failed.body", params),
+			)
+		}
+	}
+}
+
+func (u *BackupUseCase) resolveLanguage(ctx context.Context, cfg domain.AppConfig) string {
+	if cfg.General.Language != "" && cfg.General.Language != "auto" {
+		return cfg.General.Language
+	}
+	if u.locale != nil {
+		if detected := u.locale.Detect(ctx); detected != "" {
+			return detected
+		}
+	}
+	return "en"
+}
+
+func (u *BackupUseCase) passwordCommand(keyringKey string) []string {
+	return []string{u.binaryPath, "password-helper", "--key", keyringKey}
+}
+
+func computeBackoff(base time.Duration, attempt int) time.Duration {
+	const maxBackoff = 5 * time.Minute
+	mult := math.Pow(2, float64(attempt))
+	d := time.Duration(float64(base) * mult)
+	if d > maxBackoff {
+		d = maxBackoff
+	}
+	jitter := time.Duration(rand.Float64() * float64(d) * 0.25)
+	return d + jitter
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "kura-profile-meta-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+
+	metaPath := filepath.Join(dir, fmt.Sprintf(".kura-profile-%s.toml", profile.ID))
+	var data []byte
+	if codec != nil {
+		data, err = codec.MarshalProfile(profile)
+		if err != nil {
+			cleanup()
+			return "", func() {}, err
+		}
+	} else {
+		data = []byte(fmt.Sprintf("id = %q\nname = %q\nembed_config_in_repo = true\n", profile.ID, profile.Name))
+	}
+	if err := os.WriteFile(metaPath, data, 0o600); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return metaPath, cleanup, nil
+}
+
+func (u *BackupUseCase) acquireInProcessTarget(key string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if _, exists := u.activeTargets[key]; exists {
+		return false
+	}
+	u.activeTargets[key] = struct{}{}
+	return true
+}
+
+func (u *BackupUseCase) releaseInProcessTarget(key string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.activeTargets, key)
+}

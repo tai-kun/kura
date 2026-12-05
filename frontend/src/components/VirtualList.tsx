@@ -1,0 +1,86 @@
+import { type ReactNode, useRef, useState } from "react";
+
+interface VirtualListProps<T> {
+  items: readonly T[];
+  itemHeight: number;
+  viewportHeight: number;
+  overscan?: number;
+  getKey: (item: T, index: number) => string;
+  renderItem: (item: T, index: number) => ReactNode;
+  ariaLabel: string;
+}
+
+export function VirtualList<T>({
+  items,
+  itemHeight,
+  viewportHeight,
+  overscan = 4,
+  getKey,
+  renderItem,
+  ariaLabel,
+}: VirtualListProps<T>) {
+  const [scrollTop, setScrollTop] = useState(0);
+  const rafRef = useRef<number | null>(null);
+  const pendingTopRef = useRef(0);
+
+  const totalHeight = items.length * itemHeight;
+  const visibleCount = Math.ceil(viewportHeight / itemHeight);
+  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  const endIndex = Math.min(items.length, startIndex + visibleCount + overscan * 2);
+  const offsetY = startIndex * itemHeight;
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    // Batch DOM read via requestAnimationFrame and avoid interleaved style writes to prevent layout thrashing.
+    pendingTopRef.current = e.currentTarget.scrollTop;
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setScrollTop(pendingTopRef.current);
+    });
+  };
+
+  return (
+    <div
+      role="list"
+      aria-label={ariaLabel}
+      onScroll={handleScroll}
+      style={{
+        height: Math.min(viewportHeight, Math.max(itemHeight, totalHeight)),
+        overflowY: "auto",
+        position: "relative",
+        contain: "strict",
+      }}
+    >
+      <div style={{ height: totalHeight, position: "relative" }}>
+        <div
+          style={{
+            position: "absolute",
+            insetInline: 0,
+            top: 0,
+            transform: `translate3d(0, ${offsetY}px, 0)`,
+            willChange: "transform",
+          }}
+        >
+          {items.slice(startIndex, endIndex).map((item, offset) => {
+            const index = startIndex + offset;
+            return (
+              <div
+                key={getKey(item, index)}
+                role="listitem"
+                style={{
+                  height: itemHeight,
+                  display: "flex",
+                  alignItems: "center",
+                  borderBottom: "1px solid var(--border)",
+                  paddingInline: 8,
+                }}
+              >
+                {renderItem(item, index)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

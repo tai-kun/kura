@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref || github.ref }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install GTK4, WebKitGTK 6.0, restic, rclone, and fuse3
+        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
+      - name: Run Go tests with race detector
+        run: go test -race -v ./internal/... ./locales/...
+      - name: Prepare placeholder frontend assets for Go build check
+        run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+      - name: Build native Linux Wails v3 binary (GTK4 + WebKitGTK 6.0)
+        run: go build -o /tmp/kura . && /tmp/kura version
+      - name: Cross-compile headless binary (Linux, macOS, Windows)
+        run: |
+          GOOS=linux GOARCH=amd64 go build -tags headless ./...
+          GOOS=darwin GOARCH=arm64 go build -tags headless ./...
+          GOOS=windows GOARCH=amd64 go build -tags headless ./...
+      - name: Run go vet
+        run: go vet ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref || github.ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run fmt:check
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm run test
+      - run: pnpm run build

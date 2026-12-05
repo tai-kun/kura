@@ -1,0 +1,220 @@
+export type Language = "ja" | "en";
+export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
+export type TargetMode = "read_write" | "restore_only";
+export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
+
+export interface SelectionConfig {
+  paths: string[];
+  respectGitignore: boolean;
+  includeGitDir: boolean;
+  useGlobalGitignore: boolean;
+  include: string[];
+  exclude: string[];
+}
+
+export interface RetentionConfig {
+  groupBy: string;
+  keepLast: number;
+  keepDaily: number;
+  keepWeekly: number;
+  keepMonthly: number;
+  minKeepGuard: number;
+}
+
+export interface MaintenanceConfig {
+  pruneSchedule: string;
+  checkSchedule: string;
+  checkReadDataSubset: string;
+}
+
+export interface RecoveryConfig {
+  autoUnlockStaleMinutes: number;
+  retryMaxAttempts: number;
+  retryInitialDelaySec: number;
+  uploadLimitKiB: number;
+}
+
+export interface TargetConfig {
+  id: string;
+  type: string;
+  primary: boolean;
+  mode: TargetMode;
+  enabled: boolean;
+  schedule: string;
+  passwordKeyringKey: string;
+  inheritSelection?: boolean;
+  inheritRetention?: boolean;
+  options: Record<string, unknown>;
+  selection: SelectionConfig;
+  retention: RetentionConfig;
+  maintenance: MaintenanceConfig;
+  recovery: RecoveryConfig;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  enabled: boolean;
+  embedConfigInRepo: boolean;
+  targets: TargetConfig[];
+}
+
+export interface RunRecord {
+  id: string;
+  profileId: string;
+  targetId: string;
+  operation: string;
+  triggerSource: string;
+  status: RunStatus;
+  startedAt: string;
+  finishedAt?: string;
+  snapshotId?: string;
+  filesNew: number;
+  filesChanged: number;
+  filesUnmodified: number;
+  bytesAdded: number;
+  bytesProcessed: number;
+  skippedCount: number;
+  errorCode?: string;
+  errorParams?: Record<string, unknown>;
+  detailLog?: string;
+}
+
+export interface Progress {
+  runId: string;
+  profileId: string;
+  targetId: string;
+  percent: number;
+  bytesDone: number;
+  bytesTotal: number;
+  currentFile: string;
+  speedBps: number;
+}
+
+export interface SnapshotInfo {
+  id: string;
+  shortId: string;
+  time: string;
+  hostname: string;
+  username: string;
+  paths: string[];
+  tags: string[];
+  size?: number;
+}
+
+export interface FileEntry {
+  name: string;
+  type: string;
+  path: string;
+  size: number;
+  mtime: string;
+  mode: number;
+}
+
+export interface DiffEntry {
+  path: string;
+  modifier: string;
+  sizeDiff?: number;
+}
+
+export interface ActiveMount {
+  id: string;
+  profileId: string;
+  targetId: string;
+  mountDir: string;
+  mountedAt: string;
+}
+
+export interface DryRunTreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  included: boolean;
+  reason: string;
+  size: number;
+  children?: DryRunTreeNode[];
+}
+
+export interface DryRunScanResult {
+  includedFiles: string[];
+  excludedCount: number;
+  skippedPaths: string[];
+  totalBytes: number;
+  tree: DryRunTreeNode[];
+}
+
+export interface ForgetResult {
+  keptSnapshots: SnapshotInfo[];
+  removedSnapshots: SnapshotInfo[];
+  guardTriggered: boolean;
+}
+
+export interface BinaryStatus {
+  available: boolean;
+  path: string;
+  version: string;
+  error?: string;
+}
+
+export interface RcloneStatus extends BinaryStatus {
+  goVersion: string;
+  pqTlsReady: boolean;
+  configPath: string;
+}
+
+export interface FuseStatus {
+  supported: boolean;
+  available: boolean;
+  binary?: string;
+}
+
+export interface EnvHealth {
+  healthy: boolean;
+  os: string;
+  arch: string;
+  appVersion: string;
+  restic: BinaryStatus;
+  rclone: RcloneStatus;
+  fuse: FuseStatus;
+  schedulerOk: boolean;
+  schedulerNote?: string;
+  checkedAt: string;
+}
+
+export interface ReleaseInfo {
+  version: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  available: boolean;
+  skipped: boolean;
+  checkEnabled: boolean;
+  installMode: string;
+  release?: ReleaseInfo;
+  checkedAt?: string;
+}
+
+export interface RecoverySheet {
+  profileId: string;
+  profileName: string;
+  targetId: string;
+  targetType: string;
+  repoUri: string;
+  commands: string[];
+  markdown: string;
+}
+
+export interface PathRemapItem {
+  originalPath: string;
+  remappedPath: string;
+  exists: boolean;
+}
+
+export interface ImportPreview {
+  profile: Profile;
+  missingPaths: PathRemapItem[];
+}

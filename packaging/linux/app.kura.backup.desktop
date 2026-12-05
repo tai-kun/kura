@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kura
+Comment=Local-first encrypted desktop backup
+Exec=/usr/bin/kura
+Icon=app.kura.backup
+Terminal=false
+Categories=Utility;System;Archiving;
+StartupWMClass=app.kura.backup
+X-GNOME-UsesNotifications=true

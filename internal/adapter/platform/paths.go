@@ -1,0 +1,127 @@
+package platform
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/tai-kun/kura/internal/core/port"
+)
+
+// Paths holds OS-standard directories for Kura configuration, data, logs, and runtime state.
+type Paths struct {
+	ConfigDir  string
+	DataDir    string
+	StateDir   string
+	RuntimeDir string
+}
+
+// ResolvePaths computes OS-standard Kura directories following XDG / macOS / Windows conventions.
+func ResolvePaths() (Paths, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Paths{}, err
+	}
+
+	switch runtime.GOOS {
+	case "darwin":
+		appSupport := filepath.Join(home, "Library", "Application Support", "kura")
+		return Paths{
+			ConfigDir:  appSupport,
+			DataDir:    appSupport,
+			StateDir:   filepath.Join(home, "Library", "Logs", "kura"),
+			RuntimeDir: filepath.Join(os.TempDir(), "kura"),
+		}, nil
+	case "windows":
+		appData := os.Getenv("AppData")
+		if appData == "" {
+			appData = filepath.Join(home, "AppData", "Roaming")
+		}
+		localAppData := os.Getenv("LocalAppData")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		return Paths{
+			ConfigDir:  filepath.Join(appData, "kura"),
+			DataDir:    filepath.Join(localAppData, "kura"),
+			StateDir:   filepath.Join(localAppData, "kura", "logs"),
+			RuntimeDir: filepath.Join(os.TempDir(), "kura"),
+		}, nil
+	default:
+		cfgBase := os.Getenv("XDG_CONFIG_HOME")
+		if cfgBase == "" {
+			cfgBase = filepath.Join(home, ".config")
+		}
+		dataBase := os.Getenv("XDG_DATA_HOME")
+		if dataBase == "" {
+			dataBase = filepath.Join(home, ".local", "share")
+		}
+		stateBase := os.Getenv("XDG_STATE_HOME")
+		if stateBase == "" {
+			stateBase = filepath.Join(home, ".local", "state")
+		}
+		runtimeBase := os.Getenv("XDG_RUNTIME_DIR")
+		if runtimeBase == "" {
+			runtimeBase = filepath.Join(os.TempDir(), fmt.Sprintf("kura-%d", os.Getuid()))
+		} else {
+			runtimeBase = filepath.Join(runtimeBase, "kura")
+		}
+		return Paths{
+			ConfigDir:  filepath.Join(cfgBase, "kura"),
+			DataDir:    filepath.Join(dataBase, "kura"),
+			StateDir:   filepath.Join(stateBase, "kura"),
+			RuntimeDir: runtimeBase,
+		}, nil
+	}
+}
+
+func (p Paths) ConfigFile() string       { return filepath.Join(p.ConfigDir, "config.toml") }
+func (p Paths) RcloneConfigFile() string { return filepath.Join(p.ConfigDir, "rclone.conf") }
+func (p Paths) HistoryDBFile() string    { return filepath.Join(p.DataDir, "history.db") }
+func (p Paths) LogsDir() string          { return filepath.Join(p.StateDir, "logs") }
+func (p Paths) LockDir() string          { return filepath.Join(p.RuntimeDir, "locks") }
+func (p Paths) MountRoot() string        { return filepath.Join(p.RuntimeDir, "mounts") }
+
+// Bundle aggregates all OS-specific port implementations constructed for the current platform.
+type Bundle struct {
+	Paths            Paths
+	Scheduler        port.Scheduler
+	SecretStore      port.SecretStore
+	MountChecker     port.MountChecker
+	Notifier         port.Notifier
+	ProcessLocker    port.ProcessLocker
+	LocaleDetector   port.LocaleDetector
+	ProcessInspector port.ProcessInspector
+	AppInstaller     port.AppInstaller
+}
+
+func detectLocaleFromEnv() string {
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		val := strings.TrimSpace(os.Getenv(key))
+		if val == "" || strings.EqualFold(val, "C") || strings.EqualFold(val, "POSIX") {
+			continue
+		}
+		lower := strings.ToLower(val)
+		if idx := strings.IndexAny(lower, "_-."); idx > 0 {
+			lower = lower[:idx]
+		}
+		if lower == "ja" || lower == "en" {
+			return lower
+		}
+	}
+	return "en"
+}
+
+func sanitizeKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
