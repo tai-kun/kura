@@ -102,6 +102,46 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(nextBtn.hasAttribute("disabled")).toBe(true);
   });
 
+  it("creates a Google Drive-only profile without any local target when Google Drive is selected", () => {
+    // Arrange
+    const onComplete = vi.fn();
+    render(
+      <FirstRunWizardDialog
+        open
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        onComplete={onComplete}
+      />,
+    );
+
+    // Step 0 -> Step 1 -> Step 2 (Destination)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Choose Google Drive as primary destination
+    fireEvent.change(screen.getByLabelText("保存先の種類"), { target: { value: "gdrive" } });
+    fireEvent.change(screen.getByPlaceholderText("例：KuraBackups/personal"), {
+      target: { value: "KuraBackups/cloud-docs" },
+    });
+
+    // Step 2 -> Step 3 -> Step 4 (Password) -> Step 5 (Review) -> Create
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /強力なパスワードを生成/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /パスワードマネージャー/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
+
+    // Assert
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    const [profile] = onComplete.mock.calls[0];
+    expect(profile.targets).toHaveLength(1);
+    expect(profile.targets[0]?.type).toBe("gdrive");
+    expect(profile.targets[0]?.primary).toBe(true);
+    expect(profile.targets[0]?.options.repo_subpath).toBe("KuraBackups/cloud-docs");
+  });
+
   it("emits backend-compatible repo_path and displays updated read_write label in ConnectExistingDialog", () => {
     // Arrange
     const onComplete = vi.fn();
