@@ -1,4 +1,50 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@ui-sdk/react/alert-dialog";
+import { Button } from "@ui-sdk/react/button";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/react/dialog";
+import { Field, FieldLabel } from "@ui-sdk/react/field";
+import { Input } from "@ui-sdk/react/input";
+import {
+  PasswordInput,
+  PasswordInputControl,
+  PasswordInputToggle,
+} from "@ui-sdk/react/password-input";
+import {
+  Popover,
+  PopoverClose,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/react/popover";
+import {
+  Progress as SdkProgress,
+  ProgressIndicator,
+  ProgressTrack,
+  ProgressValue,
+} from "@ui-sdk/react/progress";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/react/segmented-control";
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { Textarea } from "@ui-sdk/react/textarea";
 import { createDefaultProfile, embeddedCatalogs, kuraApi } from "./api/kura";
 import type {
   ActiveMount,
@@ -39,6 +85,7 @@ export function App() {
 
   const [showFirstRunWizard, setShowFirstRunWizard] = useState(false);
   const [showConnectWizard, setShowConnectWizard] = useState(false);
+  const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [dryRunScan, setDryRunScan] = useState<DryRunScanResult | null>(null);
@@ -170,7 +217,12 @@ export function App() {
     return runs.filter((r) => r.status === logStatusFilter);
   }, [runs, logStatusFilter]);
 
-  const handleToggleInheritance = (profile: Profile, targetId: string, field: "inheritSelection" | "inheritRetention", nextValue: boolean) => {
+  const handleToggleInheritance = (
+    profile: Profile,
+    targetId: string,
+    field: "inheritSelection" | "inheritRetention",
+    nextValue: boolean
+  ) => {
     const primary = profile.targets.find((tgt) => tgt.primary);
     const updatedTargets = profile.targets.map((tgt) => {
       if (tgt.id !== targetId) return tgt;
@@ -193,162 +245,194 @@ export function App() {
     setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
+  const executeRestore = async () => {
+    await runSafe(async () => {
+      const out = await kuraApi.restore.restoreFiles(
+        restoreProfileId,
+        restoreTargetId,
+        selectedSnapshotId,
+        restoreDestDir,
+        selectedPaths,
+        overwriteMode
+      );
+      setBanner(`Restored to ${out}`);
+    });
+  };
+
   const activeJobCount = Object.keys(activeProgress).length;
 
   return (
-    <div className="app-shell">
+    <Tabs
+      className="app-shell"
+      value={tab}
+      onValueChange={(next) => {
+        if (next) setTab(next as NavTab);
+      }}
+    >
       <header className="top-nav">
         <div className="row">
           <span className="brand">{t("app.name")}</span>
-          <nav className="nav-tabs">
-            {(["dashboard", "restore", "profiles", "diagnostics"] as NavTab[]).map((id) => (
-              <button
-                key={id}
-                className={`nav-tab ${tab === id ? "active" : ""}`}
-                onClick={() => setTab(id)}
-              >
-                {t(`nav.${id}`)}
-              </button>
-            ))}
-          </nav>
+          <TabsList aria-label={t("app.name")}>
+            <TabsTab value="dashboard">{t("nav.dashboard")}</TabsTab>
+            <TabsTab value="restore">{t("nav.restore")}</TabsTab>
+            <TabsTab value="profiles">{t("nav.profiles")}</TabsTab>
+            <TabsTab value="diagnostics">{t("nav.diagnostics")}</TabsTab>
+          </TabsList>
         </div>
-        <div className="row">
-          <button
-            className="btn"
-            onClick={() => setLang((prev) => (prev === "ja" ? "en" : "ja"))}
-          >
-            {lang === "ja" ? "EN" : "日本語"}
-          </button>
-        </div>
+
+        <SegmentedControl
+          aria-label="Language"
+          value={lang}
+          onValueChange={(val) => {
+            if (val === "ja" || val === "en") setLang(val);
+          }}
+        >
+          <SegmentedControlIndicator />
+          <SegmentedControlItem value="ja">日本語</SegmentedControlItem>
+          <SegmentedControlItem value="en">EN</SegmentedControlItem>
+        </SegmentedControl>
       </header>
 
       <main className="main-content">
         {banner && (
           <div className="card row-between">
             <span>{banner}</span>
-            <button className="btn" onClick={() => setBanner("")}>×</button>
+            <Button onClick={() => setBanner("")}>×</Button>
           </div>
         )}
 
-        {tab === "dashboard" && (
-          <div>
-            {profiles.length === 0 ? (
-              <div className="card">
-                <p>{t("dashboard.no_profiles")}</p>
-                <div className="row">
-                  <button className="btn primary" onClick={() => setShowFirstRunWizard(true)}>
-                    {t("dashboard.setup_wizard")}
-                  </button>
-                  <button className="btn" onClick={() => setShowConnectWizard(true)}>
-                    {t("profiles.connect_existing")}
-                  </button>
-                </div>
+        <TabsPanel value="dashboard">
+          {profiles.length === 0 ? (
+            <div className="card stack">
+              <p>{t("dashboard.no_profiles")}</p>
+              <div className="row">
+                <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
+                  {t("dashboard.setup_wizard")}
+                </Button>
+                <Button onClick={() => setShowConnectWizard(true)}>
+                  {t("profiles.connect_existing")}
+                </Button>
               </div>
-            ) : (
-              <div className="grid-2">
-                {profiles.map((profile) => {
-                  const visibleTargets = profile.targets.filter((tgt) => tgt.primary || tgt.enabled);
-                  return (
-                    <div key={profile.id} className="card">
-                      <div className="row-between">
-                        <strong>{profile.name}</strong>
-                        <span className="badge">{profile.id}</span>
-                      </div>
-                      {visibleTargets.map((tgt) => {
-                        const key = `${profile.id}:${tgt.id}`;
-                        const prog = activeProgress[key];
-                        const lastRun = runs.find((r) => r.profileId === profile.id && r.targetId === tgt.id);
-                        return (
-                          <div key={tgt.id} style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
-                            <div className="row-between">
-                              <div className="row">
-                                <span>{t(`provider.${tgt.type}.name`)}</span>
-                                <span className="badge">{t(`profiles.mode.${tgt.mode}`)}</span>
-                                {lastRun?.errorCode === "error.target.unmounted" && (
-                                  <span className="badge warn">{t("dashboard.unmounted")}</span>
-                                )}
-                              </div>
-                              <button
-                                className="btn primary"
-                                disabled={tgt.mode === "restore_only" || Boolean(prog)}
-                                onClick={async () => {
+            </div>
+          ) : (
+            <div className="grid-2">
+              {profiles.map((profile) => {
+                const visibleTargets = profile.targets.filter((tgt) => tgt.primary || tgt.enabled);
+                return (
+                  <div key={profile.id} className="card">
+                    <div className="row-between">
+                      <strong>{profile.name}</strong>
+                      <span className="badge">{profile.id}</span>
+                    </div>
+                    {visibleTargets.map((tgt) => {
+                      const key = `${profile.id}:${tgt.id}`;
+                      const prog = activeProgress[key];
+                      const lastRun = runs.find((r) => r.profileId === profile.id && r.targetId === tgt.id);
+                      return (
+                        <div key={tgt.id} style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                          <div className="row-between">
+                            <div className="row">
+                              <span>{t(`provider.${tgt.type}.name`)}</span>
+                              <span className="badge">{t(`profiles.mode.${tgt.mode}`)}</span>
+                              {lastRun?.errorCode === "error.target.unmounted" && (
+                                <span className="badge warn">{t("dashboard.unmounted")}</span>
+                              )}
+                            </div>
+                            <Button
+                              data-variant="solid"
+                              disabled={tgt.mode === "restore_only" || Boolean(prog)}
+                              onClick={() =>
+                                void runSafe(async () => {
                                   const rec = await kuraApi.backup.runNow(profile.id, tgt.id);
                                   setBanner(`${profile.name} (${tgt.id}): ${rec.status}`);
                                   await refreshAll();
-                                }}
-                              >
-                                {t("dashboard.run_now")}
-                              </button>
-                            </div>
-                            <div className="row" style={{ marginTop: 6, fontSize: 12, color: "var(--text-muted)" }}>
-                              <span>{t("dashboard.last_run")}: {lastRun ? lastRun.startedAt : t("dashboard.never")}</span>
-                              <span>{t("dashboard.next_run")}: {tgt.schedule || "-"}</span>
-                            </div>
-                            {prog && (
-                              <div style={{ marginTop: 8 }}>
-                                <div className="progress-track">
-                                  <div className="progress-fill" style={{ width: `${Math.min(100, prog.percent)}%` }} />
-                                </div>
-                                <div className="row-between" style={{ fontSize: 12 }}>
-                                  <span>{prog.currentFile} ({formatBytes(prog.speedBps)}/s)</span>
-                                  <button className="btn danger" onClick={() => void kuraApi.backup.cancel(prog.runId)}>
-                                    {t("dashboard.cancel")}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
+                                })
+                              }
+                            >
+                              {t("dashboard.run_now")}
+                            </Button>
                           </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                          <div className="row" style={{ marginTop: 6, fontSize: 12, color: "var(--text-muted)" }}>
+                            <span>{t("dashboard.last_run")}: {lastRun ? lastRun.startedAt : t("dashboard.never")}</span>
+                            <span>{t("dashboard.next_run")}: {tgt.schedule || "-"}</span>
+                          </div>
+                          {prog && (
+                            <div style={{ marginTop: 10 }}>
+                              <SdkProgress value={Math.min(100, Math.round(prog.percent))}>
+                                <ProgressTrack>
+                                  <ProgressIndicator />
+                                </ProgressTrack>
+                                <ProgressValue />
+                              </SdkProgress>
+                              <div className="row-between" style={{ fontSize: 12, marginTop: 4 }}>
+                                <span>{prog.currentFile} ({formatBytes(prog.speedBps)}/s)</span>
+                                <Button onClick={() => void kuraApi.backup.cancel(prog.runId)}>
+                                  {t("dashboard.cancel")}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </TabsPanel>
 
-        {tab === "restore" && (
+        <TabsPanel value="restore">
           <div className="card">
             <div className="row" style={{ marginBottom: 14 }}>
-              <select value={restoreProfileId} onChange={(e) => setRestoreProfileId(e.target.value)}>
+              <select
+                className="native-select"
+                value={restoreProfileId}
+                onChange={(e) => setRestoreProfileId(e.target.value)}
+              >
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
-              <select value={restoreTargetId} onChange={(e) => setRestoreTargetId(e.target.value)}>
+              <select
+                className="native-select"
+                value={restoreTargetId}
+                onChange={(e) => setRestoreTargetId(e.target.value)}
+              >
                 {(profiles.find((p) => p.id === restoreProfileId)?.targets ?? []).map((tgt) => (
                   <option key={tgt.id} value={tgt.id}>{tgt.id} ({tgt.type})</option>
                 ))}
               </select>
-              <button
-                className="btn primary"
-                onClick={async () => {
-                  if (!restoreProfileId) return;
-                  const list = await kuraApi.restore.listSnapshots(restoreProfileId, restoreTargetId);
-                  setSnapshots(list);
-                }}
+              <Button
+                data-variant="solid"
+                onClick={() =>
+                  void runSafe(async () => {
+                    if (!restoreProfileId) return;
+                    setSnapshots(await kuraApi.restore.listSnapshots(restoreProfileId, restoreTargetId));
+                  })
+                }
               >
                 {t("restore.select_snapshot")}
-              </button>
+              </Button>
               {health?.fuse.supported && (
-                <button
-                  className="btn"
+                <Button
                   disabled={!health.fuse.available || !restoreProfileId}
-                  onClick={async () => {
-                    const m = await kuraApi.restore.mount(restoreProfileId, restoreTargetId);
-                    setBanner(`${t("restore.mount")}: ${m.mountDir}`);
-                    setMounts(await kuraApi.restore.listMounts());
-                  }}
+                  onClick={() =>
+                    void runSafe(async () => {
+                      const m = await kuraApi.restore.mount(restoreProfileId, restoreTargetId);
+                      setBanner(`${t("restore.mount")}: ${m.mountDir}`);
+                      setMounts(await kuraApi.restore.listMounts());
+                    })
+                  }
                 >
                   {t("restore.mount")}
-                </button>
+                </Button>
               )}
             </div>
 
             {snapshots.length > 0 && (
               <div className="grid-2">
-                <div>
+                <div className="stack">
                   <table>
                     <thead>
                       <tr>
@@ -363,10 +447,12 @@ export function App() {
                         <tr
                           key={s.id}
                           style={{ cursor: "pointer", background: selectedSnapshotId === s.id ? "var(--surface-alt)" : undefined }}
-                          onClick={async () => {
-                            setSelectedSnapshotId(s.id);
-                            setSnapshotFiles(await kuraApi.restore.listFiles(restoreProfileId, restoreTargetId, s.id));
-                          }}
+                          onClick={() =>
+                            void runSafe(async () => {
+                              setSelectedSnapshotId(s.id);
+                              setSnapshotFiles(await kuraApi.restore.listFiles(restoreProfileId, restoreTargetId, s.id));
+                            })
+                          }
                         >
                           <td><code>{s.shortId}</code></td>
                           <td>{s.time}</td>
@@ -376,102 +462,102 @@ export function App() {
                       ))}
                     </tbody>
                   </table>
-                  <div className="row" style={{ marginTop: 10 }}>
-                    <select value={compareSnapshotId} onChange={(e) => setCompareSnapshotId(e.target.value)}>
+                  <div className="row">
+                    <select
+                      className="native-select"
+                      value={compareSnapshotId}
+                      onChange={(e) => setCompareSnapshotId(e.target.value)}
+                    >
                       <option value="">--</option>
                       {snapshots.map((s) => (
                         <option key={s.id} value={s.id}>{s.shortId} ({s.time})</option>
                       ))}
                     </select>
-                    <button
-                      className="btn"
+                    <Button
                       disabled={!selectedSnapshotId || !compareSnapshotId}
-                      onClick={async () => {
-                        setDiffEntries(await kuraApi.restore.diff(restoreProfileId, restoreTargetId, compareSnapshotId, selectedSnapshotId));
-                      }}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          setDiffEntries(
+                            await kuraApi.restore.diff(restoreProfileId, restoreTargetId, compareSnapshotId, selectedSnapshotId)
+                          );
+                        })
+                      }
                     >
                       {t("restore.diff")}
-                    </button>
+                    </Button>
                   </div>
                   {diffEntries.length > 0 && (
-                    <div className="pre-box" style={{ marginTop: 10, maxHeight: 180 }}>
+                    <div className="pre-box" style={{ maxHeight: 180 }}>
                       {diffEntries.map((d, idx) => `${d.modifier}  ${d.path}${idx < diffEntries.length - 1 ? "\n" : ""}`)}
                     </div>
                   )}
                 </div>
 
-                <div>
-                  <div className="field">
-                    <input
-                      placeholder="Filter files..."
-                      value={fileFilter}
-                      onChange={(e) => setFileFilter(e.target.value)}
-                    />
+                <div className="stack">
+                  <Input
+                    placeholder="Filter files..."
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                  />
+                  <div className="pre-box stack" style={{ maxHeight: 220 }}>
+                    {filteredFiles.map((f) => {
+                      const isChecked = selectedPaths.includes(f.path);
+                      return (
+                        <label key={f.path} className="toggle-label">
+                          <Checkbox
+                            checked={isChecked}
+                            onCheckedChange={(checked) => {
+                              setSelectedPaths((prev) =>
+                                checked === true ? [...prev, f.path] : prev.filter((x) => x !== f.path)
+                              );
+                            }}
+                          >
+                            <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                          </Checkbox>
+                          <span>{f.path} ({formatBytes(f.size)})</span>
+                        </label>
+                      );
+                    })}
                   </div>
-                  <div className="pre-box" style={{ maxHeight: 220 }}>
-                    {filteredFiles.map((f) => (
-                      <label key={f.path} style={{ display: "block" }}>
-                        <input
-                          type="checkbox"
-                          checked={selectedPaths.includes(f.path)}
-                          onChange={(e) => {
-                            setSelectedPaths((prev) =>
-                              e.target.checked ? [...prev, f.path] : prev.filter((x) => x !== f.path)
-                            );
-                          }}
-                        />{" "}
-                        {f.path} ({formatBytes(f.size)})
-                      </label>
-                    ))}
-                  </div>
-                  <div className="field" style={{ marginTop: 10 }}>
-                    <label>{t("restore.to_folder")}</label>
-                    <input value={restoreDestDir} onChange={(e) => setRestoreDestDir(e.target.value)} />
-                  </div>
-                  <label className="row" style={{ marginBottom: 10 }}>
-                    <input
-                      type="checkbox"
-                      checked={overwriteMode}
-                      onChange={(e) => setOverwriteMode(e.target.checked)}
-                    />
+                  <Field>
+                    <FieldLabel>{t("restore.to_folder")}</FieldLabel>
+                    <Input value={restoreDestDir} onChange={(e) => setRestoreDestDir(e.target.value)} />
+                  </Field>
+                  <label className="toggle-label">
+                    <Switch checked={overwriteMode} onCheckedChange={setOverwriteMode}>
+                      <SwitchThumb />
+                    </Switch>
                     <span>{t("restore.overwrite")}</span>
                   </label>
-                  <button
-                    className="btn primary"
+                  <Button
+                    data-variant="solid"
                     disabled={!selectedSnapshotId}
-                    onClick={async () => {
-                      if (overwriteMode && !window.confirm(t("restore.overwrite_confirm"))) {
-                        return;
+                    onClick={() => {
+                      if (overwriteMode) {
+                        setConfirmOverwriteOpen(true);
+                      } else {
+                        void executeRestore();
                       }
-                      const out = await kuraApi.restore.restoreFiles(
-                        restoreProfileId,
-                        restoreTargetId,
-                        selectedSnapshotId,
-                        restoreDestDir,
-                        selectedPaths,
-                        overwriteMode
-                      );
-                      setBanner(`Restored to ${out}`);
                     }}
                   >
                     {overwriteMode ? t("restore.overwrite") : t("restore.to_folder")}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
           </div>
-        )}
+        </TabsPanel>
 
-        {tab === "profiles" && (
+        <TabsPanel value="profiles">
           <div className="split-pane">
-            <aside className="card">
-              <div className="row" style={{ marginBottom: 12 }}>
-                <button className="btn primary" onClick={() => setShowFirstRunWizard(true)}>
+            <aside className="card stack">
+              <div className="row">
+                <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
                   {t("profiles.new")}
-                </button>
-                <button className="btn" onClick={() => setShowConnectWizard(true)}>
+                </Button>
+                <Button onClick={() => setShowConnectWizard(true)}>
                   {t("profiles.connect_existing")}
-                </button>
+                </Button>
               </div>
               {profiles.map((p) => (
                 <div
@@ -493,98 +579,111 @@ export function App() {
 
             <section>
               {selectedProfile ? (
-                <div className="card">
-                  <div className="row-between" style={{ marginBottom: 12 }}>
-                    <h3>{selectedProfile.name}</h3>
+                <div className="card stack">
+                  <div className="row-between">
+                    <h3 style={{ margin: 0 }}>{selectedProfile.name}</h3>
                     <div className="row">
-                      <button
-                        className="btn"
-                        onClick={async () => {
-                          const toml = await kuraApi.profile.exportToml(selectedProfile.id);
-                          setBanner(toml.slice(0, 160));
-                        }}
+                      <Button
+                        onClick={() =>
+                          void runSafe(async () => {
+                            const toml = await kuraApi.profile.exportToml(selectedProfile.id);
+                            setBanner(toml.slice(0, 160));
+                          })
+                        }
                       >
                         {t("profiles.import_export")}
-                      </button>
-                      <button
-                        className="btn primary"
-                        onClick={async () => {
-                          await kuraApi.profile.save(selectedProfile, "", false);
-                          setBanner(`Saved ${selectedProfile.name}`);
-                        }}
+                      </Button>
+                      <Button
+                        data-variant="solid"
+                        onClick={() =>
+                          void runSafe(async () => {
+                            await kuraApi.profile.save(selectedProfile, "", false);
+                            setBanner(`Saved ${selectedProfile.name}`);
+                          })
+                        }
                       >
                         {t("profiles.save")}
-                      </button>
-                      <button
-                        className="btn danger"
-                        onClick={async () => {
-                          await kuraApi.profile.remove(selectedProfile.id);
-                          await refreshAll();
-                        }}
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          void runSafe(async () => {
+                            await kuraApi.profile.remove(selectedProfile.id);
+                            await refreshAll();
+                          })
+                        }
                       >
                         {t("profiles.delete")}
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
                   {selectedProfile.targets.map((tgt) => (
-                    <div key={tgt.id} className="card" style={{ background: "var(--surface-alt)" }}>
+                    <div key={tgt.id} className="card" style={{ background: "var(--surface-alt)", marginBottom: 0 }}>
                       <div className="row-between">
                         <strong>
                           {tgt.primary ? t("profiles.local_baseline") : t("profiles.additional_destinations")} — {t(`provider.${tgt.type}.name`)}
                         </strong>
                         <div className="row">
-                          <button
-                            className="btn"
-                            onClick={async () => setDryRunScan(await kuraApi.profile.dryRunScan(selectedProfile.id, tgt.id))}
+                          <Button
+                            onClick={() =>
+                              void runSafe(async () => {
+                                setDryRunScan(await kuraApi.profile.dryRunScan(selectedProfile.id, tgt.id));
+                              })
+                            }
                           >
                             {t("profiles.dry_run_scan")}
-                          </button>
-                          <button
-                            className="btn"
-                            onClick={async () => setDryRunForget(await kuraApi.profile.dryRunForget(selectedProfile.id, tgt.id))}
+                          </Button>
+                          <Button
+                            onClick={() =>
+                              void runSafe(async () => {
+                                setDryRunForget(await kuraApi.profile.dryRunForget(selectedProfile.id, tgt.id));
+                              })
+                            }
                           >
                             {t("profiles.dry_run_forget")}
-                          </button>
+                          </Button>
                         </div>
                       </div>
 
                       {!tgt.primary && (
-                        <div className="row" style={{ marginTop: 10 }}>
-                          <label className="row">
-                            <input
-                              type="checkbox"
+                        <div className="row" style={{ marginTop: 12 }}>
+                          <label className="toggle-label">
+                            <Switch
                               checked={tgt.enabled}
-                              onChange={(e) => {
+                              onCheckedChange={(checked) => {
                                 const updated = {
                                   ...selectedProfile,
                                   targets: selectedProfile.targets.map((x) =>
-                                    x.id === tgt.id ? { ...x, enabled: e.target.checked } : x
+                                    x.id === tgt.id ? { ...x, enabled: checked } : x
                                   ),
                                 };
                                 setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
                               }}
-                            />
+                            >
+                              <SwitchThumb />
+                            </Switch>
                             <span>Enabled</span>
                           </label>
-                          <label className="row">
-                            <input
-                              type="checkbox"
+                          <label className="toggle-label">
+                            <Switch
                               checked={tgt.inheritSelection ?? true}
-                              onChange={(e) =>
-                                handleToggleInheritance(selectedProfile, tgt.id, "inheritSelection", e.target.checked)
+                              onCheckedChange={(checked) =>
+                                handleToggleInheritance(selectedProfile, tgt.id, "inheritSelection", checked)
                               }
-                            />
+                            >
+                              <SwitchThumb />
+                            </Switch>
                             <span>{t("profiles.inherit_selection")}</span>
                           </label>
-                          <label className="row">
-                            <input
-                              type="checkbox"
+                          <label className="toggle-label">
+                            <Switch
                               checked={tgt.inheritRetention ?? true}
-                              onChange={(e) =>
-                                handleToggleInheritance(selectedProfile, tgt.id, "inheritRetention", e.target.checked)
+                              onCheckedChange={(checked) =>
+                                handleToggleInheritance(selectedProfile, tgt.id, "inheritRetention", checked)
                               }
-                            />
+                            >
+                              <SwitchThumb />
+                            </Switch>
                             <span>{t("profiles.inherit_retention")}</span>
                           </label>
                         </div>
@@ -598,7 +697,7 @@ export function App() {
                     </div>
                   )}
                   {dryRunForget && (
-                    <div className="pre-box" style={{ marginTop: 8 }}>
+                    <div className="pre-box">
                       Keep: {dryRunForget.keptSnapshots.length} | Remove: {dryRunForget.removedSnapshots.length} | Guard: {String(dryRunForget.guardTriggered)}
                     </div>
                   )}
@@ -608,108 +707,109 @@ export function App() {
               )}
             </section>
           </div>
-        )}
+        </TabsPanel>
 
-        {tab === "diagnostics" && (
-          <div>
-            <div className="grid-2">
-              <div className="card">
-                <h3>{t("diagnostics.env_health")}</h3>
-                {health && (
-                  <table>
-                    <tbody>
-                      <tr><td>restic</td><td>{health.restic.available ? health.restic.version : "Missing"}</td></tr>
-                      <tr>
-                        <td>rclone / PQ-TLS</td>
-                        <td>
-                          {health.rclone.available
-                            ? t(health.rclone.pqTlsReady ? "diagnostics.pq_tls_ready" : "diagnostics.pq_tls_not_ready", {
-                                go_version: health.rclone.goVersion || "unknown",
-                              })
-                            : "Missing"}
-                        </td>
-                      </tr>
-                      <tr><td>FUSE</td><td>{health.fuse.supported ? (health.fuse.available ? health.fuse.binary : "Not installed") : "Unsupported"}</td></tr>
-                      <tr><td>Scheduler</td><td>{health.schedulerOk ? health.schedulerNote : "Unavailable"}</td></tr>
-                    </tbody>
-                  </table>
-                )}
-              </div>
+        <TabsPanel value="diagnostics">
+          <div className="grid-2">
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
+              {health && (
+                <table>
+                  <tbody>
+                    <tr><td>restic</td><td>{health.restic.available ? health.restic.version : "Missing"}</td></tr>
+                    <tr>
+                      <td>rclone / PQ-TLS</td>
+                      <td>
+                        {health.rclone.available
+                          ? t(health.rclone.pqTlsReady ? "diagnostics.pq_tls_ready" : "diagnostics.pq_tls_not_ready", {
+                              go_version: health.rclone.goVersion || "unknown",
+                            })
+                          : "Missing"}
+                      </td>
+                    </tr>
+                    <tr><td>FUSE</td><td>{health.fuse.supported ? (health.fuse.available ? health.fuse.binary : "Not installed") : "Unsupported"}</td></tr>
+                    <tr><td>Scheduler</td><td>{health.schedulerOk ? health.schedulerNote : "Unavailable"}</td></tr>
+                  </tbody>
+                </table>
+              )}
+            </div>
 
-              <div className="card">
-                <h3>{t("diagnostics.export_zip")}</h3>
-                <div className="field">
-                  <input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
-                </div>
-                <label className="row" style={{ marginBottom: 10 }}>
-                  <input
-                    type="checkbox"
-                    checked={anonymizePaths}
-                    onChange={(e) => setAnonymizePaths(e.target.checked)}
-                  />
-                  <span>{t("diagnostics.anonymize_paths")}</span>
-                </label>
-                <div className="row">
-                  <button
-                    className="btn primary"
-                    onClick={async () => {
+            <div className="card stack">
+              <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
+              <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+              <label className="toggle-label">
+                <Checkbox checked={anonymizePaths} onCheckedChange={(c) => setAnonymizePaths(c === true)}>
+                  <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                </Checkbox>
+                <span>{t("diagnostics.anonymize_paths")}</span>
+              </label>
+              <div className="row">
+                <Button
+                  data-variant="solid"
+                  onClick={() =>
+                    void runSafe(async () => {
                       await kuraApi.system.exportDiagnosticZip(diagOutPath, anonymizePaths);
                       setBanner(`Exported ${diagOutPath}`);
-                    }}
-                  >
-                    {t("diagnostics.export_zip")}
-                  </button>
-                  {selectedProfile && (
-                    <button
-                      className="btn"
-                      onClick={async () => {
+                    })
+                  }
+                >
+                  {t("diagnostics.export_zip")}
+                </Button>
+                {selectedProfile && (
+                  <Button
+                    onClick={() =>
+                      void runSafe(async () => {
                         setRecoverySheet(await kuraApi.system.getRecoverySheet(selectedProfile.id, "local"));
-                      }}
-                    >
-                      {t("diagnostics.recovery_sheet")}
-                    </button>
-                  )}
-                </div>
-                {recoverySheet && <div className="pre-box" style={{ marginTop: 10 }}>{recoverySheet.markdown}</div>}
+                      })
+                    }
+                  >
+                    {t("diagnostics.recovery_sheet")}
+                  </Button>
+                )}
               </div>
-            </div>
-
-            <div className="card">
-              <div className="row-between" style={{ marginBottom: 10 }}>
-                <h3>{t("diagnostics.history")}</h3>
-                <select value={logStatusFilter} onChange={(e) => setLogStatusFilter(e.target.value)}>
-                  <option value="">All</option>
-                  <option value="success">success</option>
-                  <option value="warning">warning</option>
-                  <option value="failed">failed</option>
-                  <option value="skipped">skipped</option>
-                </select>
-              </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Profile / Target</th>
-                    <th>Op</th>
-                    <th>Status</th>
-                    <th>Skipped</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRuns.map((r) => (
-                    <tr key={r.id}>
-                      <td>{r.startedAt}</td>
-                      <td>{r.profileId} / {r.targetId}</td>
-                      <td>{r.operation}</td>
-                      <td><span className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}>{r.status}</span></td>
-                      <td>{r.skippedCount}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {recoverySheet && <div className="pre-box">{recoverySheet.markdown}</div>}
             </div>
           </div>
-        )}
+
+          <div className="card">
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
+              <select
+                className="native-select"
+                value={logStatusFilter}
+                onChange={(e) => setLogStatusFilter(e.target.value)}
+              >
+                <option value="">All</option>
+                <option value="success">success</option>
+                <option value="warning">warning</option>
+                <option value="failed">failed</option>
+                <option value="skipped">skipped</option>
+              </select>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Profile / Target</th>
+                  <th>Op</th>
+                  <th>Status</th>
+                  <th>Skipped</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRuns.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.startedAt}</td>
+                    <td>{r.profileId} / {r.targetId}</td>
+                    <td>{r.operation}</td>
+                    <td><span className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}>{r.status}</span></td>
+                    <td>{r.skippedCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </TabsPanel>
       </main>
 
       <footer className="status-bar">
@@ -725,86 +825,109 @@ export function App() {
           {mounts.length > 0 && (
             <>
               <span>{t("status.active_mounts", { count: mounts.length })}</span>
-              <button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => void kuraApi.restore.unmountAll()}>
+              <Button onClick={() => void runSafe(() => kuraApi.restore.unmountAll())}>
                 {t("status.unmount_all")}
-              </button>
+              </Button>
             </>
           )}
         </div>
 
         <div className="status-group">
           {updateStatus?.available && updateStatus.release && (
-            <button className="update-badge" onClick={() => setUpdateOpen((v) => !v)}>
-              {t("update.badge", { version: updateStatus.release.version })}
-            </button>
+            <Popover open={updateOpen} onOpenChange={setUpdateOpen}>
+              <PopoverTrigger>
+                {t("update.badge", { version: updateStatus.release.version })}
+              </PopoverTrigger>
+              <PopoverContent className="update-popover">
+                <PopoverTitle>{updateStatus.release.version}</PopoverTitle>
+                <div className="pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
+                  {updateStatus.release.releaseNotes}
+                </div>
+                <div className="row">
+                  <Button
+                    data-variant="solid"
+                    onClick={() => void runSafe(() => kuraApi.update.applyUpgrade())}
+                  >
+                    {t("update.upgrade_now")}
+                  </Button>
+                  <PopoverClose
+                    onClick={() =>
+                      void runSafe(async () => {
+                        await kuraApi.update.skipVersion(updateStatus.release!.version);
+                        await refreshAll();
+                      })
+                    }
+                  >
+                    {t("update.skip_version")}
+                  </PopoverClose>
+                  <PopoverClose
+                    onClick={() =>
+                      void runSafe(async () => {
+                        await kuraApi.update.disableChecks();
+                        await refreshAll();
+                      })
+                    }
+                  >
+                    {t("update.disable_checks")}
+                  </PopoverClose>
+                </div>
+              </PopoverContent>
+            </Popover>
           )}
         </div>
-
-        {updateOpen && updateStatus?.release && (
-          <div className="popover">
-            <strong>{updateStatus.release.version}</strong>
-            <div className="pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
-              {updateStatus.release.releaseNotes}
-            </div>
-            <div className="row">
-              <button className="btn primary" onClick={() => void kuraApi.update.applyUpgrade()}>
-                {t("update.upgrade_now")}
-              </button>
-              <button
-                className="btn"
-                onClick={async () => {
-                  await kuraApi.update.skipVersion(updateStatus.release!.version);
-                  setUpdateOpen(false);
-                  await refreshAll();
-                }}
-              >
-                {t("update.skip_version")}
-              </button>
-              <button
-                className="btn"
-                onClick={async () => {
-                  await kuraApi.update.disableChecks();
-                  setUpdateOpen(false);
-                  await refreshAll();
-                }}
-              >
-                {t("update.disable_checks")}
-              </button>
-            </div>
-          </div>
-        )}
       </footer>
 
-      {showFirstRunWizard && (
-        <FirstRunWizardModal
-          t={t}
-          onClose={() => setShowFirstRunWizard(false)}
-          onComplete={async (profile, password) => {
+      <AlertDialog open={confirmOverwriteOpen} onOpenChange={setConfirmOverwriteOpen}>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>{t("restore.overwrite")}</AlertDialogTitle>
+          <AlertDialogDescription>{t("restore.overwrite_confirm")}</AlertDialogDescription>
+          <div className="row" style={{ marginTop: 14 }}>
+            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="solid"
+              value="confirm"
+              onClick={() => void executeRestore()}
+            >
+              {t("restore.overwrite")}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <FirstRunWizardDialog
+        open={showFirstRunWizard}
+        onOpenChange={setShowFirstRunWizard}
+        t={t}
+        onComplete={async (profile, password) => {
+          await runSafe(async () => {
             await kuraApi.profile.save(profile, password, true);
             setShowFirstRunWizard(false);
             await refreshAll();
-          }}
-        />
-      )}
+          });
+        }}
+      />
 
-      {showConnectWizard && (
-        <ConnectExistingModal
-          t={t}
-          onClose={() => setShowConnectWizard(false)}
-          onComplete={async (id, name, target, password) => {
+      <ConnectExistingDialog
+        open={showConnectWizard}
+        onOpenChange={setShowConnectWizard}
+        t={t}
+        onComplete={async (id, name, target, password) => {
+          await runSafe(async () => {
             await kuraApi.profile.connectExisting(id, name, target, password);
             setShowConnectWizard(false);
             await refreshAll();
-          }}
-        />
-      )}
-    </div>
+          });
+        }}
+      />
+    </Tabs>
   );
 }
 
-function FirstRunWizardModal(props: {
+function FirstRunWizardDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   t: (k: string) => string;
-  onClose: () => void;
   onComplete: (profile: Profile, password: string) => Promise<void>;
 }) {
   const [name, setName] = useState("Personal Backup");
@@ -815,52 +938,64 @@ function FirstRunWizardModal(props: {
   const [confirmed, setConfirmed] = useState(false);
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal">
-        <h3>{props.t("wizard.first_run.title")}</h3>
-        <div className="field">
-          <label>Profile Name</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} />
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogBackdrop />
+      <DialogContent className="wizard-content">
+        <DialogTitle>{props.t("wizard.first_run.title")}</DialogTitle>
+        <DialogDescription>{props.t("app.tagline")}</DialogDescription>
+        <div className="stack" style={{ marginTop: 12 }}>
+          <Field>
+            <FieldLabel>Profile Name</FieldLabel>
+            <Input value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.first_run.step1")}</FieldLabel>
+            <Textarea rows={2} value={pathsText} onChange={(e) => setPathsText(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.first_run.step2")}</FieldLabel>
+            <Input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} placeholder="Repo path" />
+            <Input value={mountPoint} onChange={(e) => setMountPoint(e.target.value)} placeholder="Mount point" />
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.first_run.step3")}</FieldLabel>
+            <PasswordInput value={password} onValueChange={setPassword}>
+              <PasswordInputControl />
+              <PasswordInputToggle aria-label="Show password">
+                {(state) => (state.visible ? "Hide" : "Show")}
+              </PasswordInputToggle>
+            </PasswordInput>
+          </Field>
+          <label className="toggle-label">
+            <Checkbox checked={confirmed} onCheckedChange={(c) => setConfirmed(c === true)}>
+              <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+            </Checkbox>
+            <span>{props.t("wizard.first_run.confirm_backup")}</span>
+          </label>
+          <div className="row-between">
+            <DialogClose>{props.t("dashboard.cancel")}</DialogClose>
+            <Button
+              data-variant="solid"
+              disabled={!confirmed || password.length < 4}
+              onClick={() => {
+                const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "default";
+                const paths = pathsText.split("\n").map((s) => s.trim()).filter(Boolean);
+                void props.onComplete(createDefaultProfile(id, name, paths, repoPath, mountPoint), password);
+              }}
+            >
+              {props.t("profiles.save")}
+            </Button>
+          </div>
         </div>
-        <div className="field">
-          <label>{props.t("wizard.first_run.step1")}</label>
-          <textarea rows={2} value={pathsText} onChange={(e) => setPathsText(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>{props.t("wizard.first_run.step2")}</label>
-          <input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} placeholder="Repo path" />
-          <input value={mountPoint} onChange={(e) => setMountPoint(e.target.value)} placeholder="Mount point" />
-        </div>
-        <div className="field">
-          <label>{props.t("wizard.first_run.step3")}</label>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        </div>
-        <label className="row" style={{ marginBottom: 14 }}>
-          <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
-          <span>{props.t("wizard.first_run.confirm_backup")}</span>
-        </label>
-        <div className="row-between">
-          <button className="btn" onClick={props.onClose}>Cancel</button>
-          <button
-            className="btn primary"
-            disabled={!confirmed || password.length < 4}
-            onClick={() => {
-              const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "default";
-              const paths = pathsText.split("\n").map((s) => s.trim()).filter(Boolean);
-              void props.onComplete(createDefaultProfile(id, name, paths, repoPath, mountPoint), password);
-            }}
-          >
-            {props.t("profiles.save")}
-          </button>
-        </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
-function ConnectExistingModal(props: {
+function ConnectExistingDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   t: (k: string) => string;
-  onClose: () => void;
   onComplete: (id: string, name: string, target: Profile["targets"][0], password: string) => Promise<void>;
 }) {
   const [name, setName] = useState("Migrated Repo");
@@ -870,52 +1005,69 @@ function ConnectExistingModal(props: {
   const [mode, setMode] = useState<TargetMode>("restore_only");
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal">
-        <h3>{props.t("wizard.connect.title")}</h3>
-        <div className="field">
-          <label>Name</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} />
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogBackdrop />
+      <DialogContent className="wizard-content">
+        <DialogTitle>{props.t("wizard.connect.title")}</DialogTitle>
+        <DialogDescription>{props.t("wizard.connect.step1")}</DialogDescription>
+        <div className="stack" style={{ marginTop: 12 }}>
+          <Field>
+            <FieldLabel>Name</FieldLabel>
+            <Input value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.connect.step1")}</FieldLabel>
+            <select
+              className="native-select"
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as "local" | "gdrive")}
+            >
+              <option value="local">{props.t("provider.local.name")}</option>
+              <option value="gdrive">{props.t("provider.gdrive.name")}</option>
+            </select>
+            <Input value={repoLocation} onChange={(e) => setRepoLocation(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.connect.step2")}</FieldLabel>
+            <PasswordInput value={password} onValueChange={setPassword}>
+              <PasswordInputControl />
+              <PasswordInputToggle aria-label="Show password">
+                {(state) => (state.visible ? "Hide" : "Show")}
+              </PasswordInputToggle>
+            </PasswordInput>
+          </Field>
+          <Field>
+            <FieldLabel>{props.t("wizard.connect.step3")}</FieldLabel>
+            <select
+              className="native-select"
+              value={mode}
+              onChange={(e) => setMode(e.target.value as TargetMode)}
+            >
+              <option value="restore_only">{props.t("profiles.mode.restore_only")}</option>
+              <option value="read_write">{props.t("profiles.mode.read_write")}</option>
+            </select>
+          </Field>
+          <div className="row-between">
+            <DialogClose>{props.t("dashboard.cancel")}</DialogClose>
+            <Button
+              data-variant="solid"
+              disabled={!password}
+              onClick={() => {
+                const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "migrated";
+                const base = createDefaultProfile(id, name, [], repoLocation).targets[0];
+                base.type = provider;
+                base.mode = mode;
+                if (provider === "gdrive") {
+                  base.options = { rclone_remote: "kura-gdrive", repo_subpath: repoLocation };
+                }
+                void props.onComplete(id, name, base, password);
+              }}
+            >
+              {props.t("profiles.connect_existing")}
+            </Button>
+          </div>
         </div>
-        <div className="field">
-          <label>{props.t("wizard.connect.step1")}</label>
-          <select value={provider} onChange={(e) => setProvider(e.target.value as "local" | "gdrive")}>
-            <option value="local">{props.t("provider.local.name")}</option>
-            <option value="gdrive">{props.t("provider.gdrive.name")}</option>
-          </select>
-          <input value={repoLocation} onChange={(e) => setRepoLocation(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>{props.t("wizard.connect.step2")}</label>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>{props.t("wizard.connect.step3")}</label>
-          <select value={mode} onChange={(e) => setMode(e.target.value as TargetMode)}>
-            <option value="restore_only">{props.t("profiles.mode.restore_only")}</option>
-            <option value="read_write">{props.t("profiles.mode.read_write")}</option>
-          </select>
-        </div>
-        <div className="row-between">
-          <button className="btn" onClick={props.onClose}>Cancel</button>
-          <button
-            className="btn primary"
-            disabled={!password}
-            onClick={() => {
-              const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "migrated";
-              const base = createDefaultProfile(id, name, [], repoLocation).targets[0];
-              base.type = provider;
-              base.mode = mode;
-              if (provider === "gdrive") {
-                base.options = { rclone_remote: "kura-gdrive", repo_subpath: repoLocation };
-              }
-              void props.onComplete(id, name, base, password);
-            }}
-          >
-            {props.t("profiles.connect_existing")}
-          </button>
-        </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
