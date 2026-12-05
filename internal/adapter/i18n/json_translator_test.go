@@ -67,7 +67,7 @@ func TestTranslatorFallbackAndInterpolation(t *testing.T) {
 	missingMsg := tr.T("en", "nonexistent.key", nil)
 
 	// Assert
-	if jaMsg != "保存先 /mnt/backup がマウントされていないためバックアップをスキップしました。" {
+	if jaMsg != "外付けドライブ（/mnt/backup）が接続されていないため、バックアップをスキップしました。" {
 		t.Fatalf("unexpected ja translation: %q", jaMsg)
 	}
 	if fallbackMsg != "Update v1.2.3" {
