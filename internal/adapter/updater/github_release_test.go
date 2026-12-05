@@ -32,7 +32,7 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	payload := []byte("verified-kura-binary-payload")
 	sum := sha256.Sum256(payload)
 	sumsContent := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName))
-	validSig := minisign.Sign(priv, sumsContent)
+	validSig := minisign.SignWithComments(priv, sumsContent, "kura-release:v1.0.0:tai-kun/kura", "")
 	tamperedSig := minisign.Sign(priv, []byte("tampered"))
 
 	serveValidSig := true
@@ -60,6 +60,7 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	defer srv.Close()
 
 	src := NewGitHubReleaseSource("tai-kun", "kura", string(pubText))
+	src.allowInsecureTestURLs = true
 	src.httpClient = srv.Client()
 
 	rel := domain.ReleaseInfo{
@@ -109,5 +110,65 @@ func TestGitHubReleaseSource_FailClosedOnEmptyOrMalformedPublicKey(t *testing.T)
 	}
 	if domain.ErrorCode(errBad) != domain.ErrCodeSignatureInvalid {
 		t.Fatalf("expected %s for malformed key, got %v", domain.ErrCodeSignatureInvalid, errBad)
+	}
+}
+
+func TestGitHubReleaseSource_ValidateURLAndPlatformSelection(t *testing.T) {
+	// Arrange
+	src := NewGitHubReleaseSource("tai-kun", "kura", "")
+	assets := []domain.ReleaseAsset{
+		{Name: "kura_v1.0.0_linux_arm64.tar.gz"},
+		{Name: "kura_v1.0.0_linux_amd64.tar.gz"},
+	}
+
+	// Act
+	errHTTP := src.validateURL("http://github.com/tai-kun/kura")
+	errEvil := src.validateURL("https://evil.example.com/payload.tar.gz")
+	errOK := src.validateURL("https://objects.githubusercontent.com/release/kura.tar.gz")
+	_, okArm := selectPlatformAsset(assets, "linux", "arm")
+	matchedArm64, okArm64 := selectPlatformAsset(assets, "linux", "arm64")
+
+	// Assert
+	if errHTTP == nil || errEvil == nil {
+		t.Fatalf("expected HTTP and untrusted host to be rejected")
+	}
+	if errOK != nil {
+		t.Fatalf("expected trusted GitHub host to pass, got %v", errOK)
+	}
+	if okArm {
+		t.Fatalf("expected arm not to match arm64 asset")
+	}
+	if !okArm64 || matchedArm64.Name != "kura_v1.0.0_linux_arm64.tar.gz" {
+		t.Fatalf("expected arm64 asset match, got %+v ok=%v", matchedArm64, okArm64)
+	}
+}
+
+func TestValidateTrustedCommentBinding(t *testing.T) {
+	// Act
+	errMatch := validateTrustedCommentBinding("timestamp:123 kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+	errVerMismatch := validateTrustedCommentBinding("kura-release:v1.0.0:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+	errRepoMismatch := validateTrustedCommentBinding("kura-release:v1.2.3:evil/kura", "v1.2.3", "tai-kun/kura")
+	errMissing := validateTrustedCommentBinding("timestamp:123 file:SHA256SUMS", "v1.2.3", "tai-kun/kura")
+	errExtraSeg := validateTrustedCommentBinding("kura-release:v1.2.3:tai-kun/kura:extra", "v1.2.3", "tai-kun/kura")
+	errDuplicate := validateTrustedCommentBinding("kura-release:v1.2.3:tai-kun/kura kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+
+	// Assert
+	if errMatch != nil {
+		t.Fatalf("expected matching binding to pass, got %v", errMatch)
+	}
+	if domain.ErrorCode(errVerMismatch) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid on version mismatch, got %v", errVerMismatch)
+	}
+	if domain.ErrorCode(errRepoMismatch) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid on repo mismatch, got %v", errRepoMismatch)
+	}
+	if domain.ErrorCode(errMissing) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid when release binding is missing, got %v", errMissing)
+	}
+	if domain.ErrorCode(errExtraSeg) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid for extra segment, got %v", errExtraSeg)
+	}
+	if domain.ErrorCode(errDuplicate) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid for duplicate binding, got %v", errDuplicate)
 	}
 }

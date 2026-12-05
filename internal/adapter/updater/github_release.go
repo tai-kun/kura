@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,26 +24,65 @@ import (
 	"github.com/tai-kun/kura/internal/core/resilience"
 )
 
+const (
+	maxRedirects      = 5
+	maxDownloadBytes  = 256 * 1024 * 1024
+	maxMetadataBytes  = 4 * 1024 * 1024
+	trustedBindPrefix = "kura-release:"
+)
+
+var allowedGitHubHosts = map[string]bool{
+	"api.github.com":                        true,
+	"github.com":                            true,
+	"objects.githubusercontent.com":         true,
+	"release-assets.githubusercontent.com":  true,
+	"github-releases.githubusercontent.com": true,
+}
+
+var allowedAssetExtensions = []string{
+	".tar.gz",
+	".zip",
+	".deb",
+	".dmg",
+	".exe",
+	".appimage",
+}
+
 // GitHubReleaseSource fetches releases from GitHub and enforces SHA256SUMS + minisig dual verification.
 type GitHubReleaseSource struct {
-	owner      string
-	repo       string
-	publicKey  string
-	apiBaseURL string
-	httpClient *http.Client
-	breaker    *resilience.CircuitBreaker
+	owner                 string
+	repo                  string
+	publicKey             string
+	apiBaseURL            string
+	httpClient            *http.Client
+	breaker               *resilience.CircuitBreaker
+	allowInsecureTestURLs bool
 }
 
 // NewGitHubReleaseSource creates a GitHubReleaseSource for owner/repo verified against publicKey.
 func NewGitHubReleaseSource(owner, repo, publicKey string) *GitHubReleaseSource {
-	return &GitHubReleaseSource{
+	src := &GitHubReleaseSource{
 		owner:      owner,
 		repo:       repo,
 		publicKey:  publicKey,
 		apiBaseURL: "https://api.github.com",
-		httpClient: &http.Client{Timeout: 2 * time.Minute},
 		breaker:    resilience.NewCircuitBreaker(3, time.Minute),
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+	}
+	src.httpClient = &http.Client{
+		Timeout:   2 * time.Minute,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("too many redirects")
+			}
+			return src.validateURL(req.URL.String())
+		},
+	}
+	return src
 }
 
 type ghReleaseResponse struct {
@@ -55,6 +97,27 @@ type ghReleaseResponse struct {
 	} `json:"assets"`
 }
 
+func (s *GitHubReleaseSource) validateURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid release URL: %w", err)
+	}
+	if s.allowInsecureTestURLs {
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("unsupported URL scheme: %s", u.Scheme)
+		}
+		return nil
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("release URL must use HTTPS")
+	}
+	host := strings.ToLower(u.Hostname())
+	if !allowedGitHubHosts[host] {
+		return fmt.Errorf("release URL host %q is not in GitHub allowlist", host)
+	}
+	return nil
+}
+
 // Latest fetches the latest GitHub release metadata.
 func (s *GitHubReleaseSource) Latest(ctx context.Context) (domain.ReleaseInfo, error) {
 	var out domain.ReleaseInfo
@@ -67,8 +130,11 @@ func (s *GitHubReleaseSource) Latest(ctx context.Context) (domain.ReleaseInfo, e
 }
 
 func (s *GitHubReleaseSource) fetchLatest(ctx context.Context) (domain.ReleaseInfo, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest", strings.TrimRight(s.apiBaseURL, "/"), s.owner, s.repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	reqURL := fmt.Sprintf("%s/repos/%s/%s/releases/latest", strings.TrimRight(s.apiBaseURL, "/"), s.owner, s.repo)
+	if err := s.validateURL(reqURL); err != nil {
+		return domain.ReleaseInfo{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return domain.ReleaseInfo{}, err
 	}
@@ -89,7 +155,7 @@ func (s *GitHubReleaseSource) fetchLatest(ctx context.Context) (domain.ReleaseIn
 	}
 
 	var payload ghReleaseResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetadataBytes)).Decode(&payload); err != nil {
 		return domain.ReleaseInfo{}, err
 	}
 
@@ -147,7 +213,7 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		return err
 	}
 
-	if err := VerifyMinisig(s.publicKey, sumsBytes, sigBytes); err != nil {
+	if err := verifyMinisigWithRelease(s.publicKey, sumsBytes, sigBytes, release.Version, s.owner+"/"+s.repo); err != nil {
 		return err
 	}
 
@@ -156,18 +222,20 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		return domain.NewCodedError(domain.ErrCodeChecksumMismatch, nil)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+	dstDir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
 
-	tmpPath := dstPath + ".download"
-	actualHash, err := s.downloadFileWithHash(ctx, pkgAsset.DownloadURL, tmpPath, pkgAsset.Size, onProgress)
+	tmpPath, actualHash, err := s.downloadFileWithHash(ctx, pkgAsset.DownloadURL, dstDir, pkgAsset.Size, onProgress)
 	if err != nil {
-		_ = os.Remove(tmpPath)
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
 		return err
 	}
 
-	if !strings.EqualFold(actualHash, expectedHash) {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHash)), []byte(strings.ToLower(expectedHash))) != 1 {
 		_ = os.Remove(tmpPath)
 		return domain.NewCodedError(domain.ErrCodeChecksumMismatch, nil)
 	}
@@ -181,18 +249,93 @@ func (s *GitHubReleaseSource) DownloadVerified(
 
 // VerifyMinisig verifies a minisign signature over data against the encoded public key.
 func VerifyMinisig(publicKeyStr string, data, sigBytes []byte) error {
+	return verifyMinisigWithRelease(publicKeyStr, data, sigBytes, "", "")
+}
+
+func verifyMinisigWithRelease(publicKeyStr string, data, sigBytes []byte, expectedVersion, expectedRepo string) error {
 	var pub minisign.PublicKey
 	if err := pub.UnmarshalText([]byte(strings.TrimSpace(publicKeyStr))); err != nil {
+		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
+	}
+	var sig minisign.Signature
+	if err := sig.UnmarshalText(sigBytes); err != nil {
 		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
 	}
 	if !minisign.Verify(pub, data, sigBytes) {
 		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, nil)
 	}
+	if hasControlChar(sig.TrustedComment) {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "trusted comment contains control characters",
+		})
+	}
+	if err := validateTrustedCommentBinding(sig.TrustedComment, expectedVersion, expectedRepo); err != nil {
+		return err
+	}
 	return nil
 }
 
-func (s *GitHubReleaseSource) downloadBytes(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func validateTrustedCommentBinding(comment, expectedVersion, expectedRepo string) error {
+	foundBinding := false
+	for _, field := range strings.Fields(comment) {
+		if !strings.HasPrefix(field, trustedBindPrefix) {
+			continue
+		}
+		if foundBinding {
+			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+				"reason": "duplicate release binding in trusted comment",
+			})
+		}
+		parts := strings.Split(strings.TrimPrefix(field, trustedBindPrefix), ":")
+		if len(parts) != 2 {
+			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+				"reason": "malformed release binding in trusted comment",
+			})
+		}
+		boundVer := strings.TrimPrefix(strings.TrimSpace(parts[0]), "v")
+		boundRepo := strings.TrimSpace(parts[1])
+		if boundVer == "" || boundRepo == "" {
+			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+				"reason": "empty release binding field in trusted comment",
+			})
+		}
+		if expectedVersion != "" {
+			expVer := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v")
+			if boundVer != expVer {
+				return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+					"reason": "trusted comment version mismatch",
+				})
+			}
+		}
+		if expectedRepo != "" && !strings.EqualFold(boundRepo, expectedRepo) {
+			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+				"reason": "trusted comment repository mismatch",
+			})
+		}
+		foundBinding = true
+	}
+	if (expectedVersion != "" || expectedRepo != "") && !foundBinding {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "missing release binding in trusted comment",
+		})
+	}
+	return nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *GitHubReleaseSource) downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	if err := s.validateURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -206,32 +349,45 @@ func (s *GitHubReleaseSource) downloadBytes(ctx context.Context, url string) ([]
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s returned status %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("download %s returned status %d", rawURL, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMetadataBytes {
+		return nil, fmt.Errorf("metadata download exceeded %d bytes limit", maxMetadataBytes)
+	}
+	return data, nil
 }
 
 func (s *GitHubReleaseSource) downloadFileWithHash(
 	ctx context.Context,
-	url, dstPath string,
+	rawURL, dstDir string,
 	expectedSize int64,
 	onProgress func(downloaded, total int64),
-) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+) (string, string, error) {
+	if err := s.validateURL(rawURL); err != nil {
+		return "", "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("User-Agent", "Kura-Updater")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if resp == nil {
-		return "", fmt.Errorf("empty HTTP response")
+		return "", "", fmt.Errorf("empty HTTP response")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s returned status %d", url, resp.StatusCode)
+		return "", "", fmt.Errorf("download %s returned status %d", rawURL, resp.StatusCode)
+	}
+	if resp.ContentLength > maxDownloadBytes {
+		return "", "", fmt.Errorf("release asset size %d exceeds maximum %d bytes", resp.ContentLength, maxDownloadBytes)
 	}
 
 	total := resp.ContentLength
@@ -239,23 +395,31 @@ func (s *GitHubReleaseSource) downloadFileWithHash(
 		total = expectedSize
 	}
 
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dstDir, ".kura-download-*")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	tmpPath := f.Name()
 	defer func() { _ = f.Close() }()
+	if err := f.Chmod(0o600); err != nil {
+		return tmpPath, "", err
+	}
 
+	limitedBody := io.LimitReader(resp.Body, maxDownloadBytes+1)
 	hasher := sha256.New()
 	buf := make([]byte, 32*1024)
 	var downloaded int64
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := limitedBody.Read(buf)
 		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxDownloadBytes {
+				return tmpPath, "", fmt.Errorf("release asset download exceeded %d bytes limit", maxDownloadBytes)
+			}
 			if _, err := f.Write(buf[:n]); err != nil {
-				return "", err
+				return tmpPath, "", err
 			}
 			_, _ = hasher.Write(buf[:n])
-			downloaded += int64(n)
 			if onProgress != nil {
 				onProgress(downloaded, total)
 			}
@@ -264,14 +428,17 @@ func (s *GitHubReleaseSource) downloadFileWithHash(
 			break
 		}
 		if readErr != nil {
-			return "", readErr
+			return tmpPath, "", readErr
 		}
 	}
 
 	if err := f.Sync(); err != nil {
-		return "", err
+		return tmpPath, "", err
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
+	if err := f.Close(); err != nil {
+		return tmpPath, "", err
+	}
+	return tmpPath, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func findAssetByName(assets []domain.ReleaseAsset, name string) (domain.ReleaseAsset, bool) {
@@ -284,16 +451,55 @@ func findAssetByName(assets []domain.ReleaseAsset, name string) (domain.ReleaseA
 }
 
 func selectPlatformAsset(assets []domain.ReleaseAsset, goos, goarch string) (domain.ReleaseAsset, bool) {
+	osLower := strings.ToLower(goos)
+	archLower := strings.ToLower(goarch)
+	var matches []domain.ReleaseAsset
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
-		if lower == "sha256sums" || strings.HasSuffix(lower, ".minisig") {
+		if lower == "sha256sums" || strings.HasSuffix(lower, ".minisig") ||
+			strings.HasSuffix(lower, ".sig") || strings.HasSuffix(lower, ".sbom") ||
+			strings.HasSuffix(lower, ".sha256") {
 			continue
 		}
-		if strings.Contains(lower, goos) && strings.Contains(lower, goarch) {
-			return a, true
+		ext := matchedAllowedExtension(lower)
+		if ext == "" {
+			continue
+		}
+		stem := strings.TrimSuffix(lower, ext)
+		if matchesPlatformTokens(stem, osLower, archLower) {
+			matches = append(matches, a)
 		}
 	}
-	return domain.ReleaseAsset{}, false
+	if len(matches) != 1 {
+		return domain.ReleaseAsset{}, false
+	}
+	return matches[0], true
+}
+
+func matchedAllowedExtension(lowerName string) string {
+	for _, ext := range allowedAssetExtensions {
+		if strings.HasSuffix(lowerName, ext) {
+			return ext
+		}
+	}
+	return ""
+}
+
+func matchesPlatformTokens(stem, goos, goarch string) bool {
+	tokens := strings.FieldsFunc(stem, func(r rune) bool {
+		return r == '_' || r == '-'
+	})
+	hasOS := false
+	hasArch := false
+	for _, tok := range tokens {
+		if tok == goos {
+			hasOS = true
+		}
+		if tok == goarch {
+			hasArch = true
+		}
+	}
+	return hasOS && hasArch
 }
 
 func lookupChecksum(sumsBytes []byte, assetName string) (string, bool) {
@@ -305,8 +511,19 @@ func lookupChecksum(sumsBytes []byte, assetName string) (string, bool) {
 		}
 		name := strings.TrimPrefix(fields[1], "*")
 		if name == assetName {
-			return fields[0], true
+			h := strings.TrimSpace(fields[0])
+			if len(h) != 64 {
+				return "", false
+			}
+			decoded, err := hex.DecodeString(h)
+			if err != nil || len(decoded) != 32 {
+				return "", false
+			}
+			return strings.ToLower(h), true
 		}
+	}
+	if sc.Err() != nil {
+		return "", false
 	}
 	return "", false
 }
