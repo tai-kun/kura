@@ -444,3 +444,16 @@ export function createDefaultProfile(
     ],
   };
 }
+
+export function resetFallbackApiForTest(): void {
+  fallbackProfiles = [];
+  fallbackRuns = [];
+  fallbackMounts = [];
+  fallbackUpdate = {
+    currentVersion: "0.1.0",
+    available: false,
+    skipped: false,
+    checkEnabled: true,
+    installMode: "user_binary",
+  };
+}

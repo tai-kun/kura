@@ -1,4 +1,4 @@
-import { embeddedCatalogs, kuraApi } from "../api/kura";
+import { embeddedCatalogs, kuraApi, resetFallbackApiForTest } from "../api/kura";
 import type {
   ActiveMount,
   EnvHealth,
@@ -113,7 +113,7 @@ function attachRuntimeEvents(): void {
       return {
         ...prev,
         activeProgress: nextProgress,
-        runs: [rec, ...prev.runs],
+        runs: [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500),
       };
     });
   });
@@ -198,6 +198,9 @@ export function refreshKuraData(): Promise<void> {
         updateStatus,
       }));
     })
+    .catch(() => {
+      updateSnapshot((prev) => ({ ...prev, revalidating: false }));
+    })
     .finally(() => {
       revalidateInFlight = null;
     });
@@ -234,13 +237,18 @@ export function changeStoreLanguage(lang: Language): void {
     lang,
     dict: embeddedCatalogs[lang],
   }));
-  void kuraApi.system.getTranslations(lang).then((remoteCatalog) => {
-    updateSnapshot((prev) =>
-      prev.lang === lang
-        ? { ...prev, dict: { ...embeddedCatalogs[lang], ...remoteCatalog } }
-        : prev,
-    );
-  });
+  void kuraApi.system
+    .getTranslations(lang)
+    .then((remoteCatalog) => {
+      updateSnapshot((prev) =>
+        prev.lang === lang
+          ? { ...prev, dict: { ...embeddedCatalogs[lang], ...remoteCatalog } }
+          : prev,
+      );
+    })
+    .catch(() => {
+      // Fall back to embedded catalog already applied synchronously above.
+    });
 }
 
 export function resetKuraStoreForTest(): void {
@@ -258,5 +266,6 @@ export function resetKuraStoreForTest(): void {
   } catch {
     // ignore
   }
+  resetFallbackApiForTest();
   snapshot = createInitialSnapshot();
 }

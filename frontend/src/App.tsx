@@ -627,7 +627,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   className="native-select"
                   aria-label="Restore profile"
                   value={effectiveRestoreProfileId}
-                  onChange={(e) => setRestoreProfileId(e.target.value)}
+                  onChange={(e) => {
+                    const nextProfileId = e.target.value;
+                    setRestoreProfileId(nextProfileId);
+                    const nextProf = optimisticProfiles.find((p) => p.id === nextProfileId);
+                    setRestoreTargetId(nextProf?.targets[0]?.id ?? "local");
+                    setSnapshots([]);
+                    setSelectedSnapshotId("");
+                    setCompareSnapshotId("");
+                    setSnapshotFiles([]);
+                    setSelectedPaths([]);
+                    setDiffEntries([]);
+                  }}
                 >
                   {optimisticProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -802,6 +813,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
                   <div className="stack">
                     <Input
+                      aria-label={ui("ファイル名で絞り込み", "Filter files")}
                       placeholder={ui("ファイル名で絞り込み", "Filter files")}
                       value={fileFilter}
                       onChange={(e) => setFileFilter(e.target.value)}
@@ -1189,7 +1201,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     example="/tmp/kura-diag.zip"
                   />
                 </span>
-                <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+                <Input
+                  aria-label={t("diagnostics.export_zip")}
+                  value={diagOutPath}
+                  onChange={(e) => setDiagOutPath(e.target.value)}
+                />
                 <label className="toggle-label">
                   <Checkbox
                     checked={anonymizePaths}

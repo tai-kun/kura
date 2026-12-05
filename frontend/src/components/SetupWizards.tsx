@@ -111,7 +111,11 @@ export function FirstRunWizardDialog(props: {
     step === 4;
 
   const handleClose = (open: boolean) => {
-    if (!open) setStep(0);
+    if (!open) {
+      setStep(0);
+      setPassword("");
+      setConfirmed(false);
+    }
     props.onOpenChange(open);
   };
 
@@ -349,7 +353,11 @@ export function FirstRunWizardDialog(props: {
                 data-variant="solid"
                 disabled={!confirmed || password.length < 4 || allPaths.length === 0}
                 onClick={() => {
-                  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "default";
+                  const id =
+                    name
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, "-")
+                      .replace(/^-+|-+$/g, "") || "default";
                   props.onComplete(
                     createDefaultProfile(
                       id,
@@ -393,7 +401,10 @@ export function ConnectExistingDialog(props: {
   const steps = [ui("保存先", "Location"), ui("パスワード", "Password"), ui("使い方", "Mode")];
 
   const handleClose = (open: boolean) => {
-    if (!open) setStep(0);
+    if (!open) {
+      setStep(0);
+      setPassword("");
+    }
     props.onOpenChange(open);
   };
 
@@ -540,17 +551,23 @@ export function ConnectExistingDialog(props: {
                 data-variant="solid"
                 disabled={!password}
                 onClick={() => {
-                  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "migrated";
+                  const id =
+                    name
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, "-")
+                      .replace(/^-+|-+$/g, "") || "migrated";
                   const base = createDefaultProfile(id, name.trim(), [], repoLocation.trim());
-                  const tgt = base.targets[0]!;
+                  const tgt = base.targets[0];
+                  if (!tgt) return;
                   tgt.type = provider;
                   tgt.mode = mode;
                   tgt.options =
                     provider === "local"
-                      ? { path: repoLocation.trim() }
-                      : { remote_name: "kura-gdrive", folder: repoLocation.trim() };
+                      ? { repo_path: repoLocation.trim() }
+                      : { rclone_remote: "kura-gdrive", repo_subpath: repoLocation.trim() };
                   props.onComplete(id, name.trim(), tgt, password);
                   setStep(0);
+                  setPassword("");
                 }}
               >
                 {ui("この保存先をつなぐ", "Connect destination")}
