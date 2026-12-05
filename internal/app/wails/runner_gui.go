@@ -107,10 +107,10 @@ func RunGUI(
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     "Kura",
-		Width:     1200,
-		Height:    800,
-		MinWidth:  900,
-		MinHeight: 620,
+		Width:     1360,
+		Height:    880,
+		MinWidth:  960,
+		MinHeight: 680,
 	})
 
 	win.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {

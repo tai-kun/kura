@@ -10,8 +10,8 @@ afterEach(() => {
 
 const tJa = (key: string) => embeddedCatalogs.ja[key] ?? key;
 
-describe("SetupWizards contract & Japanese ID regression tests", () => {
-  it("generates a valid fallback profile ID for Japanese names and emits selected folders", () => {
+describe("SetupWizards contract, validation & generator tests", () => {
+  it("generates a valid fallback profile ID, preserves exclusions and .gitignore, and supports password generation", () => {
     // Arrange
     const onComplete = vi.fn();
     render(
@@ -24,17 +24,47 @@ describe("SetupWizards contract & Japanese ID regression tests", () => {
       />,
     );
 
-    // Act: Step 0 (Japanese default name) -> Step 1 -> Step 2 -> Step 3 -> Step 4 -> Create
-    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    // Step 0 -> Step 1
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
+    // Assert .gitignore is checked by default & priority collapsible starts collapsed
+    const priorityTrigger = screen.getByRole("button", { name: /対象の判定優先順位について/ });
+    expect(priorityTrigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(priorityTrigger);
+    expect(priorityTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/強制対象パターン/)).toBeTruthy();
+
+    // Update exclusion patterns
+    const excludeArea = screen.getByPlaceholderText("例：**/node_modules/**");
+    fireEvent.change(excludeArea, { target: { value: "*.tmp\n**/*.log" } });
+
+    // Step 1 -> Step 2 (Destination)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Step 2 -> Step 3 (Schedule & Retention)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.change(screen.getByLabelText("バックアップのタイミング"), {
+      target: { value: "daily" },
+    });
+    fireEvent.change(screen.getByLabelText("直近の履歴"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("日次（毎日）"), { target: { value: "30" } });
+
+    // Step 3 -> Step 4 (Password)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Generate strong password via button
+    fireEvent.click(screen.getByRole("button", { name: /強力なパスワードを生成/ }));
     const pwInput = document.querySelector<HTMLInputElement>('input[type="password"]');
     expect(pwInput).not.toBeNull();
-    if (pwInput) {
-      fireEvent.input(pwInput, { target: { value: "strong-passphrase" } });
-    }
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(pwInput?.value.length).toBe(20);
+
+    // Open generator settings popover and verify ambiguous toggle exists
+    fireEvent.click(screen.getByRole("button", { name: "パスワード生成設定" }));
+    expect(screen.getByText(/紛らわしい文字を省く/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "この条件で生成" }));
+
+    // Confirm password backup checkbox -> Step 4 -> Create
+    fireEvent.click(screen.getByRole("checkbox", { name: /パスワードマネージャー/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
 
@@ -44,10 +74,35 @@ describe("SetupWizards contract & Japanese ID regression tests", () => {
     expect(profile.id).toBe("default");
     expect(profile.name).toBe("大切なファイル");
     expect(profile.targets[0]?.selection.paths).toContain("/home/user/Documents");
-    expect(password).toBe("strong-passphrase");
+    expect(profile.targets[0]?.selection.exclude).toEqual(["*.tmp", "**/*.log"]);
+    expect(profile.targets[0]?.selection.respectGitignore).toBe(true);
+    expect(profile.targets[0]?.schedule).toBe("daily");
+    expect(profile.targets[0]?.retention.keepLast).toBe(7);
+    expect(profile.targets[0]?.retention.keepDaily).toBe(30);
+    expect(password.length).toBe(20);
   });
 
-  it("emits backend-compatible repo_path for local existing destinations", () => {
+  it("blocks proceeding when destination folder is the same as or inside a backup source folder", () => {
+    // Arrange
+    render(
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
+    );
+
+    // Step 0 -> Step 1 -> Step 2
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Act: enter a destination inside /home/user/Documents (selected by default)
+    const destInput = screen.getByPlaceholderText("例：/var/backups/kura/personal");
+    fireEvent.change(destInput, { target: { value: "/home/user/Documents/backup" } });
+
+    // Assert
+    expect(screen.getByRole("alert")).toBeTruthy();
+    const nextBtn = screen.getByRole("button", { name: /次へ/ });
+    expect(nextBtn.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("emits backend-compatible repo_path and displays updated read_write label in ConnectExistingDialog", () => {
     // Arrange
     const onComplete = vi.fn();
     render(
@@ -68,7 +123,8 @@ describe("SetupWizards contract & Japanese ID regression tests", () => {
       fireEvent.input(pwInput, { target: { value: "existing-secret" } });
     }
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    fireEvent.click(screen.getByRole("button", { name: /この保存先をつなぐ/ }));
+    expect(screen.getByText("復元とバックアップ（書き込みも許可）")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /このバックアップを読み込む/ }));
 
     // Assert
     expect(onComplete).toHaveBeenCalledTimes(1);

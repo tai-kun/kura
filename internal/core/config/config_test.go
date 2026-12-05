@@ -108,3 +108,53 @@ func TestBuildScheduleJobsGeneratesBackupPruneCheckForReadWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateProfileRejectsDestinationInsideSource(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		name     string
+		source   string
+		repoPath string
+	}{
+		{name: "same folder", source: "/home/user/Documents", repoPath: "/home/user/Documents"},
+		{name: "subfolder of source", source: "/home/user/Documents", repoPath: "/home/user/Documents/kura-backup"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := domain.Profile{
+				ID:      "docs",
+				Name:    "Documents",
+				Enabled: true,
+				Targets: []domain.TargetConfig{
+					{
+						ID:      "local",
+						Type:    "local",
+						Primary: true,
+						Mode:    domain.TargetModeReadWrite,
+						Enabled: true,
+						Options: map[string]any{"repo_path": tc.repoPath},
+						Selection: domain.SelectionConfig{
+							Paths: []string{tc.source},
+						},
+						Retention: domain.RetentionConfig{
+							KeepLast:     5,
+							MinKeepGuard: 1,
+						},
+					},
+				},
+			}
+
+			// Act
+			err := ValidateProfile(p, nil)
+
+			// Assert
+			if err == nil {
+				t.Fatalf("expected validation error when destination %q is inside source %q", tc.repoPath, tc.source)
+			}
+			if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+				t.Fatalf("expected ErrCodeConfigInvalid, got %v", err)
+			}
+		})
+	}
+}

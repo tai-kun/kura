@@ -22,9 +22,9 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
 
     // Assert
     expect(screen.getByText("まだバックアップ設定がありません")).toBeTruthy();
-    expect(screen.getByText("守るフォルダを選ぶ")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /はじめての設定をつくる/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /作成済みの保存先をつなぐ/ })).toBeTruthy();
+    expect(screen.getByText("対象のフォルダーを選ぶ")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /バックアップの設定/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /既存のバックアップを読み込む/ })).toBeTruthy();
   });
 
   it("switches language live between ja and en without reload", async () => {
@@ -45,24 +45,28 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
   it("walks through the Timeshift-style horizontal stepper wizard with selectable folders and field help", async () => {
     // Arrange
     await renderApp();
-    fireEvent.click(screen.getByRole("button", { name: /はじめての設定をつくる/ }));
+    fireEvent.click(screen.getByRole("button", { name: /バックアップの設定/ }));
 
     // Assert Step 1 (Name) + Help popover
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("はじめてのバックアップ設定")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "バックアップの設定" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "設定の名前のヘルプ" }));
     expect(screen.getByText("設定の名前とは")).toBeTruthy();
 
-    // Act: Move to Step 2 (Selectable folders)
+    // Act: Move to Step 2 (Target folders, exclusions, .gitignore, priority disclosure)
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    expect(screen.getByText("よく使われるフォルダから選択")).toBeTruthy();
+    expect(screen.getByText("よく使われるフォルダーから選択")).toBeTruthy();
     expect(screen.getByText("ドキュメント")).toBeTruthy();
     expect(screen.getByText("写真")).toBeTruthy();
+    expect(screen.getByPlaceholderText("例：/home/user/Work")).toBeTruthy();
+    expect(screen.getByText(/glob パターンは使用できません/)).toBeTruthy();
+    expect(screen.getByText(/除外パターンを入力/)).toBeTruthy();
+    expect(screen.getByText(".gitignore のルールに従う")).toBeTruthy();
 
-    // Act: Move to Step 3 (Destination + Drive connection check)
+    // Act: Move to Step 3 (Destination + optional mount check)
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    expect(screen.getByText("バックアップの保存先フォルダパスを入力")).toBeTruthy();
-    expect(screen.getByText("外付けドライブの接続確認パスを入力（任意）")).toBeTruthy();
+    expect(screen.getByText("バックアップの保存先フォルダーパスを入力")).toBeTruthy();
+    expect(screen.getByText(/接続確認パス/)).toBeTruthy();
   });
 
   it("supports progressive disclosure in History & Diagnostics filters", async () => {
