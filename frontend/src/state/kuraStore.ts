@@ -226,6 +226,9 @@ export function setStoreMounts(mounts: ActiveMount[]): void {
 }
 
 export function changeStoreLanguage(lang: Language): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = lang;
+  }
   updateSnapshot((prev) => ({
     ...prev,
     lang,

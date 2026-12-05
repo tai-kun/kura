@@ -2,6 +2,30 @@ interface IconProps {
   size?: number;
 }
 
+const STROKE = 1.5;
+
+export function KuraMarkIcon({ size = 18 }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M3 10h18" />
+      <path d="M9 10v10" />
+      <path d="M15 10v10" />
+      <circle cx="12" cy="7" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function DashboardIcon({ size = 16 }: IconProps) {
   return (
     <svg
@@ -10,7 +34,9 @@ export function DashboardIcon({ size = 16 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <rect x="3" y="3" width="7" height="9" rx="1.5" />
@@ -29,7 +55,9 @@ export function RestoreIcon({ size = 16 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
@@ -47,7 +75,9 @@ export function ProfilesIcon({ size = 16 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
@@ -63,7 +93,9 @@ export function DiagnosticsIcon({ size = 16 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
@@ -71,15 +103,7 @@ export function DiagnosticsIcon({ size = 16 }: IconProps) {
   );
 }
 
-export function PlayIcon({ size = 14 }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <polygon points="6 4 20 12 6 20 6 4" />
-    </svg>
-  );
-}
-
-export function PlusIcon({ size = 14 }: IconProps) {
+export function PlayIcon({ size = 16 }: IconProps) {
   return (
     <svg
       width={size}
@@ -87,7 +111,27 @@ export function PlusIcon({ size = 14 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polygon points="7 4 19 12 7 20 7 4" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ size = 16 }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M12 5v14M5 12h14" />
@@ -95,7 +139,7 @@ export function PlusIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function LinkIcon({ size = 14 }: IconProps) {
+export function LinkIcon({ size = 16 }: IconProps) {
   return (
     <svg
       width={size}
@@ -103,7 +147,9 @@ export function LinkIcon({ size = 14 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
@@ -112,7 +158,7 @@ export function LinkIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function ChevronIcon({ size = 14 }: IconProps) {
+export function ChevronIcon({ size = 16 }: IconProps) {
   return (
     <svg
       width={size}
@@ -120,7 +166,9 @@ export function ChevronIcon({ size = 14 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="m6 9 6 6 6-6" />
@@ -128,7 +176,7 @@ export function ChevronIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function EmptyBoxIcon({ size = 40 }: IconProps) {
+export function EmptyBoxIcon({ size = 32 }: IconProps) {
   return (
     <svg
       width={size}
@@ -136,7 +184,9 @@ export function EmptyBoxIcon({ size = 40 }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth={STROKE}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
