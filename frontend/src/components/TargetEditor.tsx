@@ -3,6 +3,13 @@ import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
 import { Textarea } from "@ui-sdk/react/textarea";
+import { useState } from "react";
+import {
+  INPUT_LIMITS,
+  parseConfigLines,
+  validateLineItems,
+  validateTextareaRawSize,
+} from "../lib/limits";
 import { isSameOrSubpath } from "../lib/passwordGenerator";
 import type { Language, TargetConfig } from "../types/kura";
 import { FieldHelp } from "./FieldHelp";
@@ -31,13 +38,6 @@ function parseNonNegativeInt(raw: string, max: number): number {
 function stringOption(options: TargetConfig["options"], key: string): string {
   const val = options[key];
   return typeof val === "string" ? val : "";
-}
-
-function parseLines(text: string): Array<string> {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 export function getTargetValidationError(
@@ -79,6 +79,40 @@ export function getTargetValidationError(
     }
   }
 
+  const pathsErr = validateLineItems(
+    effectiveSelection.paths,
+    INPUT_LIMITS.selectionPathsMaxCount,
+    INPUT_LIMITS.pathMaxLen,
+    "対象のフォルダー",
+    "Target folders",
+    lang,
+  );
+  if (pathsErr) {
+    return pathsErr;
+  }
+  const excludeErr = validateLineItems(
+    effectiveSelection.exclude,
+    INPUT_LIMITS.excludePatternsMaxCount,
+    INPUT_LIMITS.patternMaxLen,
+    "除外パターン",
+    "Exclusion patterns",
+    lang,
+  );
+  if (excludeErr) {
+    return excludeErr;
+  }
+  const includeErr = validateLineItems(
+    effectiveSelection.include,
+    INPUT_LIMITS.includePatternsMaxCount,
+    INPUT_LIMITS.patternMaxLen,
+    "強制対象パターン",
+    "Force-include patterns",
+    lang,
+  );
+  if (includeErr) {
+    return includeErr;
+  }
+
   const totalRetention =
     effectiveRetention.keepLast +
     effectiveRetention.keepDaily +
@@ -102,8 +136,33 @@ export function TargetEditor(props: {
   onChange: (next: TargetConfig) => void;
   onSave?: () => void;
   onReset?: () => void;
+  onSaveDefaultExclude?: (patterns: ReadonlyArray<string>) => void;
 }) {
-  const { target, primary, lang, isDirty = false, onChange, onSave, onReset } = props;
+  const {
+    target,
+    primary,
+    lang,
+    isDirty = false,
+    onChange,
+    onSave,
+    onReset,
+    onSaveDefaultExclude,
+  } = props;
+  const [savedDefault, setSavedDefault] = useState(false);
+  const [syncKey, setSyncKey] = useState(`${target.id}:${String(isDirty)}`);
+  const [pathsText, setPathsText] = useState(target.selection.paths.join("\n"));
+  const [excludeText, setExcludeText] = useState(target.selection.exclude.join("\n"));
+  const [includeText, setIncludeText] = useState(target.selection.include.join("\n"));
+
+  const currentSyncKey = `${target.id}:${String(isDirty)}`;
+  if (currentSyncKey !== syncKey) {
+    setSyncKey(currentSyncKey);
+    if (!isDirty) {
+      setPathsText(target.selection.paths.join("\n"));
+      setExcludeText(target.selection.exclude.join("\n"));
+      setIncludeText(target.selection.include.join("\n"));
+    }
+  }
   const isJa = lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
@@ -118,7 +177,29 @@ export function TargetEditor(props: {
   const rcloneRemote = stringOption(target.options, "rclone_remote");
   const repoSubpath = stringOption(target.options, "repo_subpath");
 
-  const validationError = getTargetValidationError(target, primary, lang);
+  const rawSizeError =
+    validateTextareaRawSize(
+      pathsText,
+      INPUT_LIMITS.pathsTextMaxLen,
+      "対象のフォルダー",
+      "Target folders",
+      lang,
+    ) ??
+    validateTextareaRawSize(
+      excludeText,
+      INPUT_LIMITS.patternsTextMaxLen,
+      "除外パターン",
+      "Exclusion patterns",
+      lang,
+    ) ??
+    validateTextareaRawSize(
+      includeText,
+      INPUT_LIMITS.patternsTextMaxLen,
+      "強制対象パターン",
+      "Force-include patterns",
+      lang,
+    );
+  const validationError = rawSizeError ?? getTargetValidationError(target, primary, lang);
 
   const updateOption = (key: string, value: string) => {
     onChange({
@@ -139,6 +220,7 @@ export function TargetEditor(props: {
             <Field>
               <FieldLabel>{ui("保存先フォルダーパス", "Destination folder path")}</FieldLabel>
               <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
                 value={repoPath}
                 onChange={(e) => updateOption("repo_path", e.target.value)}
                 placeholder={ui(
@@ -150,6 +232,7 @@ export function TargetEditor(props: {
             <Field>
               <FieldLabel>{ui("接続確認パス（任意）", "Mount check path (optional)")}</FieldLabel>
               <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
                 value={mountPoint}
                 onChange={(e) => updateOption("mount_point", e.target.value)}
                 placeholder={ui("例：/mnt/backup（不要なら空欄）", "e.g. /mnt/backup (optional)")}
@@ -163,6 +246,7 @@ export function TargetEditor(props: {
                 {ui("Google ドライブ上の保存先フォルダー", "Google Drive folder path")}
               </FieldLabel>
               <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
                 value={repoSubpath}
                 onChange={(e) => updateOption("repo_subpath", e.target.value)}
                 placeholder={ui("例：KuraBackups/personal", "e.g. KuraBackups/personal")}
@@ -171,6 +255,7 @@ export function TargetEditor(props: {
             <Field>
               <FieldLabel>{ui("rclone リモート名", "rclone remote name")}</FieldLabel>
               <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
                 value={rcloneRemote}
                 onChange={(e) => updateOption("rclone_remote", e.target.value)}
                 placeholder={ui("例：kura-gdrive", "e.g. kura-gdrive")}
@@ -211,26 +296,35 @@ export function TargetEditor(props: {
               <span className="field-label-row">
                 <FieldLabel>
                   {ui(
-                    "対象のフォルダー（1行に1つ・glob パターン不可）",
+                    "対象のフォルダー（1行に1つ・glob 不可・# 始まりはコメント）",
                     "Target folders (one per line, exact paths)",
                   )}
                 </FieldLabel>
               </span>
               <Textarea
                 rows={3}
+                maxLength={INPUT_LIMITS.pathsTextMaxLen}
                 aria-label={`${target.id} ${ui("対象のフォルダー", "Target folders")}`}
-                value={target.selection.paths.join("\n")}
-                onChange={(e) =>
+                value={pathsText}
+                onChange={(e) => {
+                  setPathsText(e.target.value);
                   onChange({
                     ...target,
                     selection: {
                       ...target.selection,
-                      paths: parseLines(e.target.value),
+                      paths: parseConfigLines(e.target.value),
                     },
-                  })
-                }
+                  });
+                }}
                 placeholder={ui("例：/home/user/Documents", "e.g. /home/user/Documents")}
               />
+              <div className="field-meta-row">
+                <span
+                  className={`field-count${target.selection.paths.length > INPUT_LIMITS.selectionPathsMaxCount ? " over" : ""}`}
+                >
+                  {target.selection.paths.length} / {INPUT_LIMITS.selectionPathsMaxCount}
+                </span>
+              </div>
             </Field>
 
             <div className="grid-2">
@@ -238,7 +332,7 @@ export function TargetEditor(props: {
                 <span className="field-label-row">
                   <FieldLabel>
                     {ui(
-                      "除外パターン（1行に1つ・glob 対応）",
+                      "除外パターン（1行に1つ・glob 対応・# 始まりはコメント）",
                       "Exclusion patterns (one per line, glob)",
                     )}
                   </FieldLabel>
@@ -254,19 +348,46 @@ export function TargetEditor(props: {
                 </span>
                 <Textarea
                   rows={3}
+                  maxLength={INPUT_LIMITS.patternsTextMaxLen}
                   aria-label={`${target.id} ${ui("除外パターン", "Exclusion patterns")}`}
-                  value={target.selection.exclude.join("\n")}
-                  onChange={(e) =>
+                  value={excludeText}
+                  onChange={(e) => {
+                    setSavedDefault(false);
+                    setExcludeText(e.target.value);
                     onChange({
                       ...target,
                       selection: {
                         ...target.selection,
-                        exclude: parseLines(e.target.value),
+                        exclude: parseConfigLines(e.target.value),
                       },
-                    })
-                  }
+                    });
+                  }}
                   placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
                 />
+                <div className="field-meta-row">
+                  <span
+                    className={`field-count${target.selection.exclude.length > INPUT_LIMITS.excludePatternsMaxCount ? " over" : ""}`}
+                  >
+                    {target.selection.exclude.length} / {INPUT_LIMITS.excludePatternsMaxCount}
+                  </span>
+                  {onSaveDefaultExclude && (
+                    <Button
+                      type="button"
+                      className="btn-compact"
+                      disabled={
+                        target.selection.exclude.length > INPUT_LIMITS.excludePatternsMaxCount
+                      }
+                      onClick={() => {
+                        onSaveDefaultExclude(target.selection.exclude);
+                        setSavedDefault(true);
+                      }}
+                    >
+                      {savedDefault
+                        ? ui("既定値として保存しました", "Saved as default")
+                        : ui("既定値として保存", "Save as default")}
+                    </Button>
+                  )}
+                </div>
               </Field>
 
               <Field>
@@ -289,17 +410,19 @@ export function TargetEditor(props: {
                 </span>
                 <Textarea
                   rows={3}
+                  maxLength={INPUT_LIMITS.patternsTextMaxLen}
                   aria-label={`${target.id} ${ui("強制対象パターン", "Force-include patterns")}`}
-                  value={target.selection.include.join("\n")}
-                  onChange={(e) =>
+                  value={includeText}
+                  onChange={(e) => {
+                    setIncludeText(e.target.value);
                     onChange({
                       ...target,
                       selection: {
                         ...target.selection,
-                        include: parseLines(e.target.value),
+                        include: parseConfigLines(e.target.value),
                       },
-                    })
-                  }
+                    });
+                  }}
                   placeholder={ui("例：**/.env", "e.g. **/.env")}
                 />
               </Field>
@@ -384,6 +507,7 @@ export function TargetEditor(props: {
               {ui("カスタムスケジュール（OnCalendar 書式）", "Custom schedule (OnCalendar)")}
             </FieldLabel>
             <Input
+              maxLength={INPUT_LIMITS.scheduleMaxLen}
               value={target.schedule}
               onChange={(e) => onChange({ ...target, schedule: e.target.value })}
               placeholder={ui("例：*-*-* 03:00:00", "e.g. *-*-* 03:00:00")}
@@ -500,9 +624,14 @@ export function TargetEditor(props: {
       {onSave && (
         <div className="target-editor-footer">
           <span className="field-hint" style={{ margin: 0 }}>
-            {isDirty
-              ? ui("未保存の変更があります。", "You have unsaved changes.")
-              : ui("変更すると保存できます。", "Edit fields above to save.")}
+            {validationError
+              ? ui(
+                  "上のエラーを修正してから保存してください。",
+                  "Fix the error above before saving.",
+                )
+              : isDirty
+                ? ui("未保存の変更があります。", "You have unsaved changes.")
+                : ui("変更すると保存できます。", "Edit fields above to save.")}
           </span>
           <div className="row-compact">
             {onReset && (

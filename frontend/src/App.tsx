@@ -36,11 +36,6 @@ import {
   ProgressTrack,
   ProgressValue,
 } from "@ui-sdk/react/progress";
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
@@ -48,6 +43,7 @@ import { createSecondaryTarget, embeddedCatalogs, kuraApi } from "./api/kura";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { TargetEditor } from "./components/TargetEditor";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
+import { INPUT_LIMITS } from "./lib/limits";
 import { FieldHelp } from "./components/FieldHelp";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import {
@@ -65,9 +61,11 @@ import {
 import { VirtualList } from "./components/VirtualList";
 import {
   changeStoreLanguage,
+  changeStoreTheme,
   getInitialLoadPromise,
   getKuraSnapshot,
   refreshKuraData,
+  saveStoreDefaultExcludePatterns,
   setStoreBanner,
   setStoreMounts,
   setStoreProfiles,
@@ -151,6 +149,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [showConnectWizard, setShowConnectWizard] = useState(false);
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<Profile | null>(null);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
+    profile: Profile;
+    targetId: string;
+    label: string;
+  } | null>(null);
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [draftProfile, setDraftProfile] = useState<Profile | null>(null);
@@ -304,19 +307,28 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       primary?: Profile["targets"][0],
     ) => Profile["targets"][0],
   ) => {
-    const primary = profile.targets.find((tgt) => tgt.primary);
-    const updatedProfile: Profile = {
-      ...profile,
-      targets: profile.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
+    const persisted = store.profiles.find((p) => p.id === profile.id) ?? profile;
+    const primary = persisted.targets.find((tgt) => tgt.primary);
+    const updatedPersisted: Profile = {
+      ...persisted,
+      targets: persisted.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
     };
-    const nextList = store.profiles.map((p) => (p.id === updatedProfile.id ? updatedProfile : p));
-    if (draftProfile && draftProfile.id === updatedProfile.id) {
-      setDraftProfile(updatedProfile);
+    const nextList = store.profiles.map((p) =>
+      p.id === updatedPersisted.id ? updatedPersisted : p,
+    );
+    if (draftProfile && draftProfile.id === updatedPersisted.id) {
+      const draftPrimary = draftProfile.targets.find((tgt) => tgt.primary);
+      setDraftProfile({
+        ...draftProfile,
+        targets: draftProfile.targets.map((tgt) =>
+          tgt.id === targetId ? mutate(tgt, draftPrimary) : tgt,
+        ),
+      });
     }
     startTransition(async () => {
       applyOptimisticProfiles(nextList);
       try {
-        await kuraApi.profile.save(updatedProfile, "", false);
+        await kuraApi.profile.save(updatedPersisted, "", false);
         setStoreProfiles(nextList);
       } catch (error) {
         setStoreBanner(formatActionError(error));
@@ -436,19 +448,37 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           </TabsList>
         </div>
 
-        <SegmentedControl
-          aria-label="Language"
-          value={store.lang}
-          onValueChange={(val) => {
-            if (val === "ja" || val === "en") {
-              changeStoreLanguage(val);
-            }
-          }}
-        >
-          <SegmentedControlIndicator />
-          <SegmentedControlItem value="ja">日本語</SegmentedControlItem>
-          <SegmentedControlItem value="en">EN</SegmentedControlItem>
-        </SegmentedControl>
+        <div className="top-nav-controls">
+          <select
+            className="native-select"
+            aria-label={ui("テーマ", "Theme")}
+            value={store.theme}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "system" || val === "light" || val === "dark") {
+                changeStoreTheme(val);
+              }
+            }}
+          >
+            <option value="system">{ui("システム（既定）", "System (Default)")}</option>
+            <option value="light">{ui("ライト", "Light")}</option>
+            <option value="dark">{ui("ダーク", "Dark")}</option>
+          </select>
+          <select
+            className="native-select"
+            aria-label={ui("言語", "Language")}
+            value={store.lang}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "ja" || val === "en") {
+                changeStoreLanguage(val);
+              }
+            }}
+          >
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+          </select>
+        </div>
       </header>
 
       <main className="main-content" aria-busy={isPending}>
@@ -463,113 +493,115 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           )}
 
           <TabsPanel value="dashboard">
-            {optimisticProfiles.length === 0 ? (
-              <div className="card empty-state">
-                <EmptyBoxIcon />
-                <h3>{t("dashboard.no_profiles")}</h3>
-                <p>{t("app.tagline")}</p>
-                <div className="onboarding-steps">
-                  <div className="onboarding-step">
-                    <span className="onboarding-step-num">STEP 1</span>
-                    <strong>{ui("対象のフォルダーを選ぶ", "Pick folders to back up")}</strong>
-                    <span>
-                      {ui(
-                        "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
-                        "Select Documents, Pictures, or any custom folder you want to protect.",
-                      )}
-                    </span>
+            <div className="dashboard-scroll">
+              {optimisticProfiles.length === 0 ? (
+                <div className="card empty-state">
+                  <EmptyBoxIcon />
+                  <h3>{t("dashboard.no_profiles")}</h3>
+                  <p>{t("app.tagline")}</p>
+                  <div className="onboarding-steps">
+                    <div className="onboarding-step">
+                      <span className="onboarding-step-num">STEP 1</span>
+                      <strong>{ui("対象のフォルダーを選ぶ", "Pick folders to back up")}</strong>
+                      <span>
+                        {ui(
+                          "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
+                          "Select Documents, Pictures, or any custom folder you want to protect.",
+                        )}
+                      </span>
+                    </div>
+                    <div className="onboarding-step">
+                      <span className="onboarding-step-num">STEP 2</span>
+                      <strong>
+                        {ui("保存先とパスワードを決める", "Choose destination & password")}
+                      </strong>
+                      <span>
+                        {ui(
+                          "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
+                          "Pick an external drive or cloud storage and set your encryption password.",
+                        )}
+                      </span>
+                    </div>
+                    <div className="onboarding-step">
+                      <span className="onboarding-step-num">STEP 3</span>
+                      <strong>{ui("あとは自動でおまかせ", "Automatic encrypted backups")}</strong>
+                      <span>
+                        {ui(
+                          "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
+                          "Run anytime from Home and restore individual files whenever needed.",
+                        )}
+                      </span>
+                    </div>
                   </div>
-                  <div className="onboarding-step">
-                    <span className="onboarding-step-num">STEP 2</span>
-                    <strong>
-                      {ui("保存先とパスワードを決める", "Choose destination & password")}
-                    </strong>
-                    <span>
-                      {ui(
-                        "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
-                        "Pick an external drive or cloud storage and set your encryption password.",
-                      )}
-                    </span>
-                  </div>
-                  <div className="onboarding-step">
-                    <span className="onboarding-step-num">STEP 3</span>
-                    <strong>{ui("あとは自動でおまかせ", "Automatic encrypted backups")}</strong>
-                    <span>
-                      {ui(
-                        "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
-                        "Run anytime from Home and restore individual files whenever needed.",
-                      )}
-                    </span>
+                  <div className="row">
+                    <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
+                      <PlusIcon />
+                      {t("dashboard.setup_wizard")}
+                    </Button>
+                    <Button onClick={() => setShowConnectWizard(true)}>
+                      <LinkIcon />
+                      {t("profiles.connect_existing")}
+                    </Button>
                   </div>
                 </div>
-                <div className="row">
-                  <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                    <PlusIcon /> {t("dashboard.setup_wizard")}
-                  </Button>
-                  <Button onClick={() => setShowConnectWizard(true)}>
-                    <LinkIcon /> {t("profiles.connect_existing")}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="vault-summary" aria-label={t("nav.dashboard")}>
-                  <div className="stat-card">
-                    <span className="stat-label">{t("nav.profiles")}</span>
-                    <span className="stat-value accent">{optimisticProfiles.length}</span>
-                    <span className="stat-meta">
-                      {optimisticProfiles.reduce((acc, p) => acc + p.targets.length, 0)}{" "}
-                      {store.lang === "ja" ? "保存先" : "destinations"}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">
-                      {store.lang === "ja" ? "保護データ量" : "Protected data"}
-                    </span>
-                    <span className="stat-value">
-                      {formatBytes(
-                        store.runs.reduce((max, r) => Math.max(max, r.bytesProcessed), 0),
-                      )}
-                    </span>
-                    <span className="stat-meta">
-                      +{formatBytes(store.runs[0]?.bytesAdded ?? 0)}{" "}
-                      {store.lang === "ja" ? "直近増分" : "latest delta"}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">
-                      {store.lang === "ja" ? "直近の実行" : "Latest run"}
-                    </span>
-                    <span className="stat-value">
-                      {store.runs[0]
-                        ? store.runs[0].status === "success"
+              ) : (
+                <>
+                  <div className="vault-summary" aria-label={t("nav.dashboard")}>
+                    <div className="stat-card">
+                      <span className="stat-label">{t("nav.profiles")}</span>
+                      <span className="stat-value accent">{optimisticProfiles.length}</span>
+                      <span className="stat-meta">
+                        {optimisticProfiles.reduce((acc, p) => acc + p.targets.length, 0)}{" "}
+                        {store.lang === "ja" ? "保存先" : "destinations"}
+                      </span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">
+                        {store.lang === "ja" ? "保護データ量" : "Protected data"}
+                      </span>
+                      <span className="stat-value">
+                        {formatBytes(
+                          store.runs.reduce((max, r) => Math.max(max, r.bytesProcessed), 0),
+                        )}
+                      </span>
+                      <span className="stat-meta">
+                        +{formatBytes(store.runs[0]?.bytesAdded ?? 0)}{" "}
+                        {store.lang === "ja" ? "直近増分" : "latest delta"}
+                      </span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">
+                        {store.lang === "ja" ? "直近の実行" : "Latest run"}
+                      </span>
+                      <span className="stat-value">
+                        {store.runs[0]
+                          ? store.runs[0].status === "success"
+                            ? store.lang === "ja"
+                              ? "正常"
+                              : "Healthy"
+                            : store.runs[0].status
+                          : t("dashboard.never")}
+                      </span>
+                      <span className="stat-meta">
+                        {formatDateTime(store.runs[0]?.startedAt, store.lang)}
+                      </span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">
+                        {store.lang === "ja" ? "耐量子 TLS" : "Post-quantum TLS"}
+                      </span>
+                      <span className="stat-value">
+                        {store.health?.rclone.pqTlsReady
                           ? store.lang === "ja"
-                            ? "正常"
-                            : "Healthy"
-                          : store.runs[0].status
-                        : t("dashboard.never")}
-                    </span>
-                    <span className="stat-meta">
-                      {formatDateTime(store.runs[0]?.startedAt, store.lang)}
-                    </span>
+                            ? "対応"
+                            : "Ready"
+                          : "—"}
+                      </span>
+                      <span className="stat-meta mono">
+                        {store.health?.rclone.goVersion || "rclone"}
+                      </span>
+                    </div>
                   </div>
-                  <div className="stat-card">
-                    <span className="stat-label">
-                      {store.lang === "ja" ? "耐量子 TLS" : "Post-quantum TLS"}
-                    </span>
-                    <span className="stat-value">
-                      {store.health?.rclone.pqTlsReady
-                        ? store.lang === "ja"
-                          ? "対応"
-                          : "Ready"
-                        : "—"}
-                    </span>
-                    <span className="stat-meta mono">
-                      {store.health?.rclone.goVersion || "rclone"}
-                    </span>
-                  </div>
-                </div>
-                <div className="dashboard-scroll">
                   <div className="grid-2">
                     {optimisticProfiles.map((profile) => {
                       const visibleTargets = profile.targets.filter(
@@ -628,7 +660,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                       })
                                     }
                                   >
-                                    <PlayIcon /> {t("dashboard.run_now")}
+                                    <PlayIcon />
+                                    {t("dashboard.run_now")}
                                   </Button>
                                 </div>
                                 <div className="target-meta">
@@ -673,9 +706,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       );
                     })}
                   </div>
-                </div>
-              </>
-            )}
+                </>
+              )}
+            </div>
           </TabsPanel>
 
           <TabsPanel value="restore">
@@ -757,7 +790,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     })
                   }
                 >
-                  <RestoreIcon /> {t("restore.select_snapshot")}
+                  <RestoreIcon />
+                  {t("restore.select_snapshot")}
                 </Button>
                 {store.health?.fuse.supported && (
                   <Button
@@ -893,6 +927,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     <div className="stack">
                       <Input
                         aria-label={ui("ファイル名で絞り込み", "Filter files")}
+                        maxLength={INPUT_LIMITS.patternMaxLen}
                         placeholder={ui("ファイル名で絞り込み", "Filter files")}
                         value={fileFilter}
                         onChange={(e) => setFileFilter(e.target.value)}
@@ -1006,10 +1041,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               <aside className="card stack sidebar-pane">
                 <div className="sidebar-actions">
                   <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                    <PlusIcon /> {t("profiles.new")}
+                    <PlusIcon />
+                    {t("profiles.new")}
                   </Button>
                   <Button onClick={() => setShowConnectWizard(true)}>
-                    <LinkIcon /> {t("profiles.connect_existing")}
+                    <LinkIcon />
+                    {t("profiles.connect_existing")}
                   </Button>
                 </div>
                 {optimisticProfiles.length === 0 ? (
@@ -1097,16 +1134,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                       {!tgt.primary && (
                                         <Button
                                           className="btn-danger"
-                                          onClick={() => {
-                                            const updated: Profile = {
-                                              ...activeProfile,
-                                              targets: activeProfile.targets.filter(
-                                                (x) => x.id !== tgt.id,
-                                              ),
-                                            };
-                                            handleSaveProfileOptimistic(updated, "", false);
-                                            setDraftProfile(null);
-                                          }}
+                                          onClick={() =>
+                                            setConfirmDeleteTarget({
+                                              profile: activeProfile,
+                                              targetId: tgt.id,
+                                              label: t(`provider.${tgt.type}.name`),
+                                            })
+                                          }
                                         >
                                           {ui("この保存先を削除", "Remove")}
                                         </Button>
@@ -1254,12 +1288,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                   <Collapsible>
                                     <div className="disclosure-bar">
                                       <CollapsibleTrigger className="disclosure-trigger">
+                                        <ChevronIcon />
                                         <span>
                                           {ui("詳細設定を編集", "Edit settings")} ·{" "}
                                           {ui("自動実行", "Schedule")}:{" "}
                                           {formatSchedule(tgt.schedule, store.lang)}
                                         </span>
-                                        <ChevronIcon />
                                       </CollapsibleTrigger>
                                       <span className="disclosure-retention">
                                         {ui("保存期間", "Retention")}:{" "}
@@ -1272,6 +1306,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                     <CollapsiblePanel>
                                       <TargetEditor
                                         target={tgt}
+                                        onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
                                         primary={primaryTarget}
                                         lang={store.lang}
                                         isDirty={targetDirty}
@@ -1351,7 +1386,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                       setDraftProfile(null);
                                     }}
                                   >
-                                    <PlusIcon /> {ui("Google ドライブを追加", "Add Google Drive")}
+                                    <PlusIcon />
+                                    {ui("Google ドライブを追加", "Add Google Drive")}
                                   </Button>
                                 )}
                               </div>
@@ -1382,7 +1418,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     <EmptyBoxIcon />
                     <h3>{t("dashboard.no_profiles")}</h3>
                     <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                      <PlusIcon /> {t("dashboard.setup_wizard")}
+                      <PlusIcon />
+                      {t("dashboard.setup_wizard")}
                     </Button>
                   </div>
                 )}
@@ -1397,7 +1434,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
                   {store.health && (
                     <div className="table-scroll">
-                      <table>
+                      <table className="kv-table">
                         <tbody>
                           <tr>
                             <td>restic</td>
@@ -1459,7 +1496,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   </span>
                   <Field>
                     <FieldLabel>{ui("保存先のファイルパス", "Output ZIP path")}</FieldLabel>
-                    <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+                    <Input
+                      maxLength={INPUT_LIMITS.pathMaxLen}
+                      value={diagOutPath}
+                      onChange={(e) => setDiagOutPath(e.target.value)}
+                    />
                   </Field>
                   <label className="toggle-label">
                     <Checkbox
@@ -1509,6 +1550,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
                     <CollapsibleTrigger className="filters-trigger">
                       <span>{ui("絞り込み", "Filters")}</span>
+                      {(logStatusFilter || logOpFilter) && (
+                        <span className="badge ok">
+                          {Number(Boolean(logStatusFilter)) + Number(Boolean(logOpFilter))}
+                        </span>
+                      )}
                       <ChevronIcon />
                     </CollapsibleTrigger>
                   </div>
@@ -1722,8 +1768,61 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </AlertDialogContent>
       </AlertDialog>
 
+      <AlertDialog
+        open={confirmDeleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setConfirmDeleteTarget(null);
+          }
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>{ui("予備の保存先を削除", "Remove destination")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {confirmDeleteTarget
+              ? ui(
+                  `保存先「${confirmDeleteTarget.label}」をこの設定から削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
+                  `Remove destination "${confirmDeleteTarget.label}" from this plan? Existing backup data will not be erased.`,
+                )
+              : ""}
+          </AlertDialogDescription>
+          <div className="dialog-actions">
+            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="solid"
+              className="btn-danger-solid"
+              value="confirm"
+              onClick={() => {
+                if (confirmDeleteTarget) {
+                  const persisted =
+                    store.profiles.find((p) => p.id === confirmDeleteTarget.profile.id) ??
+                    confirmDeleteTarget.profile;
+                  handleSaveProfileOptimistic(
+                    {
+                      ...persisted,
+                      targets: persisted.targets.filter(
+                        (x) => x.id !== confirmDeleteTarget.targetId,
+                      ),
+                    },
+                    "",
+                    false,
+                  );
+                  setDraftProfile(null);
+                  setConfirmDeleteTarget(null);
+                }
+              }}
+            >
+              {ui("この保存先を削除", "Remove")}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <FirstRunWizardDialog
         open={showFirstRunWizard}
+        defaultExcludePatterns={store.defaultExcludePatterns}
+        onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
         onOpenChange={setShowFirstRunWizard}
         lang={store.lang}
         t={t}

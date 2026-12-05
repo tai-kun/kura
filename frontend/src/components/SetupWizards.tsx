@@ -12,14 +12,16 @@ import {
 } from "@ui-sdk/react/dialog";
 import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
-import {
-  PasswordInput,
-  PasswordInputControl,
-  PasswordInputToggle,
-} from "@ui-sdk/react/password-input";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Textarea } from "@ui-sdk/react/textarea";
 import { createDefaultProfile } from "../api/kura";
+import {
+  BUILTIN_DEFAULT_EXCLUDE_PATTERNS,
+  INPUT_LIMITS,
+  parseConfigLines,
+  validateLineItems,
+  validateTextareaRawSize,
+} from "../lib/limits";
 import {
   DEFAULT_PASSWORD_GEN_OPTIONS,
   generateStrongPassword,
@@ -28,7 +30,15 @@ import {
 import type { PasswordGenOptions } from "../lib/passwordGenerator";
 import type { Language, Profile, TargetMode } from "../types/kura";
 import { FieldHelp } from "./FieldHelp";
-import { CheckIcon, ChevronIcon, CopyIcon, KeyIcon, SlidersIcon } from "./Icons";
+import {
+  CheckIcon,
+  ChevronIcon,
+  CopyIcon,
+  EyeIcon,
+  EyeOffIcon,
+  KeyIcon,
+  SlidersIcon,
+} from "./Icons";
 
 interface StepperProps {
   steps: ReadonlyArray<string>;
@@ -78,8 +88,6 @@ const PRESET_FOLDERS = [
   { id: "proj", ja: "開発プロジェクト", en: "Projects", path: "/home/user/Projects" },
 ] as const;
 
-const DEFAULT_EXCLUDE_TEXT = "**/node_modules/\n**/*.tmp\n**/target/";
-
 type SchedulePreset = "hourly" | "daily" | "weekly" | "manual" | "custom";
 
 function parseNonNegativeInt(raw: string): number {
@@ -101,16 +109,23 @@ export function FirstRunWizardDialog(props: {
   onOpenChange: (open: boolean) => void;
   lang: Language;
   t: (k: string) => string;
+  defaultExcludePatterns?: ReadonlyArray<string>;
+  onSaveDefaultExclude?: (patterns: ReadonlyArray<string>) => void;
   onComplete: (profile: Profile, password: string) => void;
 }) {
   const isJa = props.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
+  const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "大切なファイル" : "Personal Backup");
   const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["/home/user/Documents"]);
   const [customPathsText, setCustomPathsText] = useState("");
-  const [excludeText, setExcludeText] = useState(DEFAULT_EXCLUDE_TEXT);
+  const initialExcludeText = (
+    props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS
+  ).join("\n");
+  const [excludeText, setExcludeText] = useState(initialExcludeText);
+  const [savedDefaultExclude, setSavedDefaultExclude] = useState(false);
   const [respectGitignore, setRespectGitignore] = useState(true);
   const [destinationType, setDestinationType] = useState<"local" | "gdrive">("local");
   const [repoPath, setRepoPath] = useState("/var/backups/kura/personal");
@@ -124,6 +139,7 @@ export function FirstRunWizardDialog(props: {
   const [keepWeekly, setKeepWeekly] = useState(8);
   const [keepMonthly, setKeepMonthly] = useState(12);
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [genOpen, setGenOpen] = useState(false);
@@ -138,18 +154,9 @@ export function FirstRunWizardDialog(props: {
     ui("確認", "Review"),
   ];
 
-  const allPaths = [
-    ...selectedPresets,
-    ...customPathsText
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean),
-  ];
+  const allPaths = [...selectedPresets, ...parseConfigLines(customPathsText)];
 
-  const excludePatterns = excludeText
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const excludePatterns = parseConfigLines(excludeText);
 
   const conflictingSource =
     destinationType === "local"
@@ -182,20 +189,65 @@ export function FirstRunWizardDialog(props: {
             ? ui("手動のみ", "Manual only")
             : customSchedule.trim();
 
+  const pathsLimitError =
+    validateTextareaRawSize(
+      customPathsText,
+      INPUT_LIMITS.pathsTextMaxLen,
+      "対象のフォルダー",
+      "Target folders",
+      props.lang,
+    ) ??
+    validateLineItems(
+      allPaths,
+      INPUT_LIMITS.selectionPathsMaxCount,
+      INPUT_LIMITS.pathMaxLen,
+      "対象のフォルダー",
+      "Target folders",
+      props.lang,
+    );
+  const excludeLimitError =
+    validateTextareaRawSize(
+      excludeText,
+      INPUT_LIMITS.patternsTextMaxLen,
+      "除外パターン",
+      "Exclusion patterns",
+      props.lang,
+    ) ??
+    validateLineItems(
+      excludePatterns,
+      INPUT_LIMITS.excludePatternsMaxCount,
+      INPUT_LIMITS.patternMaxLen,
+      "除外パターン",
+      "Exclusion patterns",
+      props.lang,
+    );
+
   const canProceed =
-    (step === 0 && name.trim().length > 0) ||
-    (step === 1 && allPaths.length > 0) ||
+    (step === 0 &&
+      name.trim().length > 0 &&
+      name.trim().length <= INPUT_LIMITS.profileNameMaxLen) ||
+    (step === 1 && allPaths.length > 0 && !pathsLimitError && !excludeLimitError) ||
     (step === 2 && isDestinationValid) ||
     (step === 3 && !hasRetentionError && !hasScheduleError) ||
     (step === 4 && confirmed && password.length >= 4) ||
     step === 5;
 
-  const handleClose = (open: boolean) => {
-    if (!open) {
+  if (props.open !== prevOpen) {
+    setPrevOpen(props.open);
+    if (props.open) {
       setStep(0);
+      setExcludeText((props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS).join("\n"));
+      setSavedDefaultExclude(false);
       setPassword("");
+      setShowPassword(false);
       setConfirmed(false);
       setCopied(false);
+      setGenOpen(false);
+    }
+  }
+
+  const handleClose = (open: boolean) => {
+    if (!open) {
       setGenOpen(false);
     }
     props.onOpenChange(open);
@@ -267,6 +319,7 @@ export function FirstRunWizardDialog(props: {
                 <Input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  maxLength={INPUT_LIMITS.profileNameMaxLen}
                   placeholder={ui("例：仕事用ドキュメント", "e.g. Work Documents")}
                 />
                 <p className="field-hint">
@@ -339,16 +392,29 @@ export function FirstRunWizardDialog(props: {
                   </span>
                   <Textarea
                     rows={2}
+                    maxLength={INPUT_LIMITS.pathsTextMaxLen}
                     value={customPathsText}
                     onChange={(e) => setCustomPathsText(e.target.value)}
                     placeholder={ui("例：/home/user/Work", "e.g. /home/user/Work")}
                   />
-                  <p className="field-hint">
-                    {ui(
-                      "※ フォルダーの実パスをそのまま入力してください（glob パターンは使用できません）。",
-                      "Enter exact folder paths only (glob patterns cannot be used here).",
-                    )}
-                  </p>
+                  <div className="field-meta-row">
+                    <p className="field-hint" style={{ margin: 0 }}>
+                      {ui(
+                        "※ 実パスをそのまま入力（glob パターン不可・# 始まりはコメント）。",
+                        "Enter exact folder paths only (no glob patterns; # lines are comments).",
+                      )}
+                    </p>
+                    <span
+                      className={`field-count${allPaths.length > INPUT_LIMITS.selectionPathsMaxCount ? " over" : ""}`}
+                    >
+                      {allPaths.length} / {INPUT_LIMITS.selectionPathsMaxCount}
+                    </span>
+                  </div>
+                  {pathsLimitError && (
+                    <p className="field-error" role="alert">
+                      {pathsLimitError}
+                    </p>
+                  )}
                 </Field>
 
                 <Field>
@@ -367,23 +433,56 @@ export function FirstRunWizardDialog(props: {
                         "Wildcard rules to skip unwanted files. '*' matches any characters in a name, and '**' matches across nested folders.",
                       )}
                       example={ui(
-                        "*.tmp（一時ファイルすべて）\n**/node_modules/**（どの階層でも node_modules を除外）\n**/*.log（すべてのログファイル）",
+                        "*.tmp（一時ファイルすべて）\n**/node_modules/**（全階層の node_modules を除外）\n**/*.log（すべてのログファイル）",
                         "*.tmp\n**/node_modules/**\n**/*.log",
                       )}
                     />
                   </span>
                   <Textarea
                     rows={3}
+                    maxLength={INPUT_LIMITS.patternsTextMaxLen}
                     value={excludeText}
-                    onChange={(e) => setExcludeText(e.target.value)}
+                    onChange={(e) => {
+                      setExcludeText(e.target.value);
+                      setSavedDefaultExclude(false);
+                    }}
                     placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
                   />
-                  <p className="field-hint">
-                    {ui(
-                      "※ * や ** などの glob パターンを使用できます。",
-                      "Glob patterns (* and **) are supported here.",
-                    )}
-                  </p>
+                  <div className="field-meta-row">
+                    <p className="field-hint" style={{ margin: 0 }}>
+                      {ui(
+                        "※ * や ** などの glob パターン対応（# 始まりはコメント）。",
+                        "Glob patterns (* and **) are supported here.",
+                      )}
+                    </p>
+                    <div className="row-compact">
+                      <span
+                        className={`field-count${excludePatterns.length > INPUT_LIMITS.excludePatternsMaxCount ? " over" : ""}`}
+                      >
+                        {excludePatterns.length} / {INPUT_LIMITS.excludePatternsMaxCount}
+                      </span>
+                      {props.onSaveDefaultExclude && (
+                        <Button
+                          type="button"
+                          className="btn-compact"
+                          disabled={Boolean(excludeLimitError)}
+                          onClick={() => {
+                            props.onSaveDefaultExclude?.(excludePatterns);
+                            setSavedDefaultExclude(true);
+                          }}
+                        >
+                          {savedDefaultExclude
+                            ? ui("既定値として保存しました", "Saved as default")
+                            : ui("既定値として保存", "Save as default")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {excludeLimitError && (
+                    <p className="field-error" role="alert">
+                      {excludeLimitError}
+                    </p>
+                  )}
                 </Field>
 
                 <div className="row-compact">
@@ -507,8 +606,10 @@ export function FirstRunWizardDialog(props: {
                         />
                       </span>
                       <Input
+                        aria-invalid={hasDestConflict || undefined}
                         value={repoPath}
                         onChange={(e) => setRepoPath(e.target.value)}
+                        maxLength={INPUT_LIMITS.pathMaxLen}
                         placeholder={ui(
                           "例：/var/backups/kura/personal",
                           "e.g. /var/backups/kura/personal",
@@ -552,6 +653,7 @@ export function FirstRunWizardDialog(props: {
                       <Input
                         value={mountPoint}
                         onChange={(e) => setMountPoint(e.target.value)}
+                        maxLength={INPUT_LIMITS.pathMaxLen}
                         placeholder={ui(
                           "例：/mnt/backup（不要なら空欄）",
                           "e.g. /mnt/backup (optional)",
@@ -585,6 +687,7 @@ export function FirstRunWizardDialog(props: {
                       <Input
                         value={repoSubpath}
                         onChange={(e) => setRepoSubpath(e.target.value)}
+                        maxLength={INPUT_LIMITS.pathMaxLen}
                         placeholder={ui("例：KuraBackups/personal", "e.g. KuraBackups/personal")}
                       />
                     </Field>
@@ -605,6 +708,7 @@ export function FirstRunWizardDialog(props: {
                       <Input
                         value={rcloneRemote}
                         onChange={(e) => setRcloneRemote(e.target.value)}
+                        maxLength={INPUT_LIMITS.pathMaxLen}
                         placeholder={ui("例：kura-gdrive", "e.g. kura-gdrive")}
                       />
                       <p className="field-hint">
@@ -678,8 +782,10 @@ export function FirstRunWizardDialog(props: {
                       </FieldLabel>
                     </span>
                     <Input
+                      aria-invalid={hasScheduleError || undefined}
                       value={customSchedule}
                       onChange={(e) => setCustomSchedule(e.target.value)}
+                      maxLength={INPUT_LIMITS.scheduleMaxLen}
                       placeholder={ui("例：*-*-* 03:00:00", "e.g. *-*-* 03:00:00")}
                     />
                     {hasScheduleError ? (
@@ -816,14 +922,35 @@ export function FirstRunWizardDialog(props: {
                       )}
                     />
                   </span>
-                  <PasswordInput
-                    className="password-mono"
+                  <Textarea
+                    rows={3}
+                    className={showPassword ? "password-textarea" : "password-textarea masked"}
+                    aria-label={ui("暗号化パスワード", "Encryption password")}
+                    maxLength={INPUT_LIMITS.passwordMaxLen}
+                    spellCheck={false}
+                    autoComplete="off"
                     value={password}
-                    onValueChange={setPassword}
-                  >
-                    <PasswordInputControl />
-                    <PasswordInputToggle aria-label={ui("パスワードを表示", "Show password")} />
-                  </PasswordInput>
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setCopied(false);
+                    }}
+                    placeholder={ui(
+                      "例：強力なパスフレーズや複数行の暗号鍵を入力・貼り付け",
+                      "e.g. strong passphrase or multi-line encryption key",
+                    )}
+                  />
+                  <div className="field-meta-row">
+                    <span className="field-hint" style={{ margin: 0 }}>
+                      {ui(
+                        "複数行の暗号鍵や長文パスフレーズにも対応しています。",
+                        "Supports multi-line encryption keys and long passphrases.",
+                      )}
+                    </span>
+                    <span className="field-count">
+                      {password.length.toLocaleString("ja-JP")} /{" "}
+                      {INPUT_LIMITS.passwordMaxLen.toLocaleString("ja-JP")}
+                    </span>
+                  </div>
                   <div className="row-compact" style={{ marginTop: 8 }}>
                     <div className="split-btn-group">
                       <Button type="button" onClick={() => handleGeneratePassword()}>
@@ -831,12 +958,19 @@ export function FirstRunWizardDialog(props: {
                       </Button>
                       <Popover open={genOpen} onOpenChange={setGenOpen}>
                         <PopoverTrigger
+                          className="split-btn-trigger"
                           aria-label={ui("パスワード生成設定", "Password generator settings")}
                           title={ui("生成ルールを設定", "Generator settings")}
                         >
                           <SlidersIcon />
                         </PopoverTrigger>
-                        <PopoverContent className="gen-popover">
+                        <PopoverContent
+                          className="gen-popover"
+                          side="right"
+                          align="start"
+                          sideOffset={8}
+                          collisionPadding={12}
+                        >
                           <PopoverTitle>
                             {ui("パスワード生成設定", "Password generator settings")}
                           </PopoverTitle>
@@ -909,10 +1043,10 @@ export function FirstRunWizardDialog(props: {
                                 <CheckboxIndicator />
                               </Checkbox>
                               <span>
-                                {ui(
-                                  "紛らわしい文字を省く (0, O, o, 1, l, I, |)",
-                                  "Exclude ambiguous (0, O, o, 1, l, I, |)",
-                                )}
+                                {ui("紛らわしい文字を省く", "Exclude ambiguous")}{" "}
+                                <span className="password-mono" style={{ fontSize: 12 }}>
+                                  (0, O, o, 1, l, I, |)
+                                </span>
                               </span>
                             </label>
                             <Button
@@ -931,10 +1065,23 @@ export function FirstRunWizardDialog(props: {
                     </div>
                     <Button
                       type="button"
+                      aria-label={
+                        showPassword
+                          ? ui("パスワードを隠す", "Hide password")
+                          : ui("パスワードを表示", "Show password")
+                      }
+                      onClick={() => setShowPassword((prev) => !prev)}
+                    >
+                      {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                      {showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}
+                    </Button>
+                    <Button
+                      type="button"
                       disabled={!password}
                       onClick={() => void handleCopyPassword()}
                     >
-                      <CopyIcon /> {copied ? ui("コピーしました", "Copied") : ui("コピー", "Copy")}
+                      <CopyIcon />
+                      {copied ? ui("コピーしました", "Copied") : ui("コピー", "Copy")}
                     </Button>
                   </div>
                   <p className="field-hint">
@@ -1017,6 +1164,8 @@ export function FirstRunWizardDialog(props: {
                 !confirmed ||
                 password.length < 4 ||
                 allPaths.length === 0 ||
+                Boolean(pathsLimitError) ||
+                Boolean(excludeLimitError) ||
                 !isDestinationValid ||
                 hasRetentionError ||
                 hasScheduleError
@@ -1053,7 +1202,6 @@ export function FirstRunWizardDialog(props: {
                   ),
                   password,
                 );
-                setStep(0);
               }}
             >
               {ui("この内容で設定を作成", "Create backup plan")}
@@ -1075,20 +1223,27 @@ export function ConnectExistingDialog(props: {
   const isJa = props.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
+  const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "引き継ぎバックアップ" : "Migrated Backup");
   const [provider, setProvider] = useState<"local" | "gdrive">("local");
   const [repoLocation, setRepoLocation] = useState("/mnt/backup/kura/old");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [mode, setMode] = useState<TargetMode>("restore_only");
 
   const steps = [ui("保存先", "Location"), ui("パスワード", "Password"), ui("使い方", "Mode")];
 
-  const handleClose = (open: boolean) => {
-    if (!open) {
+  if (props.open !== prevOpen) {
+    setPrevOpen(props.open);
+    if (props.open) {
       setStep(0);
       setPassword("");
+      setShowPassword(false);
     }
+  }
+
+  const handleClose = (open: boolean) => {
     props.onOpenChange(open);
   };
 
@@ -1197,14 +1352,39 @@ export function ConnectExistingDialog(props: {
                     )}
                   />
                 </span>
-                <PasswordInput
-                  className="password-mono"
+                <Textarea
+                  rows={3}
+                  className={showPassword ? "password-textarea" : "password-textarea masked"}
+                  aria-label={ui("暗号化パスワード", "Encryption password")}
+                  maxLength={INPUT_LIMITS.passwordMaxLen}
+                  spellCheck={false}
+                  autoComplete="off"
                   value={password}
-                  onValueChange={setPassword}
-                >
-                  <PasswordInputControl />
-                  <PasswordInputToggle aria-label={ui("パスワードを表示", "Show password")} />
-                </PasswordInput>
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={ui(
+                    "既存の暗号化パスワードまたは複数行の暗号鍵を入力",
+                    "Enter your existing password or multi-line key",
+                  )}
+                />
+                <div className="field-meta-row">
+                  <Button
+                    type="button"
+                    className="btn-compact"
+                    aria-label={
+                      showPassword
+                        ? ui("パスワードを隠す", "Hide password")
+                        : ui("パスワードを表示", "Show password")
+                    }
+                    onClick={() => setShowPassword((prev) => !prev)}
+                  >
+                    {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                    {showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}
+                  </Button>
+                  <span className="field-count">
+                    {password.length.toLocaleString("ja-JP")} /{" "}
+                    {INPUT_LIMITS.passwordMaxLen.toLocaleString("ja-JP")}
+                  </span>
+                </div>
               </Field>
             )}
 
@@ -1279,8 +1459,6 @@ export function ConnectExistingDialog(props: {
                     ? { repo_path: repoLocation.trim() }
                     : { rclone_remote: "kura-gdrive", repo_subpath: repoLocation.trim() };
                 props.onComplete(id, name.trim(), tgt, password);
-                setStep(0);
-                setPassword("");
               }}
             >
               {ui("このバックアップを読み込む", "Load this backup")}

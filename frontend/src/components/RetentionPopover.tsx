@@ -64,6 +64,10 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
       </PopoverTrigger>
       <PopoverContent
         className="retention-popover"
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
         onClick={(e) => e.stopPropagation()}
         onMouseEnter={clearTimers}
         onMouseLeave={scheduleClose}

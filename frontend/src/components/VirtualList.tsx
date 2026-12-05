@@ -84,7 +84,7 @@ export function VirtualList<T>({
                   minWidth: 0,
                   boxSizing: "border-box",
                   borderBottom: "1px solid var(--border)",
-                  paddingInline: 8,
+                  paddingInline: 0,
                 }}
               >
                 {renderItem(item, index)}

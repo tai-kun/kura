@@ -1,4 +1,5 @@
 import { embeddedCatalogs, kuraApi, resetFallbackApiForTest } from "../api/kura";
+import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
   ActiveMount,
   EnvHealth,
@@ -6,6 +7,7 @@ import type {
   Profile,
   Progress,
   RunRecord,
+  ThemePreference,
   UpdateStatus,
 } from "../types/kura";
 
@@ -13,6 +15,8 @@ export interface KuraSnapshot {
   initialized: boolean;
   revalidating: boolean;
   lang: Language;
+  theme: ThemePreference;
+  defaultExcludePatterns: Array<string>;
   dict: Record<string, string>;
   profiles: Array<Profile>;
   runs: Array<RunRecord>;
@@ -32,6 +36,8 @@ interface SWRCachePayload {
 }
 
 const SWR_STORAGE_KEY = "kura:swr:v1";
+const THEME_STORAGE_KEY = "kura:theme:v1";
+const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
 const listeners = new Set<() => void>();
 let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
@@ -148,12 +154,73 @@ function writeSWRCache(data: SWRCachePayload): void {
   }
 }
 
+function applyThemeToDocument(theme: ThemePreference): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (theme === "system") {
+    delete document.documentElement.dataset.theme;
+  } else {
+    document.documentElement.dataset.theme = theme;
+  }
+}
+
+function readStoredTheme(): ThemePreference {
+  try {
+    if (typeof localStorage === "undefined") {
+      return "system";
+    }
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === "light" || raw === "dark" || raw === "system") {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return "system";
+}
+
+function readStoredDefaultExclude(): Array<string> {
+  try {
+    if (typeof localStorage === "undefined") {
+      return [...BUILTIN_DEFAULT_EXCLUDE_PATTERNS];
+    }
+    const raw = localStorage.getItem(DEFAULT_EXCLUDE_STORAGE_KEY);
+    if (!raw) {
+      return [...BUILTIN_DEFAULT_EXCLUDE_PATTERNS];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const out: Array<string> = [];
+      for (const item of parsed) {
+        if (typeof item === "string") {
+          const trimmed = item.trim();
+          if (trimmed.length > 0 && trimmed.length <= INPUT_LIMITS.patternMaxLen) {
+            out.push(trimmed);
+            if (out.length >= INPUT_LIMITS.excludePatternsMaxCount) {
+              break;
+            }
+          }
+        }
+      }
+      return out;
+    }
+  } catch {
+    // ignore
+  }
+  return [...BUILTIN_DEFAULT_EXCLUDE_PATTERNS];
+}
+
 function createInitialSnapshot(): KuraSnapshot {
   const cached = readSWRCache();
+  const theme = readStoredTheme();
+  applyThemeToDocument(theme);
   return {
     initialized: cached !== null,
     revalidating: false,
     lang: "ja",
+    theme,
+    defaultExcludePatterns: readStoredDefaultExclude(),
     dict: embeddedCatalogs.ja,
     profiles: cached?.profiles ?? [],
     runs: cached?.runs ?? [],
@@ -334,6 +401,39 @@ export function changeStoreLanguage(lang: Language): void {
     });
 }
 
+export function changeStoreTheme(theme: ThemePreference): void {
+  applyThemeToDocument(theme);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    }
+  } catch {
+    // ignore
+  }
+  updateSnapshot((prev) => ({ ...prev, theme }));
+}
+
+export function saveStoreDefaultExcludePatterns(patterns: ReadonlyArray<string>): void {
+  const sanitized: Array<string> = [];
+  for (const item of patterns) {
+    const trimmed = item.trim();
+    if (trimmed.length > 0 && trimmed.length <= INPUT_LIMITS.patternMaxLen) {
+      sanitized.push(trimmed);
+      if (sanitized.length >= INPUT_LIMITS.excludePatternsMaxCount) {
+        break;
+      }
+    }
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DEFAULT_EXCLUDE_STORAGE_KEY, JSON.stringify(sanitized));
+    }
+  } catch {
+    // ignore
+  }
+  updateSnapshot((prev) => ({ ...prev, defaultExcludePatterns: sanitized }));
+}
+
 export function resetKuraStoreForTest(): void {
   if (detachEvents !== null) {
     detachEvents();
@@ -345,10 +445,13 @@ export function resetKuraStoreForTest(): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(SWR_STORAGE_KEY);
+      localStorage.removeItem(THEME_STORAGE_KEY);
+      localStorage.removeItem(DEFAULT_EXCLUDE_STORAGE_KEY);
     }
   } catch {
     // ignore
   }
+  applyThemeToDocument("system");
   resetFallbackApiForTest();
   snapshot = createInitialSnapshot();
 }
