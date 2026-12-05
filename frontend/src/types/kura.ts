@@ -1,4 +1,5 @@
 export type Language = "ja" | "en";
+export type ThemePreference = "system" | "light" | "dark";
 export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
 export type TargetMode = "read_write" | "restore_only";
 export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
