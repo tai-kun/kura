@@ -81,6 +81,7 @@ body {
 .main-content {
   flex: 1;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 20px;
 }
 
@@ -88,12 +89,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 38px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 16px;
   background: var(--surface);
   border-top: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .status-group {
@@ -291,6 +295,8 @@ td {
 .wizard-content {
   width: 560px;
   max-width: 92vw;
+  max-height: 90vh;
+  overflow-y: auto;
 }
 
 .update-popover {
@@ -307,5 +313,92 @@ td {
     padding: 8px 16px;
     gap: 8px;
     flex-wrap: wrap;
+  }
+}
+
+.card,
+.grid-2 > *,
+.split-pane > *,
+.stack > * {
+  min-width: 0;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.truncate-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.file-row-label {
+  width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.history-row {
+  display: grid;
+  grid-template-columns: minmax(145px, auto) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.pre-box {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.disclosure-trigger {
+  text-align: left;
+  gap: 8px;
+}
+
+.disclosure-trigger > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.disclosure-trigger svg,
+.filters-trigger svg {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.disclosure-trigger[aria-expanded="true"] svg,
+.filters-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.top-nav > .row {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 680px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .history-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .history-row > :first-child {
+    display: none;
   }
 }

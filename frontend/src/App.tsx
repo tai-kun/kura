@@ -386,7 +386,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       <main className="main-content" aria-busy={isPending}>
         {store.banner && (
           <div className="card row-between" role="status">
-            <span>{store.banner}</span>
+            <span className="banner-text">{store.banner}</span>
             <Button aria-label="Dismiss" onClick={() => setStoreBanner("")}>
               ×
             </Button>
@@ -475,8 +475,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                 </ProgressTrack>
                                 <ProgressValue />
                               </SdkProgress>
-                              <div className="row-between" style={{ fontSize: 12, marginTop: 4 }}>
-                                <span>
+                              <div
+                                className="row-between"
+                                style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
+                              >
+                                <span className="truncate-text" title={prog.currentFile}>
                                   {prog.currentFile} ({formatBytes(prog.speedBps)}/s)
                                 </span>
                                 <Button onClick={() => void kuraApi.backup.cancel(prog.runId)}>
@@ -580,47 +583,49 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             ) : (
               <div className="grid-2">
                 <div className="stack">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Time</th>
-                        <th>Host</th>
-                        <th>Size</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {snapshots.map((s) => (
-                        <tr
-                          key={s.id}
-                          style={{
-                            cursor: "pointer",
-                            background:
-                              selectedSnapshotId === s.id ? "var(--surface-alt)" : undefined,
-                          }}
-                          onClick={() =>
-                            void runSafe(async () => {
-                              setSelectedSnapshotId(s.id);
-                              setSnapshotFiles(
-                                await kuraApi.restore.listFiles(
-                                  effectiveRestoreProfileId,
-                                  restoreTargetId,
-                                  s.id,
-                                ),
-                              );
-                            })
-                          }
-                        >
-                          <td>
-                            <code>{s.shortId}</code>
-                          </td>
-                          <td>{s.time}</td>
-                          <td>{s.hostname}</td>
-                          <td>{formatBytes(s.size ?? 0)}</td>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>ID</th>
+                          <th>Time</th>
+                          <th>Host</th>
+                          <th>Size</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {snapshots.map((s) => (
+                          <tr
+                            key={s.id}
+                            style={{
+                              cursor: "pointer",
+                              background:
+                                selectedSnapshotId === s.id ? "var(--surface-alt)" : undefined,
+                            }}
+                            onClick={() =>
+                              void runSafe(async () => {
+                                setSelectedSnapshotId(s.id);
+                                setSnapshotFiles(
+                                  await kuraApi.restore.listFiles(
+                                    effectiveRestoreProfileId,
+                                    restoreTargetId,
+                                    s.id,
+                                  ),
+                                );
+                              })
+                            }
+                          >
+                            <td>
+                              <code>{s.shortId}</code>
+                            </td>
+                            <td>{s.time}</td>
+                            <td>{s.hostname}</td>
+                            <td>{formatBytes(s.size ?? 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                   <div className="row">
                     <select
                       className="native-select"
@@ -686,7 +691,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       renderItem={(f) => {
                         const isChecked = selectedPaths.includes(f.path);
                         return (
-                          <label className="toggle-label">
+                          <label className="toggle-label file-row-label">
                             <Checkbox
                               checked={isChecked}
                               onCheckedChange={(checked) => {
@@ -699,7 +704,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                             >
                               <CheckboxIndicator />
                             </Checkbox>
-                            <span>
+                            <span className="truncate-text" title={f.path}>
                               {f.path} ({formatBytes(f.size)})
                             </span>
                           </label>
@@ -970,45 +975,47 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             <div className="card">
               <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
               {store.health && (
-                <table>
-                  <tbody>
-                    <tr>
-                      <td>restic</td>
-                      <td>
-                        {store.health.restic.available ? store.health.restic.version : "Missing"}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>rclone / PQ-TLS</td>
-                      <td>
-                        {store.health.rclone.available
-                          ? t(
-                              store.health.rclone.pqTlsReady
-                                ? "diagnostics.pq_tls_ready"
-                                : "diagnostics.pq_tls_not_ready",
-                              { go_version: store.health.rclone.goVersion || "unknown" },
-                            )
-                          : "Missing"}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>FUSE</td>
-                      <td>
-                        {store.health.fuse.supported
-                          ? store.health.fuse.available
-                            ? store.health.fuse.binary
-                            : "Not installed"
-                          : "Unsupported"}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>Scheduler</td>
-                      <td>
-                        {store.health.schedulerOk ? store.health.schedulerNote : "Unavailable"}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                <div className="table-scroll">
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td>restic</td>
+                        <td>
+                          {store.health.restic.available ? store.health.restic.version : "Missing"}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>rclone / PQ-TLS</td>
+                        <td>
+                          {store.health.rclone.available
+                            ? t(
+                                store.health.rclone.pqTlsReady
+                                  ? "diagnostics.pq_tls_ready"
+                                  : "diagnostics.pq_tls_not_ready",
+                                { go_version: store.health.rclone.goVersion || "unknown" },
+                              )
+                            : "Missing"}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>FUSE</td>
+                        <td>
+                          {store.health.fuse.supported
+                            ? store.health.fuse.available
+                              ? store.health.fuse.binary
+                              : "Not installed"
+                            : "Unsupported"}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Scheduler</td>
+                        <td>
+                          {store.health.schedulerOk ? store.health.schedulerNote : "Unavailable"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
 
@@ -1058,43 +1065,43 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           </div>
 
           <div className="card stack">
-            <div className="row-between">
-              <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
-              <Collapsible>
-                <CollapsibleTrigger>
+            <Collapsible>
+              <div className="row-between">
+                <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
+                <CollapsibleTrigger className="filters-trigger">
                   <span>Filters</span>
                   <ChevronIcon />
                 </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <div className="row" style={{ marginTop: 8 }}>
-                    <select
-                      className="native-select"
-                      aria-label="Filter status"
-                      value={logStatusFilter}
-                      onChange={(e) => setLogStatusFilter(e.target.value)}
-                    >
-                      <option value="">All statuses</option>
-                      <option value="success">success</option>
-                      <option value="warning">warning</option>
-                      <option value="failed">failed</option>
-                      <option value="skipped">skipped</option>
-                    </select>
-                    <select
-                      className="native-select"
-                      aria-label="Filter operation"
-                      value={logOpFilter}
-                      onChange={(e) => setLogOpFilter(e.target.value)}
-                    >
-                      <option value="">All operations</option>
-                      <option value="backup">backup</option>
-                      <option value="prune">prune</option>
-                      <option value="check">check</option>
-                      <option value="restore">restore</option>
-                    </select>
-                  </div>
-                </CollapsiblePanel>
-              </Collapsible>
-            </div>
+              </div>
+              <CollapsiblePanel>
+                <div className="row" style={{ marginTop: 10 }}>
+                  <select
+                    className="native-select"
+                    aria-label="Filter status"
+                    value={logStatusFilter}
+                    onChange={(e) => setLogStatusFilter(e.target.value)}
+                  >
+                    <option value="">All statuses</option>
+                    <option value="success">success</option>
+                    <option value="warning">warning</option>
+                    <option value="failed">failed</option>
+                    <option value="skipped">skipped</option>
+                  </select>
+                  <select
+                    className="native-select"
+                    aria-label="Filter operation"
+                    value={logOpFilter}
+                    onChange={(e) => setLogOpFilter(e.target.value)}
+                  >
+                    <option value="">All operations</option>
+                    <option value="backup">backup</option>
+                    <option value="prune">prune</option>
+                    <option value="check">check</option>
+                    <option value="restore">restore</option>
+                  </select>
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
 
             {filteredRuns.length === 0 ? (
               <div className="empty-state">
@@ -1120,9 +1127,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 ariaLabel="Run history"
                 getKey={(r) => r.id}
                 renderItem={(r) => (
-                  <div className="row-between" style={{ width: "100%", fontSize: 13 }}>
-                    <span>{r.startedAt}</span>
-                    <span>
+                  <div className="history-row">
+                    <span className="truncate-text" title={r.startedAt}>
+                      {r.startedAt}
+                    </span>
+                    <span
+                      className="truncate-text"
+                      title={`${r.profileId} / ${r.targetId} (${r.operation})`}
+                    >
                       {r.profileId} / {r.targetId} ({r.operation})
                     </span>
                     <span
@@ -1130,7 +1142,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     >
                       {r.status}
                     </span>
-                    <span>skipped: {r.skippedCount}</span>
+                    <span style={{ whiteSpace: "nowrap" }}>skipped: {r.skippedCount}</span>
                   </div>
                 )}
               />

@@ -71,6 +71,9 @@ export function VirtualList<T>({
                   height: itemHeight,
                   display: "flex",
                   alignItems: "center",
+                  overflow: "hidden",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                   borderBottom: "1px solid var(--border)",
                   paddingInline: 8,
                 }}
