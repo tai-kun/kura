@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Install restic & rclone for integration tests
+        run: sudo apt-get update && sudo apt-get install -y restic rclone fuse3
+      - name: Run Go tests with race detector
+        run: go test -race -v ./internal/... ./locales/...
+      - name: Cross-compile core & platform adapters (Linux, macOS, Windows)
+        run: |
+          GOOS=linux GOARCH=amd64 go build -tags headless ./...
+          GOOS=darwin GOARCH=arm64 go build -tags headless ./...
+          GOOS=windows GOARCH=amd64 go build -tags headless ./...
+      - name: Run go vet
+        run: go vet -tags headless ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run build
