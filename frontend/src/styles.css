@@ -11,6 +11,7 @@
   --warn: #b76e00;
   --err: #c92a2a;
   --radius: 8px;
+  --ui-radius: 6px;
   --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
   --skeleton-base: #e5e9f0;
   --skeleton-shine: #f3f5f9;
@@ -176,6 +177,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .stack {
@@ -293,4 +295,17 @@ td {
 
 .update-popover {
   width: 360px;
+}
+
+@media (max-width: 900px) {
+  .split-pane {
+    grid-template-columns: 1fr;
+  }
+
+  .top-nav {
+    height: auto;
+    padding: 8px 16px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
 }

@@ -697,7 +697,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                 );
                               }}
                             >
-                              <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                              <CheckboxIndicator />
                             </Checkbox>
                             <span>
                               {f.path} ({formatBytes(f.size)})
@@ -1020,7 +1020,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   checked={anonymizePaths}
                   onCheckedChange={(c) => setAnonymizePaths(c === true)}
                 >
-                  <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                  <CheckboxIndicator />
                 </Checkbox>
                 <span>{t("diagnostics.anonymize_paths")}</span>
               </label>
@@ -1041,7 +1041,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     onClick={() =>
                       void runSafe(async () => {
                         setRecoverySheet(
-                          await kuraApi.system.getRecoverySheet(selectedProfile.id, "local"),
+                          await kuraApi.system.getRecoverySheet(
+                            selectedProfile.id,
+                            selectedProfile.targets[0]?.id ?? "local",
+                          ),
                         );
                       })
                     }
@@ -1162,9 +1165,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               </PopoverTrigger>
               <PopoverContent className="update-popover">
                 <PopoverTitle>{store.updateStatus.release.version}</PopoverTitle>
-                <div className="pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
-                  {store.updateStatus.release.releaseNotes}
-                </div>
+                {store.updateStatus.release.releaseNotes && (
+                  <div className="pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
+                    {store.updateStatus.release.releaseNotes}
+                  </div>
+                )}
                 <div className="row">
                   <Button
                     data-variant="solid"
@@ -1288,14 +1293,12 @@ function FirstRunWizardDialog(props: {
             <FieldLabel>{props.t("wizard.first_run.step3")}</FieldLabel>
             <PasswordInput value={password} onValueChange={setPassword}>
               <PasswordInputControl />
-              <PasswordInputToggle aria-label="Show password">
-                {(state) => (state.visible ? "Hide" : "Show")}
-              </PasswordInputToggle>
+              <PasswordInputToggle aria-label="Show password" />
             </PasswordInput>
           </Field>
           <label className="toggle-label">
             <Checkbox checked={confirmed} onCheckedChange={(c) => setConfirmed(c === true)}>
-              <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+              <CheckboxIndicator />
             </Checkbox>
             <span>{props.t("wizard.first_run.confirm_backup")}</span>
           </label>
@@ -1364,9 +1367,7 @@ function ConnectExistingDialog(props: {
             <FieldLabel>{props.t("wizard.connect.step2")}</FieldLabel>
             <PasswordInput value={password} onValueChange={setPassword}>
               <PasswordInputControl />
-              <PasswordInputToggle aria-label="Show password">
-                {(state) => (state.visible ? "Hide" : "Show")}
-              </PasswordInputToggle>
+              <PasswordInputToggle aria-label="Show password" />
             </PasswordInput>
           </Field>
           <Field>
