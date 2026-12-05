@@ -359,6 +359,109 @@ export const kuraApi = {
   },
 };
 
+export function createSecondaryTarget(
+  profileId: string,
+  type: "local" | "gdrive",
+  existingIds: ReadonlyArray<string> = [],
+): TargetConfig {
+  let id: string = type;
+  let seq = 2;
+  while (existingIds.includes(id)) {
+    id = `${type}-${seq}`;
+    seq += 1;
+  }
+
+  if (type === "gdrive") {
+    return {
+      id,
+      type: "gdrive",
+      primary: false,
+      mode: "read_write",
+      enabled: true,
+      schedule: "daily",
+      passwordKeyringKey: `kura:profile:${profileId}:${id}`,
+      inheritSelection: true,
+      inheritRetention: true,
+      options: {
+        rclone_remote: "kura-gdrive",
+        repo_subpath: `KuraBackups/${profileId}`,
+        custom_client_id_enabled: false,
+      },
+      selection: {
+        paths: [],
+        respectGitignore: true,
+        includeGitDir: true,
+        useGlobalGitignore: false,
+        include: [],
+        exclude: [],
+      },
+      retention: {
+        groupBy: "tags",
+        keepLast: 3,
+        keepDaily: 7,
+        keepWeekly: 4,
+        keepMonthly: 6,
+        minKeepGuard: 1,
+      },
+      maintenance: {
+        pruneSchedule: "Sun *-*-* 04:00:00",
+        checkSchedule: "*-*-15 04:30:00",
+        checkReadDataSubset: "5%",
+      },
+      recovery: {
+        autoUnlockStaleMinutes: 30,
+        retryMaxAttempts: 5,
+        retryInitialDelaySec: 10,
+        uploadLimitKiB: 4096,
+      },
+    };
+  }
+
+  return {
+    id,
+    type: "local",
+    primary: false,
+    mode: "read_write",
+    enabled: true,
+    schedule: "hourly",
+    passwordKeyringKey: `kura:profile:${profileId}:${id}`,
+    inheritSelection: true,
+    inheritRetention: true,
+    options: {
+      repo_path: `/var/backups/kura/${profileId}`,
+      mount_point: "",
+      marker_file: ".kura-target",
+    },
+    selection: {
+      paths: [],
+      respectGitignore: true,
+      includeGitDir: true,
+      useGlobalGitignore: false,
+      include: [],
+      exclude: [],
+    },
+    retention: {
+      groupBy: "tags",
+      keepLast: 5,
+      keepDaily: 14,
+      keepWeekly: 8,
+      keepMonthly: 12,
+      minKeepGuard: 1,
+    },
+    maintenance: {
+      pruneSchedule: "Sun *-*-* 03:00:00",
+      checkSchedule: "*-*-01 04:00:00",
+      checkReadDataSubset: "10%",
+    },
+    recovery: {
+      autoUnlockStaleMinutes: 30,
+      retryMaxAttempts: 4,
+      retryInitialDelaySec: 5,
+      uploadLimitKiB: 0,
+    },
+  };
+}
+
 export function createDefaultProfile(
   id: string,
   name: string,
@@ -367,12 +470,74 @@ export function createDefaultProfile(
   mountPoint = "",
   markerFile = ".kura-target",
   overrides?: {
+    primaryType?: "local" | "gdrive";
+    rcloneRemote?: string;
+    repoSubpath?: string;
     exclude?: Array<string>;
     respectGitignore?: boolean;
     schedule?: string;
     retention?: Partial<RetentionConfig>;
   },
 ): Profile {
+  const primaryType = overrides?.primaryType ?? "local";
+  const selection = {
+    paths,
+    respectGitignore: overrides?.respectGitignore ?? true,
+    includeGitDir: true,
+    useGlobalGitignore: false,
+    include: ["**/.env", "**/.env.local"],
+    exclude: overrides?.exclude ?? ["**/node_modules/", "**/*.tmp", "**/target/"],
+  };
+  const retention: RetentionConfig = {
+    groupBy: "tags",
+    keepLast: overrides?.retention?.keepLast ?? 5,
+    keepDaily: overrides?.retention?.keepDaily ?? 14,
+    keepWeekly: overrides?.retention?.keepWeekly ?? 8,
+    keepMonthly: overrides?.retention?.keepMonthly ?? 12,
+    minKeepGuard: Math.max(1, overrides?.retention?.minKeepGuard ?? 1),
+  };
+
+  if (primaryType === "gdrive") {
+    return {
+      id,
+      name,
+      enabled: true,
+      embedConfigInRepo: true,
+      targets: [
+        {
+          id: "gdrive",
+          type: "gdrive",
+          primary: true,
+          mode: "read_write",
+          enabled: true,
+          schedule: overrides?.schedule ?? "daily",
+          passwordKeyringKey: `kura:profile:${id}:gdrive`,
+          options: {
+            rclone_remote: overrides?.rcloneRemote?.trim() || "kura-gdrive",
+            repo_subpath: overrides?.repoSubpath?.trim() || `KuraBackups/${id}`,
+            custom_client_id_enabled: false,
+          },
+          selection,
+          retention,
+          maintenance: {
+            pruneSchedule: "Sun *-*-* 04:00:00",
+            checkSchedule: "*-*-15 04:30:00",
+            checkReadDataSubset: "5%",
+          },
+          recovery: {
+            autoUnlockStaleMinutes: 30,
+            retryMaxAttempts: 5,
+            retryInitialDelaySec: 10,
+            uploadLimitKiB: 0,
+          },
+        },
+      ],
+    };
+  }
+
+  const secondaryGDrive = createSecondaryTarget(id, "gdrive", ["local"]);
+  secondaryGDrive.enabled = false;
+
   return {
     id,
     name,
@@ -392,22 +557,8 @@ export function createDefaultProfile(
           mount_point: mountPoint,
           marker_file: markerFile,
         },
-        selection: {
-          paths,
-          respectGitignore: overrides?.respectGitignore ?? true,
-          includeGitDir: true,
-          useGlobalGitignore: false,
-          include: ["**/.env", "**/.env.local"],
-          exclude: overrides?.exclude ?? ["**/node_modules/", "**/*.tmp", "**/target/"],
-        },
-        retention: {
-          groupBy: "tags",
-          keepLast: overrides?.retention?.keepLast ?? 5,
-          keepDaily: overrides?.retention?.keepDaily ?? 14,
-          keepWeekly: overrides?.retention?.keepWeekly ?? 8,
-          keepMonthly: overrides?.retention?.keepMonthly ?? 12,
-          minKeepGuard: Math.max(1, overrides?.retention?.minKeepGuard ?? 1),
-        },
+        selection,
+        retention,
         maintenance: {
           pruneSchedule: "Sun *-*-* 03:00:00",
           checkSchedule: "*-*-01 04:00:00",
@@ -420,49 +571,7 @@ export function createDefaultProfile(
           uploadLimitKiB: 0,
         },
       },
-      {
-        id: "gdrive",
-        type: "gdrive",
-        primary: false,
-        mode: "read_write",
-        enabled: false,
-        schedule: "daily",
-        passwordKeyringKey: `kura:profile:${id}:gdrive`,
-        inheritSelection: true,
-        inheritRetention: true,
-        options: {
-          rclone_remote: "kura-gdrive",
-          repo_subpath: `KuraBackups/${id}`,
-          custom_client_id_enabled: false,
-        },
-        selection: {
-          paths: [],
-          respectGitignore: true,
-          includeGitDir: true,
-          useGlobalGitignore: false,
-          include: [],
-          exclude: [],
-        },
-        retention: {
-          groupBy: "tags",
-          keepLast: 3,
-          keepDaily: 7,
-          keepWeekly: 4,
-          keepMonthly: 6,
-          minKeepGuard: 1,
-        },
-        maintenance: {
-          pruneSchedule: "Sun *-*-* 04:00:00",
-          checkSchedule: "*-*-15 04:30:00",
-          checkReadDataSubset: "5%",
-        },
-        recovery: {
-          autoUnlockStaleMinutes: 30,
-          retryMaxAttempts: 5,
-          retryInitialDelaySec: 10,
-          uploadLimitKiB: 4096,
-        },
-      },
+      secondaryGDrive,
     ],
   };
 }

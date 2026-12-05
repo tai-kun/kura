@@ -158,3 +158,24 @@ func TestValidateProfileRejectsDestinationInsideSource(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateProfileAllowsGDriveOnlyWithoutLocal(t *testing.T) {
+	// Arrange
+	p := NewGDriveProfile("cloud-only", "Cloud Only", []string{"/home/user/Documents"}, "kura-gdrive", "KuraBackups/cloud-only")
+
+	// Act
+	err := ValidateProfile(p, nil)
+	invErr := domain.CheckProfileInvariants(p)
+	jobs := BuildScheduleJobs(domain.AppConfig{Profiles: []domain.Profile{p}}, "/usr/bin/kura")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected gdrive-only profile to validate, got %v", err)
+	}
+	if invErr != nil {
+		t.Fatalf("expected gdrive-only profile to satisfy invariants, got %v", invErr)
+	}
+	if len(jobs) != 3 {
+		t.Fatalf("expected 3 scheduled jobs for gdrive-only profile, got %d", len(jobs))
+	}
+}

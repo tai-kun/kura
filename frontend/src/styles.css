@@ -1191,3 +1191,30 @@ td {
     grid-template-columns: 1fr;
   }
 }
+
+.target-editor-panel {
+  margin-top: 10px;
+  padding: 16px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.target-editor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.target-editor-section + .target-editor-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.target-editor-heading {
+  font-size: 13px;
+  color: var(--text);
+}
