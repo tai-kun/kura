@@ -75,24 +75,48 @@ export function App() {
     [dict]
   );
 
+  const formatActionError = useCallback(
+    (err: unknown): string => {
+      if (err && typeof err === "object" && "code" in err) {
+        const ce = err as { code?: string; params?: Record<string, string | number> };
+        if (ce.code) return t(ce.code, ce.params);
+      }
+      return err instanceof Error ? err.message : String(err);
+    },
+    [t]
+  );
+
+  const runSafe = useCallback(
+    async (action: () => Promise<void>) => {
+      try {
+        await action();
+      } catch (err) {
+        setBanner(formatActionError(err));
+      }
+    },
+    [formatActionError]
+  );
+
   const refreshAll = useCallback(async () => {
-    const [p, r, h, m, u] = await Promise.all([
-      kuraApi.profile.list(),
-      kuraApi.backup.listRuns({ limit: 100 }),
-      kuraApi.system.healthCheck(),
-      kuraApi.restore.listMounts(),
-      kuraApi.update.getStatus(),
-    ]);
-    setProfiles(p);
-    setRuns(r);
-    setHealth(h);
-    setMounts(m);
-    setUpdateStatus(u);
-    if (p.length > 0 && !selectedProfileId) {
-      setSelectedProfileId(p[0].id);
-      setRestoreProfileId(p[0].id);
-    }
-  }, [selectedProfileId]);
+    await runSafe(async () => {
+      const [p, r, h, m, u] = await Promise.all([
+        kuraApi.profile.list(),
+        kuraApi.backup.listRuns({ limit: 100 }),
+        kuraApi.system.healthCheck(),
+        kuraApi.restore.listMounts(),
+        kuraApi.update.getStatus(),
+      ]);
+      setProfiles(p);
+      setRuns(r);
+      setHealth(h);
+      setMounts(m);
+      setUpdateStatus(u);
+      if (p.length > 0) {
+        setSelectedProfileId((prev) => prev || p[0].id);
+        setRestoreProfileId((prev) => prev || p[0].id);
+      }
+    });
+  }, [runSafe]);
 
   useEffect(() => {
     void refreshAll();
