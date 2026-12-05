@@ -36,6 +36,35 @@ if (themeToggle) {
   });
 }
 
+const menuToggle = document.getElementById("menu-toggle");
+const mobileNav = document.getElementById("mobile-nav");
+
+function setMobileNavOpen(open) {
+  if (!menuToggle || !mobileNav) {
+    return;
+  }
+  menuToggle.setAttribute("aria-expanded", String(open));
+  menuToggle.setAttribute("aria-label", open ? "メニューを閉じる" : "メニューを開く");
+  mobileNav.hidden = !open;
+}
+
+if (menuToggle && mobileNav) {
+  menuToggle.addEventListener("click", () => {
+    const isOpen = menuToggle.getAttribute("aria-expanded") === "true";
+    setMobileNavOpen(!isOpen);
+  });
+
+  mobileNav.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => setMobileNavOpen(false));
+  });
+
+  window.matchMedia("(min-width: 901px)").addEventListener("change", (e) => {
+    if (e.matches) {
+      setMobileNavOpen(false);
+    }
+  });
+}
+
 const shots = {
   dashboard: {
     src: "./images/dashboard.png",
@@ -144,7 +173,15 @@ if (lightbox) {
   });
 }
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && lightbox && lightbox.classList.contains("open")) {
+  if (e.key !== "Escape") {
+    return;
+  }
+  if (lightbox && lightbox.classList.contains("open")) {
     closeLightbox();
+    return;
+  }
+  if (menuToggle && menuToggle.getAttribute("aria-expanded") === "true") {
+    setMobileNavOpen(false);
+    menuToggle.focus();
   }
 });
