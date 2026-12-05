@@ -1,3 +1,5 @@
+//declscope:namespace scanner
+
 package scanner
 
 import (

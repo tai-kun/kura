@@ -1,3 +1,5 @@
+//declscope:namespace backup
+
 package usecase
 
 import (
@@ -345,7 +347,10 @@ func TestDiagnostics_RedactsSecretsAndAnonymizesPaths(t *testing.T) {
 	var runsContent string
 	for _, f := range zr.File {
 		if f.Name == "recent_runs.json" {
-			rc, _ := f.Open()
+			rc, openErr := f.Open()
+			if openErr != nil || rc == nil {
+				t.Fatalf("open zip entry: err=%v", openErr)
+			}
 			b, _ := io.ReadAll(rc)
 			_ = rc.Close()
 			runsContent = string(b)

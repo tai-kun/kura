@@ -1,3 +1,5 @@
+//declscope:namespace factory
+
 //go:build linux
 
 package platform

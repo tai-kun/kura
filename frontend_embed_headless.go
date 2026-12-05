@@ -1,5 +1,7 @@
 //go:build headless
 
+//declscope:namespace main
+
 package main
 
 import "io/fs"

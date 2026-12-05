@@ -1,3 +1,5 @@
+//declscope:namespace circuitBreaker
+
 package resilience
 
 import (

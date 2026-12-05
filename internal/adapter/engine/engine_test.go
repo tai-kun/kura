@@ -1,3 +1,5 @@
+//declscope:namespace restic
+
 package engine
 
 import (
