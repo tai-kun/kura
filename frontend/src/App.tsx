@@ -169,14 +169,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [snapshotFiles, setSnapshotFiles] = useState<Array<FileEntry>>([]);
   const [selectedPaths, setSelectedPaths] = useState<Array<string>>([]);
   const [fileFilter, setFileFilter] = useState("");
-  const [restoreDestDir, setRestoreDestDir] = useState("/tmp/kura-restore");
+  const [restoreDestDir, setRestoreDestDir] = useState("");
   const [overwriteMode, setOverwriteMode] = useState(false);
   const [diffEntries, setDiffEntries] = useState<Array<DiffEntry>>([]);
 
   const [logStatusFilter, setLogStatusFilter] = useState("");
   const [logOpFilter, setLogOpFilter] = useState("");
   const [recoverySheet, setRecoverySheet] = useState<RecoverySheet | null>(null);
-  const [diagOutPath, setDiagOutPath] = useState("/tmp/kura-diag.zip");
+  const [diagOutPath, setDiagOutPath] = useState("");
   const [anonymizePaths, setAnonymizePaths] = useState(true);
 
   const t = useCallback(
@@ -354,7 +354,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         effectiveRestoreProfileId,
         restoreTargetId,
         selectedSnapshotId,
-        restoreDestDir,
+        restoreDestDir.trim(),
         selectedPaths,
         overwriteMode,
       );
@@ -987,13 +987,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
                               "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
                             )}
-                            example="/tmp/kura-restore"
+                            example="~/kura-restore"
                           />
                         </span>
                         <Input
                           disabled={overwriteMode}
                           value={restoreDestDir}
                           onChange={(e) => setRestoreDestDir(e.target.value)}
+                          placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
                         />
                       </Field>
                       <div className="row-compact">
@@ -1018,7 +1019,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       <Button
                         data-variant="solid"
                         className={overwriteMode ? "btn-danger-solid" : undefined}
-                        disabled={!selectedSnapshotId}
+                        disabled={
+                          !selectedSnapshotId ||
+                          (!overwriteMode && restoreDestDir.trim().length === 0)
+                        }
                         onClick={() => {
                           if (overwriteMode) {
                             setConfirmOverwriteOpen(true);
@@ -1491,7 +1495,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。下のチェックを入れるとユーザー名やフォルダー名も伏せ字になります。",
                         "Bundles environment info and logs into a single ZIP without any passwords. Enable anonymization to mask usernames and local paths.",
                       )}
-                      example="/tmp/kura-diag.zip"
+                      example="~/kura-diag.zip"
                     />
                   </span>
                   <Field>
@@ -1500,6 +1504,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       maxLength={INPUT_LIMITS.pathMaxLen}
                       value={diagOutPath}
                       onChange={(e) => setDiagOutPath(e.target.value)}
+                      placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
                     />
                   </Field>
                   <label className="toggle-label">
@@ -1514,10 +1519,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   <div className="row">
                     <Button
                       data-variant="solid"
+                      disabled={diagOutPath.trim().length === 0}
                       onClick={() =>
                         void runSafe(async () => {
-                          await kuraApi.system.exportDiagnosticZip(diagOutPath, anonymizePaths);
-                          setStoreBanner(`Exported ${diagOutPath}`);
+                          const targetPath = diagOutPath.trim();
+                          await kuraApi.system.exportDiagnosticZip(targetPath, anonymizePaths);
+                          setStoreBanner(`Exported ${targetPath}`);
                         })
                       }
                     >

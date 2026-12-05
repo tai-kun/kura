@@ -1783,19 +1783,34 @@ td {
   font-size: 12px !important;
 }
 
-/* Multi-line password / encryption key textarea */
-.password-textarea {
+.password-input {
+  width: 100%;
+  height: var(--control-height);
+  min-height: var(--control-height);
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
   font-family: var(--font-password);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.5;
   letter-spacing: 0.05em;
   font-variant-ligatures: none;
-  resize: vertical;
-  min-height: 76px;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
-.password-textarea.masked {
-  -webkit-text-security: disc;
+.password-input:focus-visible {
+  outline: none;
+  border-color: var(--ui-ring-border);
+  box-shadow: 0 0 0 3px var(--ui-ring);
+}
+
+.password-input[aria-invalid="true"] {
+  border-color: var(--err);
 }
 
 /* === Comprehensive Visual, Geometry, Typography & Contrast Audit Refinements === */
@@ -1987,14 +2002,6 @@ h3,
 [data-slot="textarea"] {
   line-height: 1.65;
   padding-block: 10px;
-}
-
-.password-textarea {
-  line-height: 1.7;
-}
-
-.password-textarea.masked {
-  letter-spacing: 0.12em;
 }
 
 .pre-box,

@@ -15,6 +15,11 @@
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://tai-kun.github.io/kura/" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -393,7 +398,7 @@ export RESTIC_REPOSITORY="rclone:kura-gdrive:KuraBackups/work-docs"
 restic snapshots
 
 # 最新のスナップショットを復元
-restic restore latest --target /tmp/kura-restore</code></pre>
+restic restore latest --target ~/kura-restore</code></pre>
               <p class="recovery-note">
                 ※ 復元時には設定した暗号化パスワードが必要です。パスワードマネージャーや紙の控えに安全に保管してください。
               </p>
@@ -529,126 +534,6 @@ restic restore latest --target /tmp/kura-restore</code></pre>
       </div>
     </footer>
 
-    <script>
-      // Theme toggle (follows system preference by default, persists user override)
-      const root = document.documentElement;
-      const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
-      const heroShotImg = document.getElementById("hero-shot-img");
-
-      function isEffectiveDark() {
-        const current = root.getAttribute("data-theme");
-        return current ? current === "dark" : darkMedia.matches;
-      }
-
-      function syncThemeMedia() {
-        if (heroShotImg) {
-          heroShotImg.src = isEffectiveDark()
-            ? "./images/audit/03_home_populated_dark.png"
-            : "./images/dashboard.png";
-        }
-      }
-
-      const savedTheme = localStorage.getItem("kura-site-theme");
-      if (savedTheme === "dark" || savedTheme === "light") {
-        root.setAttribute("data-theme", savedTheme);
-      }
-      syncThemeMedia();
-      darkMedia.addEventListener("change", syncThemeMedia);
-
-      const themeToggle = document.getElementById("theme-toggle");
-      if (themeToggle) {
-        themeToggle.addEventListener("click", () => {
-          const next = isEffectiveDark() ? "light" : "dark";
-          root.setAttribute("data-theme", next);
-          localStorage.setItem("kura-site-theme", next);
-          syncThemeMedia();
-        });
-      }
-
-      // Screen gallery tabs
-      const shots = {
-        dashboard: {
-          src: "./images/dashboard.png",
-          alt: "Kura ホーム画面",
-          caption:
-            "<strong>ホーム</strong> — バックアップ設定ごとの保存先状態、前回実行・次回予定、ワンクリック実行、開いている履歴（マウント）件数を一目で確認できます。",
-        },
-        restore: {
-          src: "./images/restore.png",
-          alt: "Kura 復元・比較画面",
-          caption:
-            "<strong>復元・比較</strong> — 過去の履歴からファイルツリーを検索・選択して復元できるほか、2つの時点の差分比較やフォルダーとして開くマウント参照に対応しています。",
-        },
-        profiles: {
-          src: "./images/profiles.png",
-          alt: "Kura バックアップ設定画面",
-          caption:
-            "<strong>バックアップ設定</strong> — 基本の保存先と予備の保存先（Google ドライブ等）を柔軟に構成。対象ファイルの事前確認や古い履歴の削除予定確認、設定の書き出しも行えます。",
-        },
-        diagnostics: {
-          src: "./images/diagnostics.png",
-          alt: "Kura 履歴・診断画面",
-          caption:
-            "<strong>履歴・診断</strong> — restic・rclone（耐量子 TLS 対応状況）・FUSE・スケジューラーの動作診断、匿名化診断 ZIP の出力、アプリ非依存リカバリーシート生成を提供します。",
-        },
-      };
-
-      const activeImg = document.getElementById("active-shot-img");
-      const activeCaption = document.getElementById("active-shot-caption");
-      document.querySelectorAll(".gallery-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const item = shots[btn.dataset.shot];
-          if (!item) return;
-          document.querySelectorAll(".gallery-tab").forEach((b) => b.setAttribute("aria-selected", "false"));
-          btn.setAttribute("aria-selected", "true");
-          activeImg.src = item.src;
-          activeImg.alt = item.alt;
-          activeCaption.innerHTML = item.caption;
-        });
-      });
-
-      // OS install tabs
-      document.querySelectorAll(".os-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const os = btn.dataset.os;
-          document.querySelectorAll(".os-tab").forEach((b) => b.setAttribute("aria-selected", "false"));
-          btn.setAttribute("aria-selected", "true");
-          document.querySelectorAll(".os-panel").forEach((panel) => {
-            panel.hidden = panel.dataset.osPanel !== os;
-          });
-        });
-      });
-
-      // Lightbox
-      const lightbox = document.getElementById("lightbox");
-      const lightboxImg = document.getElementById("lightbox-img");
-      const lightboxLabel = document.getElementById("lightbox-label");
-      const lightboxClose = document.getElementById("lightbox-close");
-      let lastFocused = null;
-
-      function closeLightbox() {
-        lightbox.classList.remove("open");
-        if (lastFocused) lastFocused.focus();
-      }
-
-      document.querySelectorAll('img[data-zoom="true"]').forEach((img) => {
-        img.addEventListener("click", () => {
-          lastFocused = document.activeElement;
-          lightboxImg.src = img.src;
-          lightboxImg.alt = img.alt;
-          lightboxLabel.textContent = img.alt;
-          lightbox.classList.add("open");
-          lightboxClose.focus();
-        });
-      });
-
-      lightboxClose.addEventListener("click", closeLightbox);
-      lightbox.addEventListener("click", (e) => {
-        if (e.target === lightbox) closeLightbox();
-      });
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && lightbox.classList.contains("open")) closeLightbox();
-      });
-    </script>
+    <script src="./main.js" defer></script>
   </body>
 </html>

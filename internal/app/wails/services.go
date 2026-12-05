@@ -2,7 +2,11 @@ package wailsapp
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/adapter/engine"
 	"github.com/tai-kun/kura/internal/adapter/i18n"
@@ -69,9 +73,25 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	if err := config.ValidateProfile(profile, s.registry); err != nil {
 		return domain.Profile{}, err
 	}
+	if initialPassword != "" {
+		pwLen := utf8.RuneCountInString(initialPassword)
+		if len(initialPassword) > config.MaxPasswordLength || (initRepo && pwLen < config.MinPasswordLength) {
+			return domain.Profile{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+				"field":  "password",
+				"reason": "password must be at least 12 characters for new repositories and within maximum length",
+			})
+		}
+	}
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
 		return domain.Profile{}, err
+	}
+	existingProfile := false
+	for i := range cfg.Profiles {
+		if cfg.Profiles[i].ID == profile.ID {
+			existingProfile = true
+			break
+		}
 	}
 
 	if initialPassword != "" {
@@ -79,11 +99,31 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 			if err := s.secrets.Set(ctx, primary.PasswordKeyringKey, initialPassword); err != nil {
 				return domain.Profile{}, err
 			}
+			rollbackSecret := func() {
+				if !existingProfile {
+					_ = s.secrets.Delete(ctx, primary.PasswordKeyringKey)
+				}
+			}
 			if initRepo {
-				if provider, ok := s.registry.Get(primary.Type); ok {
-					if spec, err := provider.ResolveRepo(ctx, primary); err == nil {
-						_ = s.engine.Init(ctx, spec, []string{s.binaryPath, "password-helper", "--key", primary.PasswordKeyringKey})
-					}
+				provider, ok := s.registry.Get(primary.Type)
+				if !ok {
+					rollbackSecret()
+					return domain.Profile{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": primary.Type})
+				}
+				spec, err := provider.ResolveRepo(ctx, primary)
+				if err != nil {
+					rollbackSecret()
+					return domain.Profile{}, err
+				}
+				initEnv := make(map[string]string, len(spec.Env)+1)
+				for k, v := range spec.Env {
+					initEnv[k] = v
+				}
+				initEnv["RESTIC_PASSWORD"] = initialPassword
+				spec.Env = initEnv
+				if err := s.engine.Init(ctx, spec, nil); err != nil {
+					rollbackSecret()
+					return domain.Profile{}, err
 				}
 			}
 		}
@@ -114,15 +154,25 @@ func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) er
 	if err != nil {
 		return err
 	}
+	var removedTargets []domain.TargetConfig
 	next := make([]domain.Profile, 0, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
 		if p.ID != profileID {
 			next = append(next, p)
+		} else {
+			removedTargets = append(removedTargets, p.Targets...)
 		}
 	}
 	cfg.Profiles = next
 	if err := s.configStore.Save(ctx, cfg); err != nil {
 		return err
+	}
+	if s.secrets != nil {
+		for _, t := range removedTargets {
+			if strings.TrimSpace(t.PasswordKeyringKey) != "" {
+				_ = s.secrets.Delete(ctx, t.PasswordKeyringKey)
+			}
+		}
 	}
 	if s.scheduler != nil {
 		_ = s.scheduler.Sync(ctx, config.BuildScheduleJobs(cfg, s.binaryPath))
@@ -233,19 +283,27 @@ func (s *RestoreService) ListActiveMounts() []domain.ActiveMount {
 // SystemService exposes environment diagnostics, settings, recovery sheet, diagnostic ZIP, i18n, and GDrive OAuth.
 type SystemService struct {
 	configStore      port.ConfigStore
+	registry         port.DestinationRegistry
 	envChecker       port.EnvChecker
 	migration        *usecase.MigrationUseCase
 	diagnostics      *usecase.DiagnosticsUseCase
 	translator       *i18n.JSONTranslator
 	locale           port.LocaleDetector
 	rcloneConfigPath string
+	dataDir          string
 	appVersion       string
 	healthFlight     resilience.FlightGroup[domain.EnvHealth]
+}
+
+// SetDataDir configures the application data directory protected from diagnostic archive overwrites.
+func (s *SystemService) SetDataDir(dir string) {
+	s.dataDir = strings.TrimSpace(dir)
 }
 
 // NewSystemService creates a SystemService.
 func NewSystemService(
 	configStore port.ConfigStore,
+	registry port.DestinationRegistry,
 	envChecker port.EnvChecker,
 	migration *usecase.MigrationUseCase,
 	diagnostics *usecase.DiagnosticsUseCase,
@@ -256,6 +314,7 @@ func NewSystemService(
 ) *SystemService {
 	return &SystemService{
 		configStore:      configStore,
+		registry:         registry,
 		envChecker:       envChecker,
 		migration:        migration,
 		diagnostics:      diagnostics,
@@ -281,7 +340,20 @@ func (s *SystemService) GetSettings(ctx context.Context) (domain.AppConfig, erro
 }
 
 func (s *SystemService) SaveSettings(ctx context.Context, cfg domain.AppConfig) error {
-	if err := config.ValidateConfig(cfg, nil); err != nil {
+	current, err := s.configStore.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if (cfg.Binaries.ResticPath != "" && cfg.Binaries.ResticPath != current.Binaries.ResticPath) ||
+		(cfg.Binaries.RclonePath != "" && cfg.Binaries.RclonePath != current.Binaries.RclonePath) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "binaries",
+			"reason": "modifying executable binary paths via IPC is not permitted",
+		})
+	}
+	cfg.Binaries = current.Binaries
+	cfg.Profiles = current.Profiles
+	if err := config.ValidateConfig(cfg, s.registry); err != nil {
 		return err
 	}
 	return s.configStore.Save(ctx, cfg)
@@ -292,7 +364,114 @@ func (s *SystemService) GetRecoverySheet(ctx context.Context, profileID, targetI
 }
 
 func (s *SystemService) ExportDiagnosticZip(ctx context.Context, outPath string, anonymizePaths bool) error {
-	return s.diagnostics.ExportDiagnosticZIP(ctx, outPath, anonymizePaths)
+	resolvedOut, err := validateDiagnosticZipPath(outPath, s.configStore.ConfigPath(), s.dataDir)
+	if err != nil {
+		return err
+	}
+	return s.diagnostics.ExportDiagnosticZIP(ctx, resolvedOut, anonymizePaths)
+}
+
+func validateDiagnosticZipPath(rawPath, configPath, dataDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "out_path",
+			"reason": "diagnostic output path must be an absolute .zip path",
+		})
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+				"field":  "out_path",
+				"reason": "diagnostic output path contains control characters",
+			})
+		}
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+				"field":  "out_path",
+				"reason": "failed to resolve home directory",
+			})
+		}
+		if trimmed == "~" {
+			trimmed = home
+		} else {
+			trimmed = filepath.Join(home, trimmed[2:])
+		}
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "out_path",
+			"reason": "diagnostic output path must be an absolute .zip path",
+		})
+	}
+	cleaned := filepath.Clean(trimmed)
+	if !strings.EqualFold(filepath.Ext(cleaned), ".zip") {
+		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "out_path",
+			"reason": "diagnostic output file must have .zip extension",
+		})
+	}
+	if info, err := os.Lstat(cleaned); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", domain.NewCodedError(domain.ErrCodeIO, map[string]any{
+			"detail": "refusing to overwrite symbolic link",
+		})
+	}
+	resolvedOut := resolveDiagPathPrefix(cleaned)
+	for _, protected := range []string{dirIfNonEmpty(configPath), dataDir} {
+		if protected == "" {
+			continue
+		}
+		resolvedProtected := resolveDiagPathPrefix(protected)
+		if isWithinDir(resolvedProtected, resolvedOut) {
+			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+				"field":  "out_path",
+				"reason": "refusing to write diagnostic archive inside application config or data directory",
+			})
+		}
+	}
+	return resolvedOut, nil
+}
+
+func dirIfNonEmpty(filePath string) string {
+	if strings.TrimSpace(filePath) == "" {
+		return ""
+	}
+	return filepath.Dir(filePath)
+}
+
+func resolveDiagPathPrefix(p string) string {
+	cleaned := filepath.Clean(p)
+	cur := cleaned
+	suffix := make([]string, 0)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isWithinDir(dir, candidate string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+		candidate = strings.ToLower(candidate)
+	}
+	rel, err := filepath.Rel(dir, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func (s *SystemService) GetTranslations(ctx context.Context, lang string) map[string]string {

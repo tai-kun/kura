@@ -2,8 +2,12 @@ package resilience
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"time"
 )
+
+const defaultFlightTimeout = 5 * time.Minute
 
 type flightCall[T any] struct {
 	done chan struct{}
@@ -38,13 +42,26 @@ func (g *FlightGroup[T]) Do(ctx context.Context, key string, fn func(context.Con
 	g.calls[key] = call
 	g.mu.Unlock()
 
-	defer func() {
-		g.mu.Lock()
-		delete(g.calls, key)
-		g.mu.Unlock()
-		close(call.done)
+	go func() {
+		fnCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultFlightTimeout)
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				call.err = fmt.Errorf("singleflight panic: %v", r)
+			}
+			g.mu.Lock()
+			delete(g.calls, key)
+			g.mu.Unlock()
+			close(call.done)
+		}()
+		call.val, call.err = fn(fnCtx)
 	}()
 
-	call.val, call.err = fn(ctx)
-	return call.val, call.err
+	select {
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	case <-call.done:
+		return call.val, call.err
+	}
 }

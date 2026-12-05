@@ -88,6 +88,41 @@ const PRESET_FOLDERS = [
   { id: "proj", ja: "開発プロジェクト", en: "Projects", path: "/home/user/Projects" },
 ] as const;
 
+const MIN_PASSWORD_LENGTH = 12;
+const CLIPBOARD_CLEAR_DELAY_MS = 45_000;
+let pendingClipboardClearTimer: number | null = null;
+
+function cancelScheduledClipboardClear(): void {
+  if (pendingClipboardClearTimer !== null) {
+    window.clearTimeout(pendingClipboardClearTimer);
+    pendingClipboardClearTimer = null;
+  }
+}
+
+function scheduleClipboardClear(copiedSecret: string): void {
+  cancelScheduledClipboardClear();
+  pendingClipboardClearTimer = window.setTimeout(() => {
+    pendingClipboardClearTimer = null;
+    void (async () => {
+      try {
+        if (navigator.clipboard?.readText) {
+          const current = await navigator.clipboard.readText();
+          if (current !== copiedSecret) {
+            return;
+          }
+        }
+        await navigator.clipboard?.writeText("");
+      } catch {
+        return;
+      }
+    })();
+  }, CLIPBOARD_CLEAR_DELAY_MS);
+}
+
+export function resetClipboardClearTimerForTest(): void {
+  cancelScheduledClipboardClear();
+}
+
 type SchedulePreset = "hourly" | "daily" | "weekly" | "manual" | "custom";
 
 function parseNonNegativeInt(raw: string): number {
@@ -229,8 +264,10 @@ export function FirstRunWizardDialog(props: {
     (step === 1 && allPaths.length > 0 && !pathsLimitError && !excludeLimitError) ||
     (step === 2 && isDestinationValid) ||
     (step === 3 && !hasRetentionError && !hasScheduleError) ||
-    (step === 4 && confirmed && password.length >= 4) ||
+    (step === 4 && confirmed && password.length >= MIN_PASSWORD_LENGTH) ||
     step === 5;
+
+  const passwordTooShort = password.length > 0 && password.length < MIN_PASSWORD_LENGTH;
 
   if (props.open !== prevOpen) {
     setPrevOpen(props.open);
@@ -238,17 +275,21 @@ export function FirstRunWizardDialog(props: {
       setStep(0);
       setExcludeText((props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS).join("\n"));
       setSavedDefaultExclude(false);
-      setPassword("");
-      setShowPassword(false);
-      setConfirmed(false);
-      setCopied(false);
-      setGenOpen(false);
     }
+    setPassword("");
+    setShowPassword(false);
+    setConfirmed(false);
+    setCopied(false);
+    setGenOpen(false);
   }
 
   const handleClose = (open: boolean) => {
     if (!open) {
       setGenOpen(false);
+      setPassword("");
+      setShowPassword(false);
+      setConfirmed(false);
+      setCopied(false);
     }
     props.onOpenChange(open);
   };
@@ -262,9 +303,11 @@ export function FirstRunWizardDialog(props: {
     if (!password || !navigator.clipboard?.writeText) {
       return;
     }
+    const copiedSecret = password;
     try {
-      await navigator.clipboard.writeText(password);
+      await navigator.clipboard.writeText(copiedSecret);
       setCopied(true);
+      scheduleClipboardClear(copiedSecret);
     } catch {
       setCopied(false);
     }
@@ -909,8 +952,8 @@ export function FirstRunWizardDialog(props: {
                   <span className="field-label-row">
                     <FieldLabel>
                       {ui(
-                        "暗号化パスワードを入力（4文字以上）",
-                        "Encryption password (4+ characters)",
+                        "暗号化パスワードを入力（12文字以上）",
+                        "Encryption password (12+ characters)",
                       )}
                     </FieldLabel>
                     <FieldHelp
@@ -922,28 +965,39 @@ export function FirstRunWizardDialog(props: {
                       )}
                     />
                   </span>
-                  <Textarea
-                    rows={3}
-                    className={showPassword ? "password-textarea" : "password-textarea masked"}
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    className="password-input"
                     aria-label={ui("暗号化パスワード", "Encryption password")}
+                    aria-invalid={passwordTooShort || undefined}
                     maxLength={INPUT_LIMITS.passwordMaxLen}
                     spellCheck={false}
-                    autoComplete="off"
+                    autoComplete="new-password"
+                    autoCapitalize="off"
+                    autoCorrect="off"
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
                       setCopied(false);
                     }}
                     placeholder={ui(
-                      "例：強力なパスフレーズや複数行の暗号鍵を入力・貼り付け",
-                      "e.g. strong passphrase or multi-line encryption key",
+                      "例：12文字以上の強力なパスフレーズを入力",
+                      "e.g. a strong passphrase (12+ characters)",
                     )}
                   />
+                  {passwordTooShort && (
+                    <p className="field-error" role="alert">
+                      {ui(
+                        "安全のため、暗号化パスワードは 12 文字以上で入力してください。",
+                        "Encryption password must be at least 12 characters.",
+                      )}
+                    </p>
+                  )}
                   <div className="field-meta-row">
                     <span className="field-hint" style={{ margin: 0 }}>
                       {ui(
-                        "複数行の暗号鍵や長文パスフレーズにも対応しています。",
-                        "Supports multi-line encryption keys and long passphrases.",
+                        "コピーしたパスワードは 45 秒後にクリップボードから自動消去されます。",
+                        "Copied passwords are automatically cleared from the clipboard after 45 seconds.",
                       )}
                     </span>
                     <span className="field-count">
@@ -1162,7 +1216,7 @@ export function FirstRunWizardDialog(props: {
               data-variant="solid"
               disabled={
                 !confirmed ||
-                password.length < 4 ||
+                password.length < MIN_PASSWORD_LENGTH ||
                 allPaths.length === 0 ||
                 Boolean(pathsLimitError) ||
                 Boolean(excludeLimitError) ||
@@ -1176,6 +1230,11 @@ export function FirstRunWizardDialog(props: {
                     .toLowerCase()
                     .replaceAll(/[^a-z0-9]+/g, "-")
                     .replaceAll(/^-+|-+$/g, "") || "default";
+                const submittedPassword = password;
+                setPassword("");
+                setShowPassword(false);
+                setConfirmed(false);
+                setCopied(false);
                 props.onComplete(
                   createDefaultProfile(
                     id,
@@ -1200,7 +1259,7 @@ export function FirstRunWizardDialog(props: {
                       },
                     },
                   ),
-                  password,
+                  submittedPassword,
                 );
               }}
             >
@@ -1238,12 +1297,16 @@ export function ConnectExistingDialog(props: {
     setPrevOpen(props.open);
     if (props.open) {
       setStep(0);
-      setPassword("");
-      setShowPassword(false);
     }
+    setPassword("");
+    setShowPassword(false);
   }
 
   const handleClose = (open: boolean) => {
+    if (!open) {
+      setPassword("");
+      setShowPassword(false);
+    }
     props.onOpenChange(open);
   };
 
@@ -1352,18 +1415,20 @@ export function ConnectExistingDialog(props: {
                     )}
                   />
                 </span>
-                <Textarea
-                  rows={3}
-                  className={showPassword ? "password-textarea" : "password-textarea masked"}
+                <input
+                  type={showPassword ? "text" : "password"}
+                  className="password-input"
                   aria-label={ui("暗号化パスワード", "Encryption password")}
                   maxLength={INPUT_LIMITS.passwordMaxLen}
                   spellCheck={false}
-                  autoComplete="off"
+                  autoComplete="current-password"
+                  autoCapitalize="off"
+                  autoCorrect="off"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={ui(
-                    "既存の暗号化パスワードまたは複数行の暗号鍵を入力",
-                    "Enter your existing password or multi-line key",
+                    "既存の暗号化パスワードを入力",
+                    "Enter your existing encryption password",
                   )}
                 />
                 <div className="field-meta-row">
@@ -1459,7 +1524,10 @@ export function ConnectExistingDialog(props: {
                   provider === "local"
                     ? { repo_path: repoLocation.trim() }
                     : { rclone_remote: "kura-gdrive", repo_subpath: repoLocation.trim() };
-                props.onComplete(id, name.trim(), tgt, password);
+                const submittedPassword = password;
+                setPassword("");
+                setShowPassword(false);
+                props.onComplete(id, name.trim(), tgt, submittedPassword);
               }}
             >
               {ui("このバックアップを読み込む", "Load this backup")}

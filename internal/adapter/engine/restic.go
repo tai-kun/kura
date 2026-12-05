@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,9 +23,21 @@ import (
 
 var _ port.SnapshotEngine = (*ResticEngine)(nil)
 
+const (
+	maxDetailLogBytes = 256 * 1024
+	maxStdoutBytes    = 64 * 1024 * 1024
+)
+
+var (
+	snapshotIDRe = regexp.MustCompile(`^(latest|[0-9a-fA-F]{8,64})$`)
+	lockIDRe     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+)
+
 // ResticEngine implements port.SnapshotEngine by invoking the restic CLI.
 type ResticEngine struct {
 	binaryPath string
+	rclonePath string
+	runtimeDir string
 }
 
 // NewResticEngine creates a ResticEngine using the given binary path (defaults to "restic").
@@ -34,9 +48,19 @@ func NewResticEngine(binaryPath string) *ResticEngine {
 	return &ResticEngine{binaryPath: binaryPath}
 }
 
+// SetRclonePath configures the explicit rclone binary path forwarded via -o rclone.program.
+func (e *ResticEngine) SetRclonePath(rclonePath string) {
+	e.rclonePath = strings.TrimSpace(rclonePath)
+}
+
+// SetRuntimeDir configures the user-private runtime directory for temporary file lists.
+func (e *ResticEngine) SetRuntimeDir(dir string) {
+	e.runtimeDir = strings.TrimSpace(dir)
+}
+
 // Init initializes a new restic repository.
 func (e *ResticEngine) Init(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
-	args, err := baseArgs(passwordCmd, "init", "--json")
+	args, err := e.commandArgs(spec, passwordCmd, "init", "--json")
 	if err != nil {
 		return err
 	}
@@ -44,45 +68,46 @@ func (e *ResticEngine) Init(ctx context.Context, spec port.RepoSpec, passwordCmd
 	return err
 }
 
-// Backup runs restic backup with verbatim file list input and streams NDJSON progress.
+// Backup runs restic backup with NUL-delimited file list input and streams NDJSON progress.
 func (e *ResticEngine) Backup(
 	ctx context.Context,
 	spec port.RepoSpec,
 	req domain.BackupRequest,
 	onProgress func(domain.Progress),
 ) (domain.BackupResult, error) {
-	// Use a 0600 temp file with --files-from-verbatim to avoid ARG_MAX limits and glob expansion.
-	filesPath, cleanup, err := writeFilesList(req.Files)
+	// Use a 0600 temp file with --files-from-raw (NUL-delimited) to prevent newline injection and ARG_MAX limits.
+	filesPath, cleanup, err := writeFilesList(e.runtimeDir, req.Files)
 	if err != nil {
 		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
 	}
 	defer cleanup()
 
-	args, err := baseArgs(req.PasswordCmd, "backup", "--json", "--files-from-verbatim", filesPath)
-	if err != nil {
-		return domain.BackupResult{}, err
-	}
+	subArgs := []string{"backup", "--json", "--files-from-raw=" + filesPath}
 	for _, tag := range req.Tags {
 		if tag != "" {
-			args = append(args, "--tag", tag)
+			subArgs = append(subArgs, "--tag="+tag)
 		}
 	}
 	if req.UploadLimitKiB > 0 {
-		args = append(args, "--limit-upload", strconv.Itoa(req.UploadLimitKiB))
+		subArgs = append(subArgs, "--limit-upload="+strconv.Itoa(req.UploadLimitKiB))
 	}
 	if req.DryRun {
-		args = append(args, "--dry-run")
+		subArgs = append(subArgs, "--dry-run")
+	}
+	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
+	if err != nil {
+		return domain.BackupResult{}, err
 	}
 
-	cmd := exec.CommandContext(ctx, e.binaryPath, args...)
+	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
 	cmd.Env = buildResticEnv(spec)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return domain.BackupResult{}, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
@@ -118,7 +143,6 @@ func (e *ResticEngine) Backup(
 			res.BytesProcessed = ev.summary.BytesProcessed
 		case backupEventError:
 			res.SkippedCount++
-			const maxDetailLogBytes = 256 * 1024
 			if detailLog.Len() < maxDetailLogBytes {
 				detailLog.WriteString(ev.errorMsg)
 				detailLog.WriteByte('\n')
@@ -128,11 +152,16 @@ func (e *ResticEngine) Backup(
 	scanErr := sc.Err()
 	waitErr := cmd.Wait()
 
-	if stderrBuf.Len() > 0 {
+	if stderrBuf.Len() > 0 && detailLog.Len() < maxDetailLogBytes {
 		if detailLog.Len() > 0 {
 			detailLog.WriteByte('\n')
 		}
-		detailLog.WriteString(strings.TrimSpace(stderrBuf.String()))
+		rem := maxDetailLogBytes - detailLog.Len()
+		s := strings.TrimSpace(stderrBuf.String())
+		if len(s) > rem {
+			s = s[:rem]
+		}
+		detailLog.WriteString(s)
 	}
 	res.DetailLog = strings.TrimSpace(detailLog.String())
 
@@ -157,14 +186,15 @@ func (e *ResticEngine) Snapshots(
 	passwordCmd []string,
 	tags []string,
 ) ([]domain.SnapshotInfo, error) {
-	args, err := baseArgs(passwordCmd, "snapshots", "--json")
-	if err != nil {
-		return nil, err
-	}
+	subArgs := []string{"snapshots", "--json"}
 	for _, tag := range tags {
 		if tag != "" {
-			args = append(args, "--tag", tag)
+			subArgs = append(subArgs, "--tag="+tag)
 		}
+	}
+	args, err := e.commandArgs(spec, passwordCmd, subArgs...)
+	if err != nil {
+		return nil, err
 	}
 
 	stdout, _, err := e.run(ctx, spec, args)
@@ -180,35 +210,37 @@ func (e *ResticEngine) Forget(
 	spec port.RepoSpec,
 	req domain.ForgetRequest,
 ) (domain.ForgetResult, error) {
+	if req.Retention.GroupBy != "" && !isValidGroupBy(req.Retention.GroupBy) {
+		return domain.ForgetResult{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field": "retention.group_by",
+		})
+	}
 	buildForgetArgs := func(dryRun bool) ([]string, error) {
-		args, err := baseArgs(req.PasswordCmd, "forget", "--json")
-		if err != nil {
-			return nil, err
-		}
+		subArgs := []string{"forget", "--json"}
 		if req.Retention.GroupBy != "" {
-			args = append(args, "--group-by", req.Retention.GroupBy)
+			subArgs = append(subArgs, "--group-by="+req.Retention.GroupBy)
 		}
 		if req.Retention.KeepLast > 0 {
-			args = append(args, "--keep-last", strconv.Itoa(req.Retention.KeepLast))
+			subArgs = append(subArgs, "--keep-last="+strconv.Itoa(req.Retention.KeepLast))
 		}
 		if req.Retention.KeepDaily > 0 {
-			args = append(args, "--keep-daily", strconv.Itoa(req.Retention.KeepDaily))
+			subArgs = append(subArgs, "--keep-daily="+strconv.Itoa(req.Retention.KeepDaily))
 		}
 		if req.Retention.KeepWeekly > 0 {
-			args = append(args, "--keep-weekly", strconv.Itoa(req.Retention.KeepWeekly))
+			subArgs = append(subArgs, "--keep-weekly="+strconv.Itoa(req.Retention.KeepWeekly))
 		}
 		if req.Retention.KeepMonthly > 0 {
-			args = append(args, "--keep-monthly", strconv.Itoa(req.Retention.KeepMonthly))
+			subArgs = append(subArgs, "--keep-monthly="+strconv.Itoa(req.Retention.KeepMonthly))
 		}
 		for _, tag := range req.Tags {
 			if tag != "" {
-				args = append(args, "--tag", tag)
+				subArgs = append(subArgs, "--tag="+tag)
 			}
 		}
 		if dryRun {
-			args = append(args, "--dry-run")
+			subArgs = append(subArgs, "--dry-run")
 		}
-		return args, nil
+		return e.commandArgs(spec, req.PasswordCmd, subArgs...)
 	}
 
 	// Pre-flight dry-run enforces min_keep_guard so a misconfigured policy cannot wipe all snapshots.
@@ -247,7 +279,7 @@ func (e *ResticEngine) Forget(
 
 // Prune removes unreferenced pack data from the repository.
 func (e *ResticEngine) Prune(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
-	args, err := baseArgs(passwordCmd, "prune")
+	args, err := e.commandArgs(spec, passwordCmd, "prune")
 	if err != nil {
 		return err
 	}
@@ -261,16 +293,24 @@ func (e *ResticEngine) Check(
 	spec port.RepoSpec,
 	req domain.CheckRequest,
 ) (domain.CheckResult, error) {
-	args, err := baseArgs(req.PasswordCmd, "check")
+	subArgs := []string{"check"}
+	if req.ReadDataSubset != "" {
+		subset, err := domain.ParseReadDataSubset(req.ReadDataSubset)
+		if err != nil {
+			return domain.CheckResult{}, err
+		}
+		subArgs = append(subArgs, "--read-data-subset="+subset.String())
+	}
+	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
 	if err != nil {
 		return domain.CheckResult{}, err
-	}
-	if req.ReadDataSubset != "" {
-		args = append(args, "--read-data-subset", req.ReadDataSubset)
 	}
 
 	stdout, stderr, runErr := e.run(ctx, spec, args)
 	detail := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(string(stdout)), strings.TrimSpace(stderr)}, "\n"))
+	if len(detail) > maxDetailLogBytes {
+		detail = detail[:maxDetailLogBytes]
+	}
 	res := domain.CheckResult{
 		Passed:    runErr == nil,
 		Subset:    req.ReadDataSubset,
@@ -288,7 +328,7 @@ func (e *ResticEngine) ListLocks(
 	spec port.RepoSpec,
 	passwordCmd []string,
 ) ([]domain.LockInfo, error) {
-	listArgs, err := baseArgs(passwordCmd, "list", "locks", "--no-lock", "-q")
+	listArgs, err := e.commandArgs(spec, passwordCmd, "list", "locks", "--no-lock", "-q")
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +344,12 @@ func (e *ResticEngine) ListLocks(
 		if id == "" {
 			continue
 		}
-		catArgs, err := baseArgs(passwordCmd, "cat", "lock", id, "--no-lock", "--json")
+		if !lockIDRe.MatchString(id) {
+			return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+				"detail": "invalid lock identifier returned by repository",
+			})
+		}
+		catArgs, err := e.commandArgs(spec, passwordCmd, "cat", "lock", "--no-lock", "--json", "--", id)
 		if err != nil {
 			return nil, err
 		}
@@ -331,13 +376,16 @@ func (e *ResticEngine) ListLocks(
 			Exclusive: raw.Exclusive,
 		})
 	}
+	if err := sc.Err(); err != nil {
+		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
+	}
 	return locks, nil
 }
 
 // Unlock removes stale locks from the repository without using --remove-all.
 func (e *ResticEngine) Unlock(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
 	// Never pass --remove-all so active locks held by other processes are preserved.
-	args, err := baseArgs(passwordCmd, "unlock")
+	args, err := e.commandArgs(spec, passwordCmd, "unlock")
 	if err != nil {
 		return err
 	}
@@ -352,7 +400,10 @@ func (e *ResticEngine) ListFiles(
 	passwordCmd []string,
 	snapshotID string,
 ) ([]domain.FileEntry, error) {
-	args, err := baseArgs(passwordCmd, "ls", "--json", snapshotID)
+	if !snapshotIDRe.MatchString(snapshotID) {
+		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "snapshot_id"})
+	}
+	args, err := e.commandArgs(spec, passwordCmd, "ls", "--json", "--", snapshotID)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +458,13 @@ func (e *ResticEngine) Diff(
 	passwordCmd []string,
 	fromID, toID string,
 ) ([]domain.DiffEntry, error) {
-	jsonArgs, err := baseArgs(passwordCmd, "diff", "--json", fromID, toID)
+	if !snapshotIDRe.MatchString(fromID) {
+		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "from_snapshot_id"})
+	}
+	if !snapshotIDRe.MatchString(toID) {
+		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "to_snapshot_id"})
+	}
+	jsonArgs, err := e.commandArgs(spec, passwordCmd, "diff", "--json", "--", fromID, toID)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +484,7 @@ func (e *ResticEngine) Diff(
 		return nil, runErr
 	}
 
-	textArgs, err := baseArgs(passwordCmd, "diff", fromID, toID)
+	textArgs, err := e.commandArgs(spec, passwordCmd, "diff", "--", fromID, toID)
 	if err != nil {
 		return nil, err
 	}
@@ -445,6 +502,9 @@ func (e *ResticEngine) Restore(
 	req domain.RestoreRequest,
 	_ func(domain.Progress),
 ) error {
+	if !snapshotIDRe.MatchString(req.SnapshotID) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "snapshot_id"})
+	}
 	if !req.Overwrite {
 		if entries, err := os.ReadDir(req.TargetDir); err == nil && len(entries) > 0 {
 			return domain.NewCodedError(domain.ErrCodeIO, map[string]any{
@@ -452,14 +512,16 @@ func (e *ResticEngine) Restore(
 			})
 		}
 	}
-	args, err := baseArgs(req.PasswordCmd, "restore", req.SnapshotID, "--target", req.TargetDir)
-	if err != nil {
-		return err
-	}
+	subArgs := []string{"restore", "--target=" + req.TargetDir}
 	for _, inc := range req.Include {
 		if inc != "" {
-			args = append(args, "--include", inc)
+			subArgs = append(subArgs, "--include="+inc)
 		}
+	}
+	subArgs = append(subArgs, "--", req.SnapshotID)
+	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
+	if err != nil {
+		return err
 	}
 	_, _, err = e.run(ctx, spec, args)
 	return err
@@ -479,15 +541,17 @@ func (e *ResticEngine) Mount(
 		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
 	}
 
-	args, err := baseArgs(passwordCmd, "mount", mountDir)
+	preDev, hasPreDev := pathDeviceID(mountDir)
+
+	args, err := e.commandArgs(spec, passwordCmd, "mount", "--", mountDir)
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.Command(e.binaryPath, args...)
+	cmd := exec.Command(e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separator and sanitized env
 	cmd.Env = buildResticEnv(spec)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
@@ -512,9 +576,12 @@ func (e *ResticEngine) Mount(
 		case waitErr := <-doneCh:
 			return nil, classifyResticError(ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
 		case <-readyDeadline.C:
-			mounted = true
+			_ = stopMountProcess(cmd, mountDir, doneCh)
+			return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+				"detail": "timed out waiting for FUSE mount readiness",
+			})
 		case <-ticker.C:
-			if isMountReady(mountDir) {
+			if isMountReady(mountDir, preDev, hasPreDev) {
 				mounted = true
 			}
 		}
@@ -530,13 +597,30 @@ func (e *ResticEngine) Mount(
 	}, nil
 }
 
+func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]string, error) {
+	hasDirectPassword := spec.Env != nil && spec.Env["RESTIC_PASSWORD"] != ""
+	if len(passwordCmd) == 0 && !hasDirectPassword {
+		return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{"detail": "password command is required"})
+	}
+	args := make([]string, 0, 4+len(subArgs))
+	if len(passwordCmd) > 0 {
+		args = append(args, "--password-command="+shellQuoteJoin(passwordCmd))
+	}
+	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
+		args = append(args, "-o", "rclone.program="+e.rclonePath)
+	}
+	args = append(args, subArgs...)
+	return args, nil
+}
+
 func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []string) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, e.binaryPath, args...)
+	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
 	cmd.Env = buildResticEnv(spec)
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
+	stdoutBuf := newLimitedBuffer(maxStdoutBytes)
+	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
 
 	err := cmd.Run()
 	if err != nil {
@@ -550,14 +634,44 @@ func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []strin
 	return stdoutBuf.Bytes(), stderrBuf.String(), nil
 }
 
-func baseArgs(passwordCmd []string, subArgs ...string) ([]string, error) {
-	if len(passwordCmd) == 0 {
-		return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{"detail": "password command is required"})
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if l.buf.Len() < l.limit {
+		rem := l.limit - l.buf.Len()
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		_, _ = l.buf.Write(p)
 	}
-	args := make([]string, 0, 2+len(subArgs))
-	args = append(args, "--password-command", shellQuoteJoin(passwordCmd))
-	args = append(args, subArgs...)
-	return args, nil
+	return total, nil
+}
+
+func (l *limitedBuffer) Bytes() []byte  { return l.buf.Bytes() }
+func (l *limitedBuffer) String() string { return l.buf.String() }
+func (l *limitedBuffer) Len() int       { return l.buf.Len() }
+
+func isValidGroupBy(groupBy string) bool {
+	parts := strings.Split(groupBy, ",")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		switch strings.TrimSpace(p) {
+		case "host", "paths", "tags", "none":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var allowedParentEnvKeys = map[string]bool{
@@ -568,8 +682,8 @@ var allowedParentEnvKeys = map[string]bool{
 	"GODEBUG": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 }
 
-func buildResticEnv(spec port.RepoSpec) []string {
-	// Minimize blast radius by forwarding only essential OS runtime env vars plus explicit spec.Env.
+//declscope:shared // shared sanitized parent environment builder across engine tools
+func buildSanitizedParentEnvMap() map[string]string {
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
 		if k, v, ok := strings.Cut(kv, "="); ok {
@@ -578,6 +692,12 @@ func buildResticEnv(spec port.RepoSpec) []string {
 			}
 		}
 	}
+	return envMap
+}
+
+func buildResticEnv(spec port.RepoSpec) []string {
+	// Minimize blast radius by forwarding only essential OS runtime env vars plus explicit spec.Env.
+	envMap := buildSanitizedParentEnvMap()
 	for k, v := range spec.Env {
 		envMap[k] = v
 	}
@@ -594,15 +714,55 @@ func buildResticEnv(spec port.RepoSpec) []string {
 }
 
 func shellQuoteJoin(parts []string) string {
+	return shellQuoteJoinForOS(parts, runtime.GOOS)
+}
+
+func shellQuoteJoinForOS(parts []string, goos string) string {
 	quoted := make([]string, len(parts))
 	for i, p := range parts {
 		if isShellSafeToken(p) {
 			quoted[i] = p
 			continue
 		}
+		if goos == "windows" {
+			quoted[i] = escapeWindowsCommandArg(p)
+			continue
+		}
 		quoted[i] = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 	}
 	return strings.Join(quoted, " ")
+}
+
+func escapeWindowsCommandArg(s string) string {
+	if s == "" {
+		return `""`
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	backslashes := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			backslashes++
+		case '"':
+			for j := 0; j < backslashes*2+1; j++ {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			backslashes = 0
+		default:
+			for j := 0; j < backslashes; j++ {
+				b.WriteByte('\\')
+			}
+			backslashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	for j := 0; j < backslashes*2; j++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func isShellSafeToken(s string) bool {
@@ -619,8 +779,15 @@ func isShellSafeToken(s string) bool {
 	return true
 }
 
-func writeFilesList(files []string) (string, func(), error) {
-	f, err := os.CreateTemp("", "kura-files-*.txt")
+func writeFilesList(runtimeDir string, files []string) (string, func(), error) {
+	tmpDir := ""
+	if strings.TrimSpace(runtimeDir) != "" {
+		if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+			return "", nil, err
+		}
+		tmpDir = runtimeDir
+	}
+	f, err := os.CreateTemp(tmpDir, "kura-files-*.raw")
 	if err != nil {
 		return "", nil, err
 	}
@@ -634,7 +801,17 @@ func writeFilesList(files []string) (string, func(), error) {
 	}
 	w := bufio.NewWriter(f)
 	for _, p := range files {
-		if _, err := w.WriteString(p + "\n"); err != nil {
+		if strings.IndexByte(p, 0) >= 0 {
+			_ = f.Close()
+			cleanup()
+			return "", nil, fmt.Errorf("file path contains NUL byte")
+		}
+		if _, err := w.WriteString(p); err != nil {
+			_ = f.Close()
+			cleanup()
+			return "", nil, err
+		}
+		if err := w.WriteByte(0); err != nil {
 			_ = f.Close()
 			cleanup()
 			return "", nil, err
@@ -922,35 +1099,66 @@ func isUnknownFlagError(stderr string) bool {
 	return strings.Contains(lower, "unknown flag") && strings.Contains(lower, "json")
 }
 
-func isMountReady(mountDir string) bool {
+func isMountReady(mountDir string, preDev uint64, hasPreDev bool) bool {
+	if hasPreDev {
+		if curDev, ok := pathDeviceID(mountDir); ok && curDev != preDev {
+			return true
+		}
+	}
 	entries, err := os.ReadDir(mountDir)
 	return err == nil && len(entries) > 0
+}
+
+func resolveUnmountBin(candidates ...string) string {
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
 
 func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error {
 	var unmountErr error
 	switch runtime.GOOS {
 	case "linux":
-		unmountErr = exec.Command("fusermount3", "-u", mountDir).Run()
+		bin := resolveUnmountBin("/usr/bin/fusermount3", "/bin/fusermount3", "/usr/bin/fusermount", "/bin/fusermount")
+		if bin == "" {
+			if p, err := exec.LookPath("fusermount3"); err == nil {
+				bin = p
+			} else if p, err := exec.LookPath("fusermount"); err == nil {
+				bin = p
+			}
+		}
+		if bin != "" {
+			unmountErr = exec.Command(bin, "-u", "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system fusermount binary with -- separator
+		} else {
+			unmountErr = fmt.Errorf("fusermount binary not found")
+		}
 	case "darwin":
-		unmountErr = exec.Command("umount", mountDir).Run()
+		bin := resolveUnmountBin("/sbin/umount", "/usr/sbin/umount")
+		if bin == "" {
+			bin = "umount"
+		}
+		unmountErr = exec.Command(bin, "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system umount binary with -- separator
 	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
 	select {
 	case err := <-doneCh:
-		if unmountErr != nil && err != nil {
+		if unmountErr != nil {
 			return unmountErr
 		}
-		return nil
+		return err
 	case <-time.After(3 * time.Second):
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		if err := <-doneCh; err != nil && unmountErr == nil {
-			return err
+		waitErr := <-doneCh
+		if unmountErr != nil {
+			return unmountErr
 		}
-		return unmountErr
+		return waitErr
 	}
 }

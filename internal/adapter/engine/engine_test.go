@@ -215,3 +215,118 @@ func TestBuildResticEnv_MinimizesBlastRadius(t *testing.T) {
 		t.Fatalf("expected RESTIC_REPOSITORY in sanitized env")
 	}
 }
+
+func TestParseRcloneVersion_GoDebugLastWinsAndTLS13(t *testing.T) {
+	// Arrange
+	out := "rclone v1.73.0\n- go/version: go1.26.2\n"
+
+	// Act
+	_, _, pqReenabled := ParseRcloneVersion(out, "tlsmlkem=0,tlsmlkem=1")
+	_, _, pqTLS13Off := ParseRcloneVersion(out, "tls13=0")
+	_, _, pqSecpOff := ParseRcloneVersion(out, "tlssecpmlkem=0")
+
+	// Assert
+	if !pqReenabled {
+		t.Fatalf("expected last-wins tlsmlkem=1 to keep PQ-TLS enabled")
+	}
+	if pqTLS13Off {
+		t.Fatalf("expected tls13=0 to disable PQ-TLS")
+	}
+	if pqSecpOff {
+		t.Fatalf("expected tlssecpmlkem=0 to disable PQ-TLS")
+	}
+}
+
+func TestResticEngine_RejectsInjectedIDsAndNulPaths(t *testing.T) {
+	// Arrange
+	eng := NewResticEngine("restic")
+	spec := port.RepoSpec{URI: "/tmp/repo"}
+	passCmd := []string{"echo", "pw"}
+
+	// Act
+	_, errList := eng.ListFiles(context.Background(), spec, passCmd, "--password-command=evil")
+	_, errDiff := eng.Diff(context.Background(), spec, passCmd, "abc12345", "-o")
+	errRestore := eng.Restore(context.Background(), spec, domain.RestoreRequest{
+		PasswordCmd: passCmd,
+		SnapshotID:  "-r",
+		TargetDir:   t.TempDir(),
+	}, nil)
+	_, errForget := eng.Forget(context.Background(), spec, domain.ForgetRequest{
+		PasswordCmd: passCmd,
+		Retention:   domain.RetentionConfig{GroupBy: "host,--evil"},
+	})
+	_, _, errNul := writeFilesList(t.TempDir(), []string{"/tmp/a\x00b"})
+
+	// Assert
+	if domain.ErrorCode(errList) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for bad ListFiles snapshotID, got %v", errList)
+	}
+	if domain.ErrorCode(errDiff) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for bad Diff toID, got %v", errDiff)
+	}
+	if domain.ErrorCode(errRestore) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for bad Restore snapshotID, got %v", errRestore)
+	}
+	if domain.ErrorCode(errForget) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for bad Forget group_by, got %v", errForget)
+	}
+	if errNul == nil {
+		t.Fatalf("expected error for NUL byte in file list")
+	}
+}
+
+func TestShellQuoteJoinForOS(t *testing.T) {
+	// Arrange
+	parts := []string{`C:\Program Files\Kura\kura.exe`, "password-helper", "--key", "kura:profile:work:local"}
+
+	// Act
+	win := shellQuoteJoinForOS(parts, "windows")
+	unix := shellQuoteJoinForOS([]string{"/opt/kura app/kura", "it's"}, "linux")
+
+	// Assert
+	if win != `"C:\Program Files\Kura\kura.exe" password-helper --key kura:profile:work:local` {
+		t.Fatalf("unexpected windows quoting: %s", win)
+	}
+	if unix != `'/opt/kura app/kura' 'it'\''s'` {
+		t.Fatalf("unexpected unix quoting: %s", unix)
+	}
+}
+
+func TestWriteGDriveRemote_ValidatesRemoteNameAndJSON(t *testing.T) {
+	// Arrange
+	cfgPath := filepath.Join(t.TempDir(), "rclone.conf")
+
+	// Act
+	errBadRemote := WriteGDriveRemote(cfgPath, "bad:remote", `{"access_token":"tok"}`, "", "")
+	errBadJSON := WriteGDriveRemote(cfgPath, "kura-gdrive", `{invalid`, "", "")
+
+	// Assert
+	if errBadRemote == nil {
+		t.Fatalf("expected error for invalid remote name")
+	}
+	if errBadJSON == nil {
+		t.Fatalf("expected error for invalid token JSON")
+	}
+}
+
+func TestResticEngine_AllowsDirectResticPasswordWithoutPasswordCmd(t *testing.T) {
+	// Arrange
+	eng := NewResticEngine("restic")
+	spec := port.RepoSpec{
+		URI: "/tmp/repo",
+		Env: map[string]string{"RESTIC_PASSWORD": "direct-init-password"},
+	}
+
+	// Act
+	args, err := eng.commandArgs(spec, nil, "init", "--json")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected direct RESTIC_PASSWORD to succeed without passwordCmd, got %v", err)
+	}
+	for _, a := range args {
+		if a == "--password-command=" {
+			t.Fatalf("unexpected empty --password-command flag: %v", args)
+		}
+	}
+}

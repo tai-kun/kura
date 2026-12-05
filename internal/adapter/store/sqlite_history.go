@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,12 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/tai-kun/kura/internal/core/domain"
+)
+
+const (
+	maxQueryRunsLimit       = 1000
+	maxQueryRunsOffset      = 100000
+	maxStoredDetailLogBytes = 256 * 1024
 )
 
 var sqliteMigrations = []string{
@@ -64,11 +71,9 @@ func NewSQLiteHistoryStore(ctx context.Context, dbPath string) (*SQLiteHistorySt
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create history dir: %w", err)
 	}
+	ensureDBFileMode(dbPath)
 
-	dsn := fmt.Sprintf(
-		"file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)",
-		filepath.ToSlash(dbPath),
-	)
+	dsn := buildSQLiteDSN(dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -81,8 +86,42 @@ func NewSQLiteHistoryStore(ctx context.Context, dbPath string) (*SQLiteHistorySt
 		_ = db.Close()
 		return nil, err
 	}
+	chmodSQLiteFiles(dbPath)
 
 	return &SQLiteHistoryStore{db: db}, nil
+}
+
+func buildSQLiteDSN(dbPath string) string {
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "trusted_schema(OFF)")
+	q.Add("_pragma", "secure_delete(ON)")
+	q.Add("_pragma", "journal_size_limit(67108864)")
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: q.Encode(),
+	}
+	return u.String()
+}
+
+func ensureDBFileMode(dbPath string) {
+	f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // app-managed history.db in 0700 data dir
+	if err == nil {
+		_ = f.Close()
+	}
+	_ = os.Chmod(dbPath, 0o600)
+}
+
+func chmodSQLiteFiles(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
 }
 
 // Close closes the underlying SQLite database connection.
@@ -118,8 +157,15 @@ func migrateSQLite(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// RecordRun inserts or updates a run execution record.
+// RecordRun inserts or updates a run execution record after enforcing domain invariants.
 func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord) error {
+	if err := domain.CheckRunRecordInvariants(rec); err != nil {
+		return err
+	}
+	if len(rec.DetailLog) > maxStoredDetailLogBytes {
+		rec.DetailLog = rec.DetailLog[:maxStoredDetailLogBytes]
+	}
+
 	var finishedAt sql.NullString
 	if rec.FinishedAt != nil {
 		finishedAt = sql.NullString{String: rec.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
@@ -214,12 +260,19 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 	if limit <= 0 {
 		limit = 100
 	}
+	if limit > maxQueryRunsLimit {
+		limit = maxQueryRunsLimit
+	}
 	query += " LIMIT ?"
 	args = append(args, limit)
 
-	if filter.Offset > 0 {
+	offset := filter.Offset
+	if offset > 0 {
+		if offset > maxQueryRunsOffset {
+			offset = maxQueryRunsOffset
+		}
 		query += " OFFSET ?"
-		args = append(args, filter.Offset)
+		args = append(args, offset)
 	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)

@@ -34,6 +34,12 @@ declare global {
     wails?: WailsRuntime;
     _wails?: WailsRuntime;
   }
+  interface ImportMeta {
+    readonly env: {
+      readonly DEV: boolean;
+      readonly MODE: string;
+    };
+  }
 }
 
 const SERVICE_PKG = "github.com/tai-kun/kura/internal/app/wails";
@@ -43,6 +49,10 @@ function runtime(): WailsRuntime | undefined {
     return undefined;
   }
   return window.wails ?? window._wails;
+}
+
+function allowMockFallback(): boolean {
+  return import.meta.env.DEV || import.meta.env.MODE === "test";
 }
 
 async function callGo<T>(
@@ -55,7 +65,12 @@ async function callGo<T>(
   if (rt?.Call?.ByName) {
     return rt.Call.ByName<T>(`${SERVICE_PKG}.${service}.${method}`, ...args);
   }
-  return fallback();
+  if (allowMockFallback()) {
+    return fallback();
+  }
+  throw new Error(
+    `Wails runtime is unavailable; cannot invoke ${service}.${method} in production mode.`,
+  );
 }
 
 function isWrappedEvent<T>(ev: { data?: T } | T): ev is { data?: T } {

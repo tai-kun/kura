@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 )
+
+var validRcloneRemoteRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // GDriveProvider implements DestinationProvider for Google Drive via an isolated rclone.conf.
 type GDriveProvider struct {
@@ -33,19 +36,50 @@ func (p *GDriveProvider) Capabilities() port.DestinationCapabilities {
 }
 
 func (p *GDriveProvider) ValidateOptions(opts map[string]any) error {
-	if strings.TrimSpace(stringOpt(opts, "rclone_remote")) == "" {
+	remote := strings.TrimSpace(stringOpt(opts, "rclone_remote"))
+	if remote == "" {
 		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
 			"field":  "options.rclone_remote",
 			"reason": "rclone_remote is required for gdrive destination",
 		})
 	}
-	if strings.TrimSpace(stringOpt(opts, "repo_subpath")) == "" {
+	if !validRcloneRemoteRe.MatchString(remote) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "options.rclone_remote",
+			"reason": "rclone_remote contains disallowed characters",
+		})
+	}
+
+	subpath := strings.TrimSpace(stringOpt(opts, "repo_subpath"))
+	if subpath == "" {
 		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
 			"field":  "options.repo_subpath",
 			"reason": "repo_subpath is required for gdrive destination",
 		})
 	}
+	if !isSafeRepoSubpath(subpath) {
+		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+			"field":  "options.repo_subpath",
+			"reason": "repo_subpath contains invalid path traversal or disallowed characters",
+		})
+	}
 	return nil
+}
+
+func isSafeRepoSubpath(subpath string) bool {
+	if hasControlChar(subpath) || strings.HasPrefix(subpath, "-") || strings.ContainsAny(subpath, ":,\\") {
+		return false
+	}
+	trimmed := strings.TrimPrefix(subpath, "/")
+	if trimmed == "" {
+		return false
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." || seg == "." {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *GDriveProvider) Preflight(_ context.Context, target domain.TargetConfig) error {
@@ -67,7 +101,7 @@ func (p *GDriveProvider) ResolveRepo(_ context.Context, target domain.TargetConf
 	if err := p.ValidateOptions(target.Options); err != nil {
 		return port.RepoSpec{}, err
 	}
-	remote := strings.TrimSuffix(strings.TrimSpace(stringOpt(target.Options, "rclone_remote")), ":")
+	remote := strings.TrimSpace(stringOpt(target.Options, "rclone_remote"))
 	subpath := strings.TrimPrefix(strings.TrimSpace(stringOpt(target.Options, "repo_subpath")), "/")
 
 	env := map[string]string{}

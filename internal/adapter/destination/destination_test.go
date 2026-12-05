@@ -86,3 +86,81 @@ func TestLocalProvider_FailClosedWhenMountCheckerNil(t *testing.T) {
 		t.Fatalf("expected fail-closed %s when mountChecker is nil, got %v", domain.ErrCodeTargetUnmounted, err)
 	}
 }
+
+func TestLocalProvider_RejectsURISchemeAndOutsideMountPoint(t *testing.T) {
+	// Arrange
+	local := NewLocalProvider(stubMountChecker{})
+
+	// Act
+	errScheme := local.ValidateOptions(map[string]any{"repo_path": "sftp:user@host:/repo"})
+	errRel := local.ValidateOptions(map[string]any{"repo_path": "relative/repo"})
+	errOutside := local.ValidateOptions(map[string]any{
+		"repo_path":   "/tmp/evil",
+		"mount_point": "/mnt/usb",
+	})
+	errMarker := local.ValidateOptions(map[string]any{
+		"repo_path":   "/mnt/usb/repo",
+		"mount_point": "/mnt/usb",
+		"marker_file": "../etc/passwd",
+	})
+
+	// Assert
+	if domain.ErrorCode(errScheme) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for URI scheme, got %v", errScheme)
+	}
+	if domain.ErrorCode(errRel) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for relative path, got %v", errRel)
+	}
+	if domain.ErrorCode(errOutside) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for repo outside mount_point, got %v", errOutside)
+	}
+	if domain.ErrorCode(errMarker) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for traversal marker_file, got %v", errMarker)
+	}
+}
+
+func TestGDriveProvider_RejectsConnectionStringAndTraversal(t *testing.T) {
+	// Arrange
+	gdrive := NewGDriveProvider("")
+
+	// Act
+	errConnStr := gdrive.ValidateOptions(map[string]any{
+		"rclone_remote": ":local,copy_links=true",
+		"repo_subpath":  "KuraBackups/work",
+	})
+	errTraversal := gdrive.ValidateOptions(map[string]any{
+		"rclone_remote": "kura-gdrive",
+		"repo_subpath":  "../escape",
+	})
+	errLeadingDash := gdrive.ValidateOptions(map[string]any{
+		"rclone_remote": "kura-gdrive",
+		"repo_subpath":  "-evil",
+	})
+
+	// Assert
+	if domain.ErrorCode(errConnStr) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for connection string remote, got %v", errConnStr)
+	}
+	if domain.ErrorCode(errTraversal) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for traversal subpath, got %v", errTraversal)
+	}
+	if domain.ErrorCode(errLeadingDash) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for leading-dash subpath, got %v", errLeadingDash)
+	}
+}
+
+func TestLocalProvider_RejectsRootMountPoint(t *testing.T) {
+	// Arrange
+	local := NewLocalProvider(stubMountChecker{})
+
+	// Act
+	err := local.ValidateOptions(map[string]any{
+		"repo_path":   "/tmp/repo",
+		"mount_point": "/",
+	})
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for root mount_point, got %v", err)
+	}
+}

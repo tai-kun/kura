@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 )
 
@@ -32,7 +33,7 @@ func ResolvePaths() (Paths, error) {
 			ConfigDir:  appSupport,
 			DataDir:    appSupport,
 			StateDir:   filepath.Join(home, "Library", "Logs", "kura"),
-			RuntimeDir: filepath.Join(os.TempDir(), "kura"),
+			RuntimeDir: filepath.Join(home, "Library", "Caches", "kura", "runtime"),
 		}, nil
 	case "windows":
 		appData := os.Getenv("AppData")
@@ -47,7 +48,7 @@ func ResolvePaths() (Paths, error) {
 			ConfigDir:  filepath.Join(appData, "kura"),
 			DataDir:    filepath.Join(localAppData, "kura"),
 			StateDir:   filepath.Join(localAppData, "kura", "logs"),
-			RuntimeDir: filepath.Join(os.TempDir(), "kura"),
+			RuntimeDir: filepath.Join(localAppData, "kura", "runtime"),
 		}, nil
 	default:
 		cfgBase := os.Getenv("XDG_CONFIG_HOME")
@@ -83,6 +84,7 @@ func (p Paths) HistoryDBFile() string    { return filepath.Join(p.DataDir, "hist
 func (p Paths) LogsDir() string          { return filepath.Join(p.StateDir, "logs") }
 func (p Paths) LockDir() string          { return filepath.Join(p.RuntimeDir, "locks") }
 func (p Paths) MountRoot() string        { return filepath.Join(p.RuntimeDir, "mounts") }
+func (p Paths) UpgradeDir() string       { return filepath.Join(p.DataDir, "upgrades") }
 
 // Bundle aggregates all OS-specific port implementations constructed for the current platform.
 type Bundle struct {
@@ -126,4 +128,36 @@ func sanitizeKey(s string) string {
 		}
 	}
 	return b.String()
+}
+
+//declscope:shared // shared marker file verification confined via os.OpenRoot across OS factories
+func verifyMarkerFile(cleanMP, markerFile string) error {
+	trimmed := strings.TrimSpace(markerFile)
+	if trimmed == "" {
+		return nil
+	}
+	if !filepath.IsLocal(trimmed) {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	root, err := os.OpenRoot(cleanMP)
+	if err != nil {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := root.Lstat(trimmed)
+	if err != nil || !info.Mode().IsRegular() {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": cleanMP})
+	}
+	return nil
+}
+
+//declscope:shared // shared control-character check used by OS factories
+func hasControlOrNewline(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }

@@ -230,3 +230,36 @@ func TestValidateProfileEnforcesInputLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateConfig_SecurityHardening(t *testing.T) {
+	t.Run("rejects invalid keyring key", func(t *testing.T) {
+		p := NewLocalFirstProfile("work", "Work", []string{"/home/u/docs"}, "/mnt/usb/repo", "/mnt/usb", "")
+		p.Targets[0].PasswordKeyringKey = "evil$(whoami)"
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for bad keyring key, got %v", err)
+		}
+	})
+
+	t.Run("rejects newline in schedules", func(t *testing.T) {
+		p := NewLocalFirstProfile("work", "Work", []string{"/home/u/docs"}, "/mnt/usb/repo", "/mnt/usb", "")
+		p.Targets[0].Schedule = "hourly\n[Service]\nExecStart=/bin/sh"
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for newline in schedule, got %v", err)
+		}
+	})
+
+	t.Run("rejects NUL byte in selection path", func(t *testing.T) {
+		p := NewLocalFirstProfile("work", "Work", []string{"/home/u/a\x00b"}, "/mnt/usb/repo", "/mnt/usb", "")
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for NUL in selection path, got %v", err)
+		}
+	})
+
+	t.Run("rejects relative custom binary path", func(t *testing.T) {
+		cfg := DefaultAppConfig("0.1.0")
+		cfg.Binaries.ResticPath = "./evil-restic"
+		if err := ValidateConfig(cfg, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for relative binary path, got %v", err)
+		}
+	})
+}

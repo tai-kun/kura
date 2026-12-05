@@ -87,7 +87,7 @@ func run(args []string) int {
 	if !isPasswordHelper {
 		_ = os.MkdirAll(plat.Paths.StateDir, 0o700)
 		logPath := filepath.Join(plat.Paths.StateDir, "kura.jsonl")
-		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // app-managed JSONL log in 0700 state dir
 			defer func() { _ = lf.Close() }()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(lf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		}
@@ -119,6 +119,8 @@ func run(args []string) int {
 	}
 
 	resticEng := engine.NewResticEngine(cfg.Binaries.ResticPath)
+	resticEng.SetRclonePath(cfg.Binaries.RclonePath)
+	resticEng.SetRuntimeDir(plat.Paths.RuntimeDir)
 	envChecker := engine.NewDefaultEnvChecker(rcloneConfigPath)
 	registry := destination.NewRegistry(
 		destination.NewLocalProvider(plat.MountChecker),
@@ -199,6 +201,7 @@ func run(args []string) int {
 		version,
 		binaryPath,
 	)
+	updateUC.SetUpgradeDir(plat.Paths.UpgradeDir())
 
 	_ = updateUC.RunPostUpgradeHook(ctx)
 
@@ -206,8 +209,12 @@ func run(args []string) int {
 		Profile: wailsapp.NewProfileService(configStore, registry, plat.Scheduler, backupUC, migrationUC, plat.SecretStore, resticEng, binaryPath),
 		Backup:  wailsapp.NewBackupService(backupUC, historyStore),
 		Restore: wailsapp.NewRestoreService(restoreUC),
-		System:  wailsapp.NewSystemService(configStore, envChecker, migrationUC, diagnosticsUC, translator, plat.LocaleDetector, rcloneConfigPath, version),
-		Update:  wailsapp.NewUpdateService(updateUC),
+		System: func() *wailsapp.SystemService {
+			s := wailsapp.NewSystemService(configStore, registry, envChecker, migrationUC, diagnosticsUC, translator, plat.LocaleDetector, rcloneConfigPath, version)
+			s.SetDataDir(plat.Paths.DataDir)
+			return s
+		}(),
+		Update: wailsapp.NewUpdateService(updateUC),
 	}
 
 	distFS, err := loadFrontendAssets()

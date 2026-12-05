@@ -23,12 +23,7 @@ linters:
       check-blank: false
     gosec:
       excludes:
-        - G104
-        - G204
-        - G301
         - G302
-        - G304
-        - G306
     gocritic:
       disabled-checks:
         - ifElseChain

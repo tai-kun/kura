@@ -18,6 +18,8 @@ import (
 	"github.com/tai-kun/kura/internal/core/scanner"
 )
 
+const maxIdempotentEntries = 256
+
 // BackupUseCase coordinates backups, dry-runs, auto-unlock, retries, and cancellation.
 type BackupUseCase struct {
 	configStore  port.ConfigStore
@@ -37,12 +39,14 @@ type BackupUseCase struct {
 	sleepFn      func(ctx context.Context, d time.Duration) error
 
 	breakers     *resilience.KeyedBreakers
+	idemFlight   resilience.FlightGroup[domain.RunRecord]
 	maxRetryTime time.Duration
 
-	mu            sync.Mutex
-	activeRuns    map[string]context.CancelFunc
-	activeTargets map[string]struct{}
-	idempotentRes map[string]domain.RunRecord
+	mu              sync.Mutex
+	activeRuns      map[string]context.CancelFunc
+	activeTargets   map[string]struct{}
+	idempotentRes   map[string]domain.RunRecord
+	idempotentOrder []string
 }
 
 // BackupDeps groups dependencies injected into BackupUseCase.
@@ -127,23 +131,42 @@ func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Con
 	}
 }
 
-// RunBackupWithKey guarantees idempotency: repeated calls with the same completed idempotencyKey return the recorded result.
+// RunBackupWithKey guarantees idempotency: repeated or concurrent calls with the same idempotencyKey share the recorded result.
 func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource, idempotencyKey string) (domain.RunRecord, error) {
-	if idempotencyKey != "" {
+	if idempotencyKey == "" {
+		return u.RunBackup(ctx, profileID, targetID, trigger)
+	}
+	u.mu.Lock()
+	if prev, ok := u.idempotentRes[idempotencyKey]; ok {
+		u.mu.Unlock()
+		return prev, nil
+	}
+	u.mu.Unlock()
+
+	return u.idemFlight.Do(ctx, idempotencyKey, func(callCtx context.Context) (domain.RunRecord, error) {
 		u.mu.Lock()
 		if prev, ok := u.idempotentRes[idempotencyKey]; ok {
 			u.mu.Unlock()
 			return prev, nil
 		}
 		u.mu.Unlock()
-	}
-	rec, err := u.RunBackup(ctx, profileID, targetID, trigger)
-	if err == nil && idempotencyKey != "" {
-		u.mu.Lock()
-		u.idempotentRes[idempotencyKey] = rec
-		u.mu.Unlock()
-	}
-	return rec, err
+
+		rec, err := u.RunBackup(callCtx, profileID, targetID, trigger)
+		if err == nil {
+			u.mu.Lock()
+			if _, exists := u.idempotentRes[idempotencyKey]; !exists {
+				if len(u.idempotentOrder) >= maxIdempotentEntries {
+					evict := u.idempotentOrder[0]
+					u.idempotentOrder = u.idempotentOrder[1:]
+					delete(u.idempotentRes, evict)
+				}
+				u.idempotentOrder = append(u.idempotentOrder, idempotencyKey)
+			}
+			u.idempotentRes[idempotencyKey] = rec
+			u.mu.Unlock()
+		}
+		return rec, err
+	})
 }
 
 // RunBackup executes a full backup + lightweight forget cycle for a profile target.
@@ -410,16 +433,12 @@ func (u *BackupUseCase) executeWithRecovery(
 		if u.maxRetryTime > 0 && u.nowFn().After(deadline) {
 			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
 		}
-		var err error
-		cbErr := breaker.Execute(func() error {
-			err = fn(ctx)
-			if domain.ErrorCode(err) == domain.ErrCodeEngineTransient {
-				return err
-			}
-			return nil
-		})
-		if errors.Is(cbErr, resilience.ErrCircuitOpen) {
-			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cbErr, map[string]any{"detail": "circuit breaker open for target"})
+		err := breaker.ExecuteClassified(
+			func() error { return fn(ctx) },
+			func(callErr error) bool { return domain.ErrorCode(callErr) == domain.ErrCodeEngineTransient },
+		)
+		if errors.Is(err, resilience.ErrCircuitOpen) {
+			return domain.WrapCodedError(domain.ErrCodeEngineTransient, err, map[string]any{"detail": "circuit breaker open for target"})
 		}
 		if err == nil {
 			return nil
@@ -602,13 +621,17 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 }
 
 func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (string, func(), error) {
+	pID, err := domain.ParseProfileID(profile.ID)
+	if err != nil {
+		return "", func() {}, err
+	}
 	dir, err := os.MkdirTemp("", "kura-profile-meta-*")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
-	metaPath := filepath.Join(dir, fmt.Sprintf(".kura-profile-%s.toml", profile.ID))
+	metaPath := filepath.Join(dir, fmt.Sprintf(".kura-profile-%s.toml", pID.String()))
 	var data []byte
 	if codec != nil {
 		data, err = codec.MarshalProfile(profile)
@@ -617,7 +640,7 @@ func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (s
 			return "", func() {}, err
 		}
 	} else {
-		data = []byte(fmt.Sprintf("id = %q\nname = %q\nembed_config_in_repo = true\n", profile.ID, profile.Name))
+		data = []byte(fmt.Sprintf("id = %q\nname = %q\nembed_config_in_repo = true\n", pID.String(), profile.Name))
 	}
 	if err := os.WriteFile(metaPath, data, 0o600); err != nil {
 		cleanup()

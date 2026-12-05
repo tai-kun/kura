@@ -86,3 +86,29 @@ func TestCLI_CheckEnvJSONAndVersion(t *testing.T) {
 		t.Fatalf("unexpected version output: code=%d out=%q", codeVer, stdout.String())
 	}
 }
+
+func TestCLI_PasswordHelperRejectsInvalidAndUnregisteredKeys(t *testing.T) {
+	// Arrange
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		ConfigStore: stubConfigStore{},
+		Secrets:     stubSecrets{"kura:profile:work:local": "s3cr3t-pass"},
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+	}
+
+	// Act
+	codeInvalid := app.Execute(context.Background(), []string{"password-helper", "--key", "otherapp:secret"})
+	codeUnregistered := app.Execute(context.Background(), []string{"password-helper", "--key", "kura:profile:work:local"})
+
+	// Assert
+	if codeInvalid != 2 {
+		t.Fatalf("expected exit 2 for invalid key format, got %d", codeInvalid)
+	}
+	if codeUnregistered != 1 {
+		t.Fatalf("expected exit 1 for unregistered key, got %d", codeUnregistered)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected no secret leaked on stdout, got %q", stdout.String())
+	}
+}

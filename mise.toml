@@ -2,10 +2,10 @@
 go = "1.27.4"
 node = "24"
 pnpm = "12.26.0"
-golangci-lint = "2"
+golangci-lint = "2.15.0"
 "github:mpyw/declscope" = "0.26.0"
-"go:go.uber.org/nilaway/cmd/nilaway" = "latest"
-"go:golang.org/x/vuln/cmd/govulncheck" = "latest"
+"go:go.uber.org/nilaway/cmd/nilaway" = "0.0.0-20261202182446-ebc0be1f5d12"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
 
 [env]
 GOTMPDIR = "{{config_root}}/.tmp/go"
@@ -39,6 +39,7 @@ pnpm --dir frontend install --frozen-lockfile
 description = "Build React frontend assets into frontend/dist"
 sources = [
   "frontend/src/**/*",
+  "frontend/public/**/*",
   "frontend/index.html",
   "frontend/package.json",
   "frontend/pnpm-lock.yaml",
@@ -145,7 +146,12 @@ run = '''
 rm -rf _site
 mkdir -p _site/images
 cp -R website/. _site/
-cp -R docs/images/. _site/images/
+cp \
+  docs/images/dashboard.png \
+  docs/images/restore.png \
+  docs/images/profiles.png \
+  docs/images/diagnostics.png \
+  _site/images/
 touch _site/.nojekyll
 echo "Assembled static docs in _site/"
 '''

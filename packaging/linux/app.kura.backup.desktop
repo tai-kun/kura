@@ -7,4 +7,7 @@ Icon=app.kura.backup
 Terminal=false
 Categories=Utility;System;Archiving;
 StartupWMClass=app.kura.backup
+SingleMainWindow=true
+StartupNotify=true
+DBusActivatable=false
 X-GNOME-UsesNotifications=true

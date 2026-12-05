@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 	"github.com/tai-kun/kura/internal/core/usecase"
@@ -125,16 +126,42 @@ func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("password-helper", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	key := fs.String("key", "", "keyring key")
-	if err := fs.Parse(args); err != nil || strings.TrimSpace(*key) == "" {
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	trimmedKey := strings.TrimSpace(*key)
+	if err := config.ValidatePasswordKeyringKey(trimmedKey); err != nil {
+		return 2
+	}
+	if a.ConfigStore != nil {
+		cfg, err := a.ConfigStore.Load(ctx)
+		if err != nil {
+			return 1
+		}
+		if !isKeyRegisteredInConfig(cfg, trimmedKey) {
+			return 1
+		}
+	}
 	// Never log anything in password-helper; restic reads stdout verbatim as the repository password.
-	secret, err := a.Secrets.Get(ctx, *key)
+	secret, err := a.Secrets.Get(ctx, trimmedKey)
 	if err != nil {
 		return 1
 	}
-	_, _ = io.WriteString(a.Stdout, secret)
+	secretBytes := []byte(secret)
+	defer clear(secretBytes)
+	_, _ = a.Stdout.Write(secretBytes)
 	return 0
+}
+
+func isKeyRegisteredInConfig(cfg domain.AppConfig, key string) bool {
+	for _, p := range cfg.Profiles {
+		for _, t := range p.Targets {
+			if t.PasswordKeyringKey == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) runDiag(ctx context.Context, args []string) int {

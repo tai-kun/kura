@@ -2,6 +2,7 @@ package wailsapp
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/tai-kun/kura/internal/adapter/destination"
@@ -11,7 +12,8 @@ import (
 )
 
 type memConfig struct {
-	cfg domain.AppConfig
+	cfg  domain.AppConfig
+	path string
 }
 
 func (m *memConfig) Load(context.Context) (domain.AppConfig, error) { return m.cfg, nil }
@@ -19,7 +21,7 @@ func (m *memConfig) Save(_ context.Context, cfg domain.AppConfig) error {
 	m.cfg = cfg
 	return nil
 }
-func (m *memConfig) ConfigPath() string { return "" }
+func (m *memConfig) ConfigPath() string { return m.path }
 
 type memSecrets map[string]string
 
@@ -44,14 +46,20 @@ func TestProfileService_SaveListDeleteAndRejectInvalid(t *testing.T) {
 
 	// Act
 	_, invalidErr := svc.SaveProfile(ctx, invalidProfile, "", false)
-	saved, saveErr := svc.SaveProfile(ctx, validProfile, "top-secret", false)
+	_, shortPwErr := svc.SaveProfile(ctx, validProfile, "short", true)
+	saved, saveErr := svc.SaveProfile(ctx, validProfile, "top-secret-password-123", false)
+	storedAfterSave := secrets["kura:profile:work:local"]
 	listed, listErr := svc.ListProfiles(ctx)
 	delErr := svc.DeleteProfile(ctx, "work")
 	afterDel, _ := svc.ListProfiles(ctx)
+	_, stillInKeyring := secrets["kura:profile:work:local"]
 
 	// Assert
 	if domain.ErrorCode(invalidErr) != domain.ErrCodeInvalidConfig {
 		t.Fatalf("expected invalid config error, got %v", invalidErr)
+	}
+	if domain.ErrorCode(shortPwErr) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config error for short password, got %v", shortPwErr)
 	}
 	if saveErr != nil || listErr != nil || delErr != nil {
 		t.Fatalf("unexpected errors: save=%v list=%v del=%v", saveErr, listErr, delErr)
@@ -59,8 +67,11 @@ func TestProfileService_SaveListDeleteAndRejectInvalid(t *testing.T) {
 	if saved.ID != "work" || len(listed) != 1 || len(afterDel) != 0 {
 		t.Fatalf("unexpected profile lifecycle: saved=%s listed=%d afterDel=%d", saved.ID, len(listed), len(afterDel))
 	}
-	if secrets["kura:profile:work:local"] != "top-secret" {
+	if storedAfterSave != "top-secret-password-123" {
 		t.Fatalf("expected initial password stored in keyring")
+	}
+	if stillInKeyring {
+		t.Fatalf("expected keyring secret deleted on DeleteProfile")
 	}
 }
 
@@ -70,7 +81,7 @@ func TestSystemService_GetTranslationsAutoResolvesLocale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEmbeddedTranslator: %v", err)
 	}
-	svc := NewSystemService(&memConfig{}, nil, nil, nil, tr, stubLocale("ja"), "", "0.1.0")
+	svc := NewSystemService(&memConfig{}, nil, nil, nil, nil, tr, stubLocale("ja"), "", "0.1.0")
 
 	// Act
 	jaCatalog := svc.GetTranslations(context.Background(), "auto")
@@ -82,5 +93,82 @@ func TestSystemService_GetTranslationsAutoResolvesLocale(t *testing.T) {
 	}
 	if enCatalog["nav.dashboard"] != "Dashboard" {
 		t.Fatalf("expected English catalog, got %q", enCatalog["nav.dashboard"])
+	}
+}
+
+func TestSystemService_SaveSettingsBlocksBinaryPathModification(t *testing.T) {
+	// Arrange
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.1.0")}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewSystemService(cfgStore, reg, nil, nil, nil, nil, nil, "", "0.1.0")
+	mutated := config.DefaultAppConfig("0.1.0")
+	mutated.Binaries.RclonePath = "/tmp/evil-rclone"
+
+	// Act
+	err := svc.SaveSettings(context.Background(), mutated)
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected SaveSettings to reject binary path change via IPC, got %v", err)
+	}
+}
+
+func TestSystemService_ExportDiagnosticZipRejectsUnsafePaths(t *testing.T) {
+	// Arrange
+	cfgDir := t.TempDir()
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.1.0"), path: filepath.Join(cfgDir, "config.toml")}
+	svc := NewSystemService(cfgStore, nil, nil, nil, nil, nil, nil, "", "0.1.0")
+
+	// Act
+	errNonZip := svc.ExportDiagnosticZip(context.Background(), "/tmp/bashrc", true)
+	errRelative := svc.ExportDiagnosticZip(context.Background(), "diag.zip", true)
+	errInCfgDir := svc.ExportDiagnosticZip(context.Background(), filepath.Join(cfgDir, "diag.zip"), true)
+
+	// Assert
+	if domain.ErrorCode(errNonZip) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for non-.zip path, got %v", errNonZip)
+	}
+	if domain.ErrorCode(errRelative) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for relative path, got %v", errRelative)
+	}
+	if domain.ErrorCode(errInCfgDir) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for path inside config dir, got %v", errInCfgDir)
+	}
+}
+
+func TestSystemService_SaveSettingsPreservesProfilesAndProtectsDataDir(t *testing.T) {
+	// Arrange
+	baseCfg := config.DefaultAppConfig("0.1.0")
+	baseCfg.Profiles = []domain.Profile{
+		config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target"),
+	}
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	cfgStore := &memConfig{cfg: baseCfg, path: filepath.Join(cfgDir, "config.toml")}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewSystemService(cfgStore, reg, nil, nil, nil, nil, nil, "", "0.1.0")
+	svc.SetDataDir(dataDir)
+
+	mutated := baseCfg
+	mutated.Profiles = nil
+	mutated.General.Language = "ja"
+
+	// Act
+	saveErr := svc.SaveSettings(context.Background(), mutated)
+	dataDirErr := svc.ExportDiagnosticZip(context.Background(), filepath.Join(dataDir, "diag.zip"), true)
+	resolvedTilde, tildeErr := validateDiagnosticZipPath("~/kura-diag.zip", cfgStore.path, dataDir)
+
+	// Assert
+	if saveErr != nil {
+		t.Fatalf("SaveSettings failed: %v", saveErr)
+	}
+	if len(cfgStore.cfg.Profiles) != 1 || cfgStore.cfg.Profiles[0].ID != "work" {
+		t.Fatalf("expected SaveSettings to preserve existing profiles, got %+v", cfgStore.cfg.Profiles)
+	}
+	if domain.ErrorCode(dataDirErr) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for diagnostic output in dataDir, got %v", dataDirErr)
+	}
+	if tildeErr != nil || !filepath.IsAbs(resolvedTilde) {
+		t.Fatalf("expected ~/kura-diag.zip to expand to absolute path, got %q err=%v", resolvedTilde, tildeErr)
 	}
 }

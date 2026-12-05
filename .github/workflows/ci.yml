@@ -14,14 +14,14 @@ concurrency:
 
 jobs:
   go-test:
+    name: Go Tests and Static Analysis
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.head_ref || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Check Go formatting (gofmt -s)
@@ -33,14 +33,14 @@ jobs:
             exit 1
           fi
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
         with:
-          version: latest
+          version: v2.15.0
       - name: Install and run declscope, nilaway, and govulncheck
         run: |
           go install github.com/mpyw/declscope/cmd/declscope@v0.26.0
-          go install go.uber.org/nilaway/cmd/nilaway@latest
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261202182446-ebc0be1f5d12
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           go vet -tags headless -vettool="$(command -v declscope)" ./...
           go vet -tags headless -vettool="$(command -v nilaway)" ./...
           govulncheck -tags headless ./...
@@ -52,6 +52,8 @@ jobs:
           go test -race ./internal/... ./locales/...
       - name: Prepare placeholder frontend assets for GUI build check
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+      - name: Run govulncheck on full GUI build
+        run: govulncheck ./...
       - name: Build native Linux Wails v3 binary (GTK4 + WebKitGTK 6.0)
         run: go build -o /tmp/kura . && /tmp/kura version
       - name: Cross-compile pure-Go headless binary (Linux, macOS, Windows)
@@ -65,27 +67,56 @@ jobs:
           go vet ./...
 
   frontend:
+    name: Frontend Quality Gates
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.head_ref || github.ref }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 12.26.0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           cache: "pnpm"
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run fmt:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - run: pnpm run test
-      - run: pnpm run build
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Audit frontend dependencies
+        run: pnpm audit --audit-level=moderate
+      - name: Check formatting
+        run: pnpm run fmt:check
+      - name: Run linter
+        run: pnpm run lint
+      - name: Run typecheck
+        run: pnpm run typecheck
+      - name: Run unit tests
+        run: pnpm run test
+      - name: Build frontend
+        run: pnpm run build
+
+  workflow-lint:
+    name: Workflow and Secret Security Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+          cache: false
+      - name: Run actionlint with shellcheck
+        run: mise x actionlint@1.7.12 shellcheck@0.11.0 -- actionlint
+      - name: Run zizmor workflow security audit
+        run: mise x zizmor@1.33.1 -- zizmor --offline --persona=auditor .
+      - name: Run gitleaks secret scan
+        run: mise x gitleaks@8.30.1 -- gitleaks dir .

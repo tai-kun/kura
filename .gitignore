@@ -18,3 +18,8 @@ coverage.html
 Thumbs.db
 frontend/node_modules/
 frontend/dist/
+.env
+.env.*
+*.key
+*.pem
+minisign.key

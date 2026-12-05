@@ -2,13 +2,17 @@ package domain
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-var safeIdentifierRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+var (
+	safeIdentifierRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	readDataSizeRe   = regexp.MustCompile(`^[1-9][0-9]*[KMGTP]?$`)
+)
 
 // ProfileID is a parsed, immutable profile identifier guaranteed safe for paths, tags, and timers.
 type ProfileID struct {
@@ -55,7 +59,7 @@ type ReadDataSubset struct {
 	totalParts int
 }
 
-// ParseReadDataSubset parses percentage (e.g. "10%"), fraction (e.g. "1/10"), or empty subset specs.
+// ParseReadDataSubset parses percentage (e.g. "10%"), fraction (e.g. "1/10"), size (e.g. "100M"), or empty subset specs.
 func ParseReadDataSubset(raw string) (ReadDataSubset, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -87,7 +91,13 @@ func ParseReadDataSubset(raw string) (ReadDataSubset, error) {
 		}
 		return ReadDataSubset{raw: trimmed, rotatable: false, totalParts: den}, nil
 	}
-	return ReadDataSubset{raw: trimmed}, nil
+	if readDataSizeRe.MatchString(trimmed) {
+		return ReadDataSubset{raw: trimmed}, nil
+	}
+	return ReadDataSubset{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+		"field":  "maintenance.check_read_data_subset",
+		"reason": "must be empty, percentage (1%-100%), fraction (n/m), or size (e.g. 100M)",
+	})
 }
 
 // NextRotation computes the next subset token given the previously persisted cursor.
@@ -113,6 +123,7 @@ func (s ReadDataSubset) NextRotation(prevCursor string) string {
 }
 
 func (s ReadDataSubset) IsRotatable() bool { return s.rotatable }
+func (s ReadDataSubset) String() string    { return s.raw }
 
 // ValidatedRetention guarantees min_keep_guard >= 1 and non-negative GFS counts totaling >= min_keep_guard.
 type ValidatedRetention struct {
@@ -141,34 +152,135 @@ func ParseRetention(cfg RetentionConfig, profileID, targetID string) (ValidatedR
 	}
 	if strings.TrimSpace(cfg.GroupBy) == "" {
 		cfg.GroupBy = "tags"
+	} else if !isValidRetentionGroupBy(cfg.GroupBy) {
+		return ValidatedRetention{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+			"field":  "target.retention.group_by",
+			"reason": "group_by must be a comma-separated combination of host, paths, tags, or none",
+		})
 	}
 	return ValidatedRetention{cfg: cfg}, nil
 }
 
+func isValidRetentionGroupBy(raw string) bool {
+	parts := strings.Split(raw, ",")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		switch strings.TrimSpace(p) {
+		case "host", "paths", "tags", "none":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (r ValidatedRetention) Config() RetentionConfig { return r.cfg }
 
-// SafePath is a cleaned filesystem path verified to contain no NUL bytes and not target filesystem root.
+// SafePath is a cleaned filesystem path verified to be absolute, non-root, and non-symlink.
 type SafePath struct {
 	value string
 }
 
-// ParseSafeRestoreDir parses a restore destination path, rejecting empty paths, NUL bytes, and root directory.
+// ParseSafeRestoreDir parses a restore destination path, requiring an absolute non-root, non-symlink directory.
 func ParseSafeRestoreDir(raw string) (SafePath, error) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+	if trimmed == "" || hasPathControlChar(trimmed) {
 		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
 			"field":  "restore.target_dir",
 			"reason": "destination directory must be a non-empty valid path",
 		})
 	}
-	cleaned := filepath.Clean(trimmed)
-	if cleaned == string(filepath.Separator) || cleaned == "." || cleaned == ".." {
+	expanded, err := expandLeadingTilde(trimmed)
+	if err != nil {
 		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
 			"field":  "restore.target_dir",
-			"reason": "refusing to restore directly into root or relative dot directory",
+			"reason": "failed to resolve home directory for destination path",
 		})
 	}
-	return SafePath{value: cleaned}, nil
+	trimmed = expanded
+	if !filepath.IsAbs(trimmed) {
+		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+			"field":  "restore.target_dir",
+			"reason": "destination directory must be an absolute path",
+		})
+	}
+	cleaned := filepath.Clean(trimmed)
+	if isRootPath(cleaned) {
+		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+			"field":  "restore.target_dir",
+			"reason": "refusing to restore directly into filesystem root directory",
+		})
+	}
+	if info, err := os.Lstat(cleaned); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+			"field":  "restore.target_dir",
+			"reason": "destination directory must not be a symbolic link",
+		})
+	}
+	resolved := resolveExistingPathPrefix(cleaned)
+	if isRootPath(resolved) {
+		return SafePath{}, NewCodedError(ErrCodeInvalidConfig, map[string]any{
+			"field":  "restore.target_dir",
+			"reason": "resolved destination directory must not be filesystem root",
+		})
+	}
+	return SafePath{value: resolved}, nil
+}
+
+func hasPathControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isRootPath(p string) bool {
+	cleaned := filepath.Clean(p)
+	if cleaned == string(filepath.Separator) || cleaned == "." || cleaned == ".." {
+		return true
+	}
+	vol := filepath.VolumeName(cleaned)
+	if vol != "" && (cleaned == vol || cleaned == vol+string(filepath.Separator)) {
+		return true
+	}
+	return filepath.Dir(cleaned) == cleaned
+}
+
+func resolveExistingPathPrefix(cleaned string) string {
+	cur := cleaned
+	suffix := make([]string, 0)
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 func (p SafePath) String() string { return p.value }
+
+func expandLeadingTilde(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("resolve user home dir: %w", err)
+		}
+		if p == "~" {
+			return home, nil
+		}
+		return filepath.Join(home, p[2:]), nil
+	}
+	return p, nil
+}

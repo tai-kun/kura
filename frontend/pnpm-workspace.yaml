@@ -1,3 +1,29 @@
 allowBuilds:
   esbuild: true
   vite-plus: true
+minimumReleaseAge: 10080
+# Existing audited lockfile versions published within 7 days of 2026-12-05 (remove after 2026-12-12)
+minimumReleaseAgeExclude:
+  - "@babel/code-frame@7.29.17"
+  - "@babel/helper-validator-identifier@7.29.17"
+  - "@babel/runtime@7.29.17"
+  - "@oxc-project/runtime@0.161.0"
+  - "@oxc-project/types@0.161.0"
+  - "@oxfmt/*@0.81.0"
+  - "@oxlint/*@1.96.0"
+  - "@testing-library/user-event@14.6.14"
+  - "@tsrs/*@7.1.0-beta.tsrs7"
+  - "@ui-sdk/core@0.1.0-beta.24"
+  - "@ui-sdk/react@0.1.0-beta.24"
+  - "@vitejs/plugin-react@6.3.1"
+  - "@voidzero-dev/vite-plus-core@8.4.0"
+  - "@voidzero-dev/vite-plus-*@1.9.0"
+  - "flatted@3.5.1"
+  - "oxfmt@0.81.0"
+  - "oxlint@1.96.0"
+  - "source-map-js@1.3.0"
+  - "tsrs@7.1.0-beta.tsrs7"
+  - "vite-plus@1.9.0"
+  - "vite@8.4.1"
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
