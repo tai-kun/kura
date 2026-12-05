@@ -1,0 +1,213 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/usecase"
+)
+
+// BuildInfo carries compile-time release metadata for `kura version`.
+type BuildInfo struct {
+	Version string
+	Commit  string
+	Date    string
+}
+
+// App wires headless CLI subcommands without initializing any GUI or display server.
+type App struct {
+	Backup      *usecase.BackupUseCase
+	Diagnostics *usecase.DiagnosticsUseCase
+	ConfigStore port.ConfigStore
+	Secrets     port.SecretStore
+	EnvChecker  port.EnvChecker
+	Translator  port.Translator
+	Locale      port.LocaleDetector
+	Build       BuildInfo
+	Stdout      io.Writer
+	Stderr      io.Writer
+}
+
+// Execute dispatches a CLI subcommand and returns an OS exit code.
+func (a *App) Execute(ctx context.Context, args []string) int {
+	if len(args) == 0 {
+		a.printUsage()
+		return 2
+	}
+
+	switch args[0] {
+	case "run":
+		return a.runBackup(ctx, args[1:])
+	case "maintain":
+		return a.runMaintain(ctx, args[1:])
+	case "password-helper":
+		return a.runPasswordHelper(ctx, args[1:])
+	case "diag":
+		return a.runDiag(ctx, args[1:])
+	case "check-env":
+		return a.runCheckEnv(ctx, args[1:])
+	case "version", "--version", "-v":
+		return a.runVersion()
+	case "help", "--help", "-h":
+		a.printUsage()
+		return 0
+	default:
+		fmt.Fprintf(a.Stderr, "unknown command: %s\n", args[0])
+		a.printUsage()
+		return 2
+	}
+}
+
+func (a *App) runBackup(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	profileID := fs.String("profile", "", "profile ID")
+	targetID := fs.String("target", "", "target ID")
+	trigger := fs.String("trigger", string(domain.TriggerSchedule), "trigger source (manual|schedule)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" {
+		fmt.Fprintln(a.Stderr, "error: --profile and --target are required")
+		return 2
+	}
+
+	rec, err := a.Backup.RunBackup(ctx, *profileID, *targetID, domain.TriggerSource(*trigger))
+	if err != nil {
+		if rec.Status == domain.RunStatusSkipped {
+			fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+			return 0
+		}
+		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 1
+	}
+
+	fmt.Fprintf(a.Stdout, "backup %s: snapshot=%s new=%d changed=%d bytes_added=%d\n",
+		rec.Status, rec.SnapshotID, rec.FilesNew, rec.FilesChanged, rec.BytesAdded)
+	return 0
+}
+
+func (a *App) runMaintain(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("maintain", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	profileID := fs.String("profile", "", "profile ID")
+	targetID := fs.String("target", "", "target ID")
+	mode := fs.String("mode", "", "maintenance mode (prune|check)")
+	trigger := fs.String("trigger", string(domain.TriggerSchedule), "trigger source (manual|schedule)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" || strings.TrimSpace(*mode) == "" {
+		fmt.Fprintln(a.Stderr, "error: --profile, --target, and --mode are required")
+		return 2
+	}
+
+	rec, err := a.Backup.RunMaintenance(ctx, *profileID, *targetID, *mode, domain.TriggerSource(*trigger))
+	if err != nil {
+		if rec.Status == domain.RunStatusSkipped {
+			fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+			return 0
+		}
+		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 1
+	}
+	fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", *mode, rec.Status)
+	return 0
+}
+
+func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("password-helper", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	key := fs.String("key", "", "keyring key")
+	if err := fs.Parse(args); err != nil || strings.TrimSpace(*key) == "" {
+		return 2
+	}
+	// Never log anything in password-helper; restic reads stdout verbatim as the repository password.
+	secret, err := a.Secrets.Get(ctx, *key)
+	if err != nil {
+		return 1
+	}
+	_, _ = io.WriteString(a.Stdout, secret)
+	return 0
+}
+
+func (a *App) runDiag(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("diag", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	outPath := fs.String("out", "", "output ZIP path")
+	anonymize := fs.Bool("anonymize-paths", false, "anonymize usernames and local paths")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*outPath) == "" {
+		fmt.Fprintln(a.Stderr, "error: --out is required")
+		return 2
+	}
+	if err := a.Diagnostics.ExportDiagnosticZIP(ctx, *outPath, *anonymize); err != nil {
+		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 1
+	}
+	fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", *outPath)
+	return 0
+}
+
+func (a *App) runCheckEnv(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("check-env", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := a.ConfigStore.Load(ctx)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 1
+	}
+	health := a.EnvChecker.Check(ctx, cfg, a.Build.Version)
+	if *asJSON {
+		enc := json.NewEncoder(a.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(health)
+	} else {
+		fmt.Fprintf(a.Stdout, "Kura %s (%s/%s)\n", health.AppVersion, health.OS, health.Arch)
+		fmt.Fprintf(a.Stdout, "  restic:    available=%v (%s)\n", health.Restic.Available, health.Restic.Version)
+		fmt.Fprintf(a.Stdout, "  rclone:    available=%v (%s, go=%s, pq-tls=%v)\n",
+			health.Rclone.Available, health.Rclone.Version, health.Rclone.GoVersion, health.Rclone.PQTLSReady)
+		fmt.Fprintf(a.Stdout, "  fuse:      supported=%v available=%v (%s)\n",
+			health.Fuse.Supported, health.Fuse.Available, health.Fuse.Binary)
+		fmt.Fprintf(a.Stdout, "  scheduler: ok=%v (%s)\n", health.SchedulerOK, health.SchedulerNote)
+	}
+	if !health.Healthy {
+		return 1
+	}
+	return 0
+}
+
+func (a *App) runVersion() int {
+	fmt.Fprintf(a.Stdout, "kura %s (commit=%s built=%s)\n", a.Build.Version, a.Build.Commit, a.Build.Date)
+	return 0
+}
+
+func (a *App) formatError(ctx context.Context, err error) string {
+	code := domain.ErrorCode(err)
+	if code == "" || a.Translator == nil {
+		return err.Error()
+	}
+	lang := "en"
+	if a.Locale != nil {
+		if detected := a.Locale.Detect(ctx); detected != "" {
+			lang = detected
+		}
+	}
+	return a.Translator.T(lang, code, domain.ErrorParams(err))
+}
+
+func (a *App) printUsage() {
+	fmt.Fprintln(a.Stderr, "Usage: kura <run|maintain|password-helper|diag|check-env|version> [flags]")
+}
