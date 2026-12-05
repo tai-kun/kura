@@ -45,8 +45,12 @@ func (p *LocalProvider) ValidateOptions(opts map[string]any) error {
 func (p *LocalProvider) Preflight(ctx context.Context, target domain.TargetConfig) error {
 	mountPoint := stringOpt(target.Options, "mount_point")
 	markerFile := stringOpt(target.Options, "marker_file")
-	if mountPoint == "" || p.mountChecker == nil {
+	if strings.TrimSpace(mountPoint) == "" {
 		return nil
+	}
+	// Fail-closed: if a mount_point guard is configured, never allow writes without an active MountChecker.
+	if p.mountChecker == nil {
+		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": mountPoint})
 	}
 	return p.mountChecker.VerifyMounted(ctx, mountPoint, markerFile)
 }

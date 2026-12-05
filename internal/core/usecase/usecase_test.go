@@ -347,6 +347,9 @@ func TestDiagnostics_RedactsSecretsAndAnonymizesPaths(t *testing.T) {
 			runsContent = string(b)
 		}
 	}
+	if runsContent == "" {
+		t.Fatalf("vacuously true guard: recent_runs.json entry was missing from diagnostic ZIP")
+	}
 	if strings.Contains(runsContent, "supersecret123") || strings.Contains(runsContent, "abcdefg") {
 		t.Fatalf("expected secrets to be redacted, got: %s", runsContent)
 	}

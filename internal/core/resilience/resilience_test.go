@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,5 +97,44 @@ func TestParseDontValidate_DomainValueObjects(t *testing.T) {
 	}
 	if domain.ErrorCode(badSubset) != domain.ErrCodeInvalidConfig {
 		t.Fatalf("expected invalid subset rejection, got %v", badSubset)
+	}
+}
+
+func TestFlightGroup_CoalescesConcurrentRequests(t *testing.T) {
+	// Arrange
+	var fg FlightGroup[string]
+	var execCount atomic.Int32
+	gate := make(chan struct{})
+
+	// Act: 15 concurrent callers request the same key
+	var wg sync.WaitGroup
+	results := make([]string, 15)
+	for i := range 15 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			val, err := fg.Do(context.Background(), "health", func(context.Context) (string, error) {
+				execCount.Add(1)
+				<-gate
+				return "ok", nil
+			})
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			results[idx] = val
+		}(i)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	// Assert
+	if execCount.Load() != 1 {
+		t.Fatalf("expected request coalescing to invoke fn exactly once, got %d", execCount.Load())
+	}
+	for i, r := range results {
+		if r != "ok" {
+			t.Fatalf("caller %d got %q, want ok", i, r)
+		}
 	}
 }

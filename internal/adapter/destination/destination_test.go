@@ -68,3 +68,21 @@ func TestRegistryAndLocalProvider(t *testing.T) {
 		t.Fatalf("expected isolated RCLONE_CONFIG=%q, got %q", rcloneCfg, gdSpec.Env["RCLONE_CONFIG"])
 	}
 }
+
+func TestLocalProvider_FailClosedWhenMountCheckerNil(t *testing.T) {
+	// Arrange
+	local := NewLocalProvider(nil)
+	target := domain.TargetConfig{
+		ID:      "local",
+		Type:    "local",
+		Options: map[string]any{"repo_path": "/mnt/usb/repo", "mount_point": "/mnt/usb"},
+	}
+
+	// Act
+	err := local.Preflight(context.Background(), target)
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeTargetUnmounted {
+		t.Fatalf("expected fail-closed %s when mountChecker is nil, got %v", domain.ErrCodeTargetUnmounted, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/resilience"
 	"github.com/tai-kun/kura/internal/core/usecase"
 )
 
@@ -186,7 +187,8 @@ func (s *BackupService) ListRuns(ctx context.Context, filter domain.RunFilter) (
 
 // RestoreService exposes snapshot listing, file browsing, diffing, restore, and FUSE mounting.
 type RestoreService struct {
-	restore *usecase.RestoreUseCase
+	restore        *usecase.RestoreUseCase
+	snapshotFlight resilience.FlightGroup[[]domain.SnapshotInfo]
 }
 
 // NewRestoreService creates a RestoreService.
@@ -195,7 +197,9 @@ func NewRestoreService(restore *usecase.RestoreUseCase) *RestoreService {
 }
 
 func (s *RestoreService) ListSnapshots(ctx context.Context, profileID, targetID string) ([]domain.SnapshotInfo, error) {
-	return s.restore.ListSnapshots(ctx, profileID, targetID)
+	return s.snapshotFlight.Do(ctx, profileID+":"+targetID, func(callCtx context.Context) ([]domain.SnapshotInfo, error) {
+		return s.restore.ListSnapshots(callCtx, profileID, targetID)
+	})
 }
 
 func (s *RestoreService) ListFiles(ctx context.Context, profileID, targetID, snapshotID string) ([]domain.FileEntry, error) {
@@ -236,6 +240,7 @@ type SystemService struct {
 	locale           port.LocaleDetector
 	rcloneConfigPath string
 	appVersion       string
+	healthFlight     resilience.FlightGroup[domain.EnvHealth]
 }
 
 // NewSystemService creates a SystemService.
@@ -262,11 +267,13 @@ func NewSystemService(
 }
 
 func (s *SystemService) HealthCheck(ctx context.Context) (domain.EnvHealth, error) {
-	cfg, err := s.configStore.Load(ctx)
-	if err != nil {
-		return domain.EnvHealth{}, err
-	}
-	return s.envChecker.Check(ctx, cfg, s.appVersion), nil
+	return s.healthFlight.Do(ctx, "health", func(callCtx context.Context) (domain.EnvHealth, error) {
+		cfg, err := s.configStore.Load(callCtx)
+		if err != nil {
+			return domain.EnvHealth{}, err
+		}
+		return s.envChecker.Check(callCtx, cfg, s.appVersion), nil
+	})
 }
 
 func (s *SystemService) GetSettings(ctx context.Context) (domain.AppConfig, error) {

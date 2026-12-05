@@ -196,10 +196,20 @@ func TestBuildResticEnv_MinimizesBlastRadius(t *testing.T) {
 	// Act
 	env := buildResticEnv(spec)
 
-	// Assert
+	// Assert (guard against vacuously true empty slice)
+	if len(env) == 0 {
+		t.Fatalf("expected non-empty env slice")
+	}
+	foundRepo := false
 	for _, kv := range env {
+		if kv == "RESTIC_REPOSITORY=/mnt/backup/repo" {
+			foundRepo = true
+		}
 		if kv == "AWS_SECRET_ACCESS_KEY=should-never-leak" || kv == "GITHUB_TOKEN=ghp_secret_leak" {
 			t.Fatalf("unrelated host secret leaked into restic subprocess: %s", kv)
 		}
+	}
+	if !foundRepo {
+		t.Fatalf("expected RESTIC_REPOSITORY in sanitized env")
 	}
 }
