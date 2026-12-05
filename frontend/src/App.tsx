@@ -147,6 +147,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [showFirstRunWizard, setShowFirstRunWizard] = useState(false);
   const [showConnectWizard, setShowConnectWizard] = useState(false);
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<Profile | null>(null);
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [dryRunScan, setDryRunScan] = useState<DryRunScanResult | null>(null);
@@ -571,8 +572,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           );
                           return (
                             <div key={tgt.id} className="target-row">
-                              <div className="row-between">
-                                <div className="row-compact">
+                              <div className="target-row-header">
+                                <div className="target-row-info">
                                   <span
                                     className={`dot ${
                                       tgt.mode === "restore_only"
@@ -591,6 +592,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                   )}
                                 </div>
                                 <Button
+                                  className="target-row-action"
                                   data-variant="solid"
                                   disabled={tgt.mode === "restore_only" || Boolean(prog)}
                                   onClick={() =>
@@ -819,7 +821,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         value={compareSnapshotId}
                         onChange={(e) => setCompareSnapshotId(e.target.value)}
                       >
-                        <option value="">--</option>
+                        <option value="">
+                          {ui("比較する履歴を選択", "Select snapshot to compare")}
+                        </option>
                         {snapshots.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.shortId} ({s.time})
@@ -917,28 +921,33 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         />
                       </span>
                       <Input
+                        disabled={overwriteMode}
                         value={restoreDestDir}
                         onChange={(e) => setRestoreDestDir(e.target.value)}
                       />
                     </Field>
                     <div className="row-compact">
                       <label className="toggle-label">
-                        <Switch checked={overwriteMode} onCheckedChange={setOverwriteMode}>
-                          <SwitchThumb />
-                        </Switch>
+                        <Checkbox
+                          checked={overwriteMode}
+                          onCheckedChange={(c) => setOverwriteMode(c === true)}
+                        >
+                          <CheckboxIndicator />
+                        </Checkbox>
                         <span>{t("restore.overwrite")}</span>
                       </label>
                       <FieldHelp
                         buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
                         title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
                         body={ui(
-                          "オンにすると、復元先フォルダーではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
-                          "When enabled, files are restored directly to their original paths after a confirmation prompt.",
+                          "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
+                          "When checked, files are restored directly to their original paths after a confirmation prompt.",
                         )}
                       />
                     </div>
                     <Button
                       data-variant="solid"
+                      className={overwriteMode ? "btn-danger-solid" : undefined}
                       disabled={!selectedSnapshotId}
                       onClick={() => {
                         if (overwriteMode) {
@@ -959,7 +968,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           <TabsPanel value="profiles">
             <div className="split-pane">
               <aside className="card stack">
-                <div className="row">
+                <div className="sidebar-actions">
                   <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
                     <PlusIcon /> {t("profiles.new")}
                   </Button>
@@ -992,7 +1001,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   <div className="card stack">
                     <div className="row-between">
                       <h3 style={{ margin: 0 }}>{selectedProfile.name}</h3>
-                      <div className="row">
+                      <div className="row-compact">
+                        <Button
+                          className="btn-danger"
+                          onClick={() => setConfirmDeleteProfile(selectedProfile)}
+                        >
+                          {t("profiles.delete")}
+                        </Button>
                         <Button
                           onClick={() =>
                             void runSafe(async () => {
@@ -1008,9 +1023,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           onClick={() => handleSaveProfileOptimistic(selectedProfile, "", false)}
                         >
                           {t("profiles.save")}
-                        </Button>
-                        <Button onClick={() => handleDeleteProfileOptimistic(selectedProfile.id)}>
-                          {t("profiles.delete")}
                         </Button>
                       </div>
                     </div>
@@ -1051,8 +1063,19 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         </div>
 
                         {!tgt.primary && (
-                          <div className="row">
-                            <label className="toggle-label">
+                          <div className="setting-list">
+                            <label className="setting-row">
+                              <span className="setting-row-text">
+                                <span className="setting-row-title">
+                                  {ui("この予備の保存先を有効にする", "Enable this destination")}
+                                </span>
+                                <span className="setting-row-desc">
+                                  {ui(
+                                    "オンにすると即時反映され、自動バックアップの対象に含まれます。",
+                                    "Takes effect immediately and includes this destination in scheduled backups.",
+                                  )}
+                                </span>
+                              </span>
                               <Switch
                                 checked={tgt.enabled}
                                 onCheckedChange={(checked) =>
@@ -1064,9 +1087,19 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               >
                                 <SwitchThumb />
                               </Switch>
-                              <span>{ui("有効にする", "Enabled")}</span>
                             </label>
-                            <label className="toggle-label">
+                            <label className="setting-row">
+                              <span className="setting-row-text">
+                                <span className="setting-row-title">
+                                  {t("profiles.inherit_selection")}
+                                </span>
+                                <span className="setting-row-desc">
+                                  {ui(
+                                    "基本の保存先で選んだフォルダーや除外ルールを自動で同期します。",
+                                    "Automatically mirrors the primary destination's folders and exclusion rules.",
+                                  )}
+                                </span>
+                              </span>
                               <Switch
                                 checked={tgt.inheritSelection ?? true}
                                 onCheckedChange={(checked) =>
@@ -1093,9 +1126,19 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               >
                                 <SwitchThumb />
                               </Switch>
-                              <span>{t("profiles.inherit_selection")}</span>
                             </label>
-                            <label className="toggle-label">
+                            <label className="setting-row">
+                              <span className="setting-row-text">
+                                <span className="setting-row-title">
+                                  {t("profiles.inherit_retention")}
+                                </span>
+                                <span className="setting-row-desc">
+                                  {ui(
+                                    "基本の保存先と同じ世代数（日次・週次・月次）で履歴を保持します。",
+                                    "Keeps the same daily, weekly, and monthly snapshot counts as primary.",
+                                  )}
+                                </span>
+                              </span>
                               <Switch
                                 checked={tgt.inheritRetention ?? true}
                                 onCheckedChange={(checked) =>
@@ -1117,7 +1160,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               >
                                 <SwitchThumb />
                               </Switch>
-                              <span>{t("profiles.inherit_retention")}</span>
                             </label>
                           </div>
                         )}
@@ -1133,20 +1175,25 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                             <ChevronIcon />
                           </CollapsibleTrigger>
                           <CollapsiblePanel>
-                            <div className="pre-box" style={{ marginTop: 8 }}>
-                              {ui("対象のフォルダー", "Target folders")}:{" "}
-                              {tgt.selection.paths.join(", ") ||
-                                ui("（基本設定を継承）", "(inherited)")}
-                              {"\n"}
-                              {ui("定期点検", "Maintenance")}: {ui("整理", "prune")}=
-                              {tgt.maintenance.pruneSchedule}, {ui("検証", "check")}=
-                              {tgt.maintenance.checkSchedule} ({tgt.maintenance.checkReadDataSubset}
-                              ){"\n"}
-                              {ui("通信速度上限", "Upload Cap")}:{" "}
-                              {tgt.recovery.uploadLimitKiB === 0
-                                ? ui("無制限", "Unlimited")
-                                : `${tgt.recovery.uploadLimitKiB} KiB/s`}
-                            </div>
+                            <dl className="detail-grid">
+                              <dt>{ui("対象のフォルダー", "Target folders")}</dt>
+                              <dd>
+                                {tgt.selection.paths.join(", ") ||
+                                  ui("（基本設定を継承）", "(inherited)")}
+                              </dd>
+                              <dt>{ui("定期点検", "Maintenance")}</dt>
+                              <dd>
+                                {ui("整理", "prune")}={tgt.maintenance.pruneSchedule} /{" "}
+                                {ui("検証", "check")}={tgt.maintenance.checkSchedule} (
+                                {tgt.maintenance.checkReadDataSubset})
+                              </dd>
+                              <dt>{ui("通信速度上限", "Upload cap")}</dt>
+                              <dd>
+                                {tgt.recovery.uploadLimitKiB === 0
+                                  ? ui("無制限", "Unlimited")
+                                  : `${tgt.recovery.uploadLimitKiB} KiB/s`}
+                              </dd>
+                            </dl>
                           </CollapsiblePanel>
                         </Collapsible>
                       </div>
@@ -1220,7 +1267,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           </td>
                         </tr>
                         <tr>
-                          <td>Scheduler</td>
+                          <td>{ui("自動実行（スケジューラー）", "Scheduler")}</td>
                           <td>
                             {store.health.schedulerOk ? store.health.schedulerNote : "Unavailable"}
                           </td>
@@ -1244,11 +1291,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     example="/tmp/kura-diag.zip"
                   />
                 </span>
-                <Input
-                  aria-label={t("diagnostics.export_zip")}
-                  value={diagOutPath}
-                  onChange={(e) => setDiagOutPath(e.target.value)}
-                />
+                <Field>
+                  <FieldLabel>{ui("保存先のファイルパス", "Output ZIP path")}</FieldLabel>
+                  <Input value={diagOutPath} onChange={(e) => setDiagOutPath(e.target.value)} />
+                </Field>
                 <label className="toggle-label">
                   <Checkbox
                     checked={anonymizePaths}
@@ -1342,7 +1388,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         setLogOpFilter("");
                       }}
                     >
-                      Reset filters
+                      {ui("絞り込みを解除", "Reset filters")}
                     </Button>
                   )}
                 </div>
@@ -1454,14 +1500,53 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         <AlertDialogContent>
           <AlertDialogTitle>{t("restore.overwrite")}</AlertDialogTitle>
           <AlertDialogDescription>{t("restore.overwrite_confirm")}</AlertDialogDescription>
-          <div className="row" style={{ marginTop: 14 }}>
+          <div className="dialog-actions">
             <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
             <AlertDialogClose
               data-variant="solid"
+              className="btn-danger-solid"
               value="confirm"
               onClick={() => void executeRestore()}
             >
               {t("restore.overwrite")}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={confirmDeleteProfile !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setConfirmDeleteProfile(null);
+          }
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>{t("profiles.delete")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {confirmDeleteProfile
+              ? ui(
+                  `設定「${confirmDeleteProfile.name}」を削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
+                  `Delete backup plan "${confirmDeleteProfile.name}"? Existing backup data at the destination will not be erased.`,
+                )
+              : ""}
+          </AlertDialogDescription>
+          <div className="dialog-actions">
+            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="solid"
+              className="btn-danger-solid"
+              value="confirm"
+              onClick={() => {
+                if (confirmDeleteProfile) {
+                  handleDeleteProfileOptimistic(confirmDeleteProfile.id);
+                  setConfirmDeleteProfile(null);
+                }
+              }}
+            >
+              {t("profiles.delete")}
             </AlertDialogClose>
           </div>
         </AlertDialogContent>
