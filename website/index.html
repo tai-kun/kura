@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kura — restic + rclone 暗号化バックアップクライアント</title>
+    <meta
+      name="description"
+      content="restic と rclone を基盤にした暗号化・重複排除対応バックアップクライアント Kura の公式ドキュメント。"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#top">
+          <span class="brand-mark">K</span>
+          <span>Kura</span>
+        </a>
+        <nav class="topbar-nav" aria-label="メインナビゲーション">
+          <a href="#screenshots">画面ギャラリー</a>
+          <a href="#quickstart">クイックスタート</a>
+          <a href="#cli">CLI</a>
+          <a href="#architecture">アーキテクチャ</a>
+          <a href="#security">セキュリティ</a>
+          <a class="topbar-cta" href="https://github.com/tai-kun/kura" target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <div class="layout" id="top">
+      <aside class="sidebar" aria-label="目次">
+        <p class="sidebar-title">ドキュメント目次</p>
+        <ul>
+          <li><a href="#overview">概要と特長</a></li>
+          <li><a href="#screenshots">画面ギャラリー</a></li>
+          <li><a href="#ux-principles">UI/UX 設計原則</a></li>
+          <li><a href="#quickstart">インストールと起動</a></li>
+          <li><a href="#cli">CLI リファレンス</a></li>
+          <li><a href="#architecture">アーキテクチャと堅牢性</a></li>
+          <li><a href="#performance">パフォーマンスと安全性</a></li>
+          <li><a href="#security">セキュリティと緊急復旧</a></li>
+          <li><a href="#development">開発ガイド</a></li>
+        </ul>
+      </aside>
+
+      <main class="content">
+        <section class="hero">
+          <span class="hero-badge">Go 1.27 · Wails v3 · React 19 · restic + rclone</span>
+          <h1>暗号化バックアップを、迷わず確実に。</h1>
+          <p>
+            <strong>Kura</strong> は <code>restic</code> と <code>rclone</code> を基盤としたクロスプラットフォームの暗号化・重複排除バックアップクライアントです。軽量なデスクトップ GUI とスケジューラ連携向けのヘッドレス CLI を単一バイナリで提供し、アプリ非依存の緊急復旧まで設計に組み込んでいます。
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#quickstart">クイックスタート</a>
+            <a class="btn" href="#screenshots">スクリーンショットを見る</a>
+            <a class="btn" href="https://github.com/tai-kun/kura" target="_blank" rel="noopener noreferrer">リポジトリを開く</a>
+          </div>
+          <div class="pill-row">
+            <span class="pill">AES-256 + Poly1305 クライアント側暗号化</span>
+            <span class="pill">PQ-TLS (ML-KEM) 対応診断</span>
+            <span class="pill">useEffect ゼロの React 19 UI</span>
+            <span class="pill">Hexagonal Architecture</span>
+            <span class="pill">アプリ非依存リカバリーシート</span>
+          </div>
+        </section>
+
+        <section id="overview">
+          <h2>概要と特長</h2>
+          <div class="card-grid">
+            <article class="card">
+              <h3>完全暗号化と重複排除</h3>
+              <p>
+                <code>restic</code> のチャンク分割・重複排除・AES-256 暗号化を活用。ローカルストレージや Google ドライブには暗号化済みブロックのみが保存されます。
+              </p>
+            </article>
+            <article class="card">
+              <h3>GUI + ヘッドレス CLI 単一バイナリ</h3>
+              <p>
+                Wails v3（GTK4 / WebKitGTK 6.0）によるデスクトップ画面と、<code>systemd --user</code> 等から直接呼び出せるヘッドレス CLI を同一コードベースで提供します。
+              </p>
+            </article>
+            <article class="card">
+              <h3>アプリ非依存の復旧設計</h3>
+              <p>
+                Kura 本体が利用できない災害時でも、標準の <code>restic</code> コマンドだけで復元できる「アプリ非依存リカバリーシート」をプロファイル別に生成します。
+              </p>
+            </article>
+            <article class="card">
+              <h3>耐量子 TLS（PQ-TLS）診断</h3>
+              <p>
+                環境ヘルスチェックで <code>rclone</code> のビルド元 Go バージョンと ML-KEM ハイブリッド鍵交換対応状況を自動検査します。
+              </p>
+            </article>
+          </div>
+        </section>
+
+        <section id="screenshots">
+          <h2>画面ギャラリー</h2>
+          <p>
+            React 19 と <code>@ui-sdk/react</code> で構築した実際のデスクトップ UI です。画像をクリックすると拡大表示できます。
+          </p>
+
+          <div class="gallery-tabs" role="tablist" aria-label="画面切り替え">
+            <button class="gallery-tab" role="tab" aria-selected="true" data-shot="dashboard">ダッシュボード</button>
+            <button class="gallery-tab" role="tab" aria-selected="false" data-shot="restore">リストア・差分</button>
+            <button class="gallery-tab" role="tab" aria-selected="false" data-shot="profiles">プロファイル</button>
+            <button class="gallery-tab" role="tab" aria-selected="false" data-shot="diagnostics">ログ・診断</button>
+          </div>
+
+          <figure class="shot-frame">
+            <img
+              id="active-shot-img"
+              src="./images/dashboard.png"
+              alt="Kura ダッシュボード画面"
+              data-zoom="true"
+            />
+            <figcaption class="shot-caption">
+              <span id="active-shot-caption">
+                <strong>ダッシュボード</strong> — 各プロファイルのローカル／クラウド保存先ステータス、前回実行・次回予定、ワンクリック実行、下部ステータスバーのマウント件数を一目で把握できます。
+              </span>
+            </figcaption>
+          </figure>
+
+          <div class="shot-grid">
+            <figure class="shot-card">
+              <img src="./images/dashboard.png" alt="ダッシュボード画面" data-zoom="true" />
+              <figcaption>
+                <strong>1. ダッシュボード</strong>
+                読み書き・リストア専用モードをバッジで明示し、実行中ジョブとマウント状態を常時監視。
+              </figcaption>
+            </figure>
+            <figure class="shot-card">
+              <img src="./images/restore.png" alt="リストア・差分画面" data-zoom="true" />
+              <figcaption>
+                <strong>2. リストア・差分</strong>
+                スナップショット選択、ファイル検索・部分復元、スナップショット間差分比較、FUSE マウント参照に対応。
+              </figcaption>
+            </figure>
+            <figure class="shot-card">
+              <img src="./images/profiles.png" alt="プロファイル設定画面" data-zoom="true" />
+              <figcaption>
+                <strong>3. プロファイル管理</strong>
+                ローカル基準設定と追加保存先の継承トグル、Dry-Run ツリー／保持ポリシー検証、TOML インポート・エクスポートを搭載。
+              </figcaption>
+            </figure>
+            <figure class="shot-card">
+              <img src="./images/diagnostics.png" alt="ログ・診断画面" data-zoom="true" />
+              <figcaption>
+                <strong>4. ログ・診断</strong>
+                restic / rclone（PQ-TLS）/ FUSE / スケジューラのヘルスチェック、匿名化診断 ZIP 出力、実行履歴フィルタを提供。
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <section id="ux-principles">
+          <h2>UI/UX 設計原則</h2>
+          <p>
+            フロントエンドは <code>useEffect</code> を Oxlint で禁止し、React 19 の <code>use()</code>・<code>Suspense</code>・<code>useOptimistic</code>・<code>useSyncExternalStore</code> による宣言的アーキテクチャで次の 6 原則を実装しています。
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>原則</th>
+                <th>Kura での実装</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Perceived Latency</strong></td>
+                <td>初回ロード時の <code>AppSkeleton</code> 表示と、<code>stale-while-revalidate</code> ストアによる即時レンダリング。</td>
+              </tr>
+              <tr>
+                <td><strong>Optimistic UI</strong></td>
+                <td>プロファイル保存・削除・マウント解除を <code>useOptimistic</code> で即時反映し、失敗時のみ自動ロールバック。</td>
+              </tr>
+              <tr>
+                <td><strong>Progressive Disclosure</strong></td>
+                <td>ターゲット詳細設定や履歴フィルタを <code>Collapsible</code> に格納し、初期画面の情報密度を最小化。</td>
+              </tr>
+              <tr>
+                <td><strong>Information Scent</strong></td>
+                <td>アイコン付きナビゲーション、プロファイル件数バッジ、モードバッジにより操作前の見通しを明確化。</td>
+              </tr>
+              <tr>
+                <td><strong>Empty State</strong></td>
+                <td>プロファイル 0 件時に空白画面を防ぎ、新規作成・既存リポジトリ接続への導線を直接提示。</td>
+              </tr>
+              <tr>
+                <td><strong>Focus Trap</strong></td>
+                <td><code>@ui-sdk/react</code> の <code>Dialog</code> / <code>AlertDialog</code> によるフォーカス閉じ込めと <code>Esc</code> 復帰。</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="quickstart">
+          <h2>インストールと起動</h2>
+          <h3>1. 前提パッケージの準備（Debian / Ubuntu）</h3>
+          <pre><code>sudo apt-get update
+sudo apt-get install -y restic rclone fuse3</code></pre>
+          <p>デスクトップ GUI をビルドする場合は、GTK4 および WebKitGTK 6.0 の開発ヘッダを追加します。</p>
+          <pre><code>sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev</code></pre>
+
+          <h3>2. ソースからのビルド</h3>
+          <pre><code># フロントエンドのビルド（pnpm + Vite+）
+cd frontend
+pnpm install --frozen-lockfile
+pnpm run build
+cd ..
+
+# GUI + CLI 統合バイナリのビルド
+go build -o kura .
+./kura version
+
+# ヘッドレス CLI 専用ビルド（Linux / macOS / Windows クロスコンパイル対応）
+go build -tags headless -o kura-headless .</code></pre>
+        </section>
+
+        <section id="cli">
+          <h2>CLI リファレンス</h2>
+          <p>
+            引数を指定して起動すると GUI を初期化せずヘッドレス CLI として動作するため、<code>systemd --user</code> タイマーやサーバー環境からそのまま実行できます。
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>サブコマンド</th>
+                <th>主なフラグ</th>
+                <th>用途</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>kura run</code></td>
+                <td><code>--profile</code>, <code>--target</code>, <code>--trigger</code></td>
+                <td>指定プロファイル・ターゲットのバックアップを実行</td>
+              </tr>
+              <tr>
+                <td><code>kura maintain</code></td>
+                <td><code>--profile</code>, <code>--target</code>, <code>--mode (prune|check)</code></td>
+                <td>保持ポリシーに基づく prune または整合性 check を実行</td>
+              </tr>
+              <tr>
+                <td><code>kura check-env</code></td>
+                <td>なし</td>
+                <td>restic / rclone (PQ-TLS) / FUSE / スケジューラの診断結果を JSON 出力</td>
+              </tr>
+              <tr>
+                <td><code>kura diag</code></td>
+                <td><code>--out</code>, <code>--anonymize</code></td>
+                <td>トラブルシュート用診断 ZIP バンドルを生成</td>
+              </tr>
+              <tr>
+                <td><code>kura password-helper</code></td>
+                <td><code>--profile</code>, <code>--target</code></td>
+                <td>OS キーリングからリポジトリパスワードを標準出力へ安全に供給</td>
+              </tr>
+              <tr>
+                <td><code>kura version</code></td>
+                <td>なし</td>
+                <td>バージョン・コミットハッシュ・ビルド日時を表示</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="architecture">
+          <h2>アーキテクチャと堅牢性</h2>
+          <p>
+            バックエンドは Go 1.27 による Hexagonal Architecture（<code>internal/core/domain</code>, <code>internal/core/port</code>, <code>internal/core/usecase</code>, <code>internal/adapter/*</code>）で構成され、分散システム・堅牢性の 9 原則を組み込んでいます。
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>設計原則</th>
+                <th>実装箇所と狙い</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Parse, don't validate</strong></td>
+                <td>API・設定境界で <code>ProfileID</code> / <code>TargetID</code> / <code>SafeRelativePath</code> 等の専用検証済み型へパースし不正値混入を封止。</td>
+              </tr>
+              <tr>
+                <td><strong>Idempotency</strong></td>
+                <td>プロファイル×ターゲット単位の実行キーにより、二重起動・連打による重複バックアップを構造的に防止。</td>
+              </tr>
+              <tr>
+                <td><strong>Graceful Degradation</strong></td>
+                <td>キーリングや外部コマンドが一部利用不能でも、他プロファイルや診断・復旧機能を落とさず継続動作。</td>
+              </tr>
+              <tr>
+                <td><strong>Backpressure</strong></td>
+                <td>進捗イベントストリームに有界バッファと間引き制御を設け、大量ファイル走査時のメモリ枯渇を防止。</td>
+              </tr>
+              <tr>
+                <td><strong>Circuit Breaker</strong></td>
+                <td>リモート接続や更新チェックの連続失敗時にサーキットを開放し、タイムアウト連鎖を遮断。</td>
+              </tr>
+              <tr>
+                <td><strong>Liveness &amp; Deadlock Freedom</strong></td>
+                <td>ロック取得順の正規化、ステールロック自動解除、コンテキスト期限付きリトライにより飢餓・永久停止を回避。</td>
+              </tr>
+              <tr>
+                <td><strong>Linearizability</strong></td>
+                <td>SQLite WAL + 直列化トランザクションにより、並行実行下でも最新の実行履歴・状態を一貫して観測可能。</td>
+              </tr>
+              <tr>
+                <td><strong>Blast Radius</strong></td>
+                <td>ターゲット単位の分離、<code>restore_only</code> モード、最小権限の診断匿名化により障害・誤操作の影響範囲を局所化。</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="performance">
+          <h2>パフォーマンス最適化と安全性検証</h2>
+          <div class="card-grid">
+            <article class="card">
+              <h3>Stale-While-Revalidate</h3>
+              <p>直前のキャッシュを即時描画しつつバックグラウンドで最新状態を再検証し、体感速度と鮮度を両立します。</p>
+            </article>
+            <article class="card">
+              <h3>Request Coalescing</h3>
+              <p>同一リポジトリへの並行スナップショット照会・ヘルスチェックをバックエンドで単一フライトに束ねます。</p>
+            </article>
+            <article class="card">
+              <h3>Virtualization &amp; Layout Thrashing 回避</h3>
+              <p><code>VirtualList</code> により数千件のファイル一覧・履歴でも可視領域のみを描画し、DOM 読み書きを分離します。</p>
+            </article>
+            <article class="card">
+              <h3>Property-Based Testing &amp; Invariants</h3>
+              <p>設定往復変換・不変条件・<code>vacuously true</code> 防止テストと <code>Fail-Closed</code> 認可チェックを CI で常時検証します。</p>
+            </article>
+          </div>
+        </section>
+
+        <section id="security">
+          <h2>セキュリティとアプリ非依存復旧</h2>
+          <div class="callout">
+            <strong>ゼロトラスト設計:</strong> リポジトリパスワードは OS 標準キーリングにのみ保管され、<code>config.toml</code> や診断 ZIP には一切出力されません。
+          </div>
+          <ul>
+            <li><strong>クライアント側暗号化:</strong> すべてのデータはローカルで暗号化されてから保存先へ転送されます。</li>
+            <li><strong>署名付きアップデート検証:</strong> リリースバイナリの更新確認では Minisign（<code>aead.dev/minisign</code>）による署名検証をサポートします。</li>
+            <li><strong>アプリ非依存リカバリーシート:</strong> 「ログ・診断」タブから Markdown 形式の緊急復旧手順を生成し、紙やパスワードマネージャへ控えを残せます。</li>
+          </ul>
+          <pre><code># アプリ非依存リカバリーコマンドの例
+export RESTIC_REPOSITORY="rclone:kura-gdrive:KuraBackups/work-docs"
+restic snapshots
+restic restore latest --target /tmp/kura-restore</code></pre>
+        </section>
+
+        <section id="development">
+          <h2>開発ガイド</h2>
+          <pre><code># バックエンド: 競合検出付きテスト &amp; 静的解析
+go test -race -v ./internal/... ./locales/...
+go vet ./...
+
+# フロントエンド: Vite+ による統一ツールチェーン（Oxfmt / Oxlint / TypeScript 7 / Vitest）
+cd frontend
+pnpm run fmt:check
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm run build</code></pre>
+        </section>
+      </main>
+    </div>
+
+    <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="スクリーンショット拡大表示">
+      <div class="lightbox-inner">
+        <img id="lightbox-img" src="" alt="" />
+        <div class="lightbox-bar">
+          <span id="lightbox-label"></span>
+          <button class="btn" id="lightbox-close" type="button">閉じる (Esc)</button>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      Kura Documentation · Built for GitHub Pages · <a href="https://github.com/tai-kun/kura">tai-kun/kura</a>
+    </footer>
+
+    <script>
+      const shots = {
+        dashboard: {
+          src: "./images/dashboard.png",
+          alt: "Kura ダッシュボード画面",
+          caption:
+            "<strong>ダッシュボード</strong> — 各プロファイルのローカル／クラウド保存先ステータス、前回実行・次回予定、ワンクリック実行、下部ステータスバーのマウント件数を一目で把握できます。",
+        },
+        restore: {
+          src: "./images/restore.png",
+          alt: "Kura リストア・差分画面",
+          caption:
+            "<strong>リストア・差分</strong> — スナップショット一覧から任意時点のファイルツリーを検索・選択して指定フォルダへ復元できます。スナップショット間の差分比較や FUSE マウントにも対応。",
+        },
+        profiles: {
+          src: "./images/profiles.png",
+          alt: "Kura プロファイル設定画面",
+          caption:
+            "<strong>プロファイル管理</strong> — ローカル基準設定と追加保存先の選択／保持ポリシー継承を切り替え、Dry-Run プレビューや TOML エクスポートを行えます。",
+        },
+        diagnostics: {
+          src: "./images/diagnostics.png",
+          alt: "Kura ログ・診断画面",
+          caption:
+            "<strong>ログ・診断</strong> — restic・rclone（PQ-TLS 対応状況）・FUSE・スケジューラのヘルスチェック、匿名化診断 ZIP の出力、アプリ非依存リカバリーシート生成を提供します。",
+        },
+      };
+
+      const activeImg = document.getElementById("active-shot-img");
+      const activeCaption = document.getElementById("active-shot-caption");
+      document.querySelectorAll(".gallery-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.shot;
+          const item = shots[key];
+          if (!item) return;
+          document.querySelectorAll(".gallery-tab").forEach((b) => b.setAttribute("aria-selected", "false"));
+          btn.setAttribute("aria-selected", "true");
+          activeImg.src = item.src;
+          activeImg.alt = item.alt;
+          activeCaption.innerHTML = item.caption;
+        });
+      });
+
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImg = document.getElementById("lightbox-img");
+      const lightboxLabel = document.getElementById("lightbox-label");
+      const lightboxClose = document.getElementById("lightbox-close");
+
+      function closeLightbox() {
+        lightbox.classList.remove("open");
+      }
+
+      document.querySelectorAll('img[data-zoom="true"]').forEach((img) => {
+        img.addEventListener("click", () => {
+          lightboxImg.src = img.src;
+          lightboxImg.alt = img.alt;
+          lightboxLabel.textContent = img.alt;
+          lightbox.classList.add("open");
+          lightboxClose.focus();
+        });
+      });
+
+      lightboxClose.addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", (e) => {
+        if (e.target === lightbox) closeLightbox();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && lightbox.classList.contains("open")) closeLightbox();
+      });
+    </script>
+  </body>
+</html>
