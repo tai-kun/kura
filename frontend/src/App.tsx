@@ -44,7 +44,8 @@ import {
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
-import { embeddedCatalogs, kuraApi } from "./api/kura";
+import { createSecondaryTarget, embeddedCatalogs, kuraApi } from "./api/kura";
+import { getTargetValidationError, TargetEditor } from "./components/TargetEditor";
 import { FieldHelp } from "./components/FieldHelp";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import {
@@ -150,6 +151,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<Profile | null>(null);
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+  const [draftProfile, setDraftProfile] = useState<Profile | null>(null);
   const [dryRunScan, setDryRunScan] = useState<DryRunScanResult | null>(null);
   const [dryRunForget, setDryRunForget] = useState<ForgetResult | null>(null);
 
@@ -226,6 +228,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       null,
     [optimisticProfiles, effectiveSelectedProfileId],
   );
+  const activeProfile =
+    draftProfile && selectedProfile && draftProfile.id === selectedProfile.id
+      ? draftProfile
+      : selectedProfile;
+  const hasUnsavedChanges = Boolean(
+    draftProfile && selectedProfile && draftProfile.id === selectedProfile.id,
+  );
 
   const filteredFiles = useMemo(() => {
     const q = fileFilter.trim().toLowerCase();
@@ -299,6 +308,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       targets: profile.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
     };
     const nextList = store.profiles.map((p) => (p.id === updatedProfile.id ? updatedProfile : p));
+    if (draftProfile && draftProfile.id === updatedProfile.id) {
+      setDraftProfile(updatedProfile);
+    }
     startTransition(async () => {
       applyOptimisticProfiles(nextList);
       try {
@@ -997,223 +1009,314 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               </aside>
 
               <section>
-                {selectedProfile ? (
-                  <div className="card stack">
-                    <div className="row-between">
-                      <h3 style={{ margin: 0 }}>{selectedProfile.name}</h3>
-                      <div className="row-compact">
-                        <Button
-                          className="btn-danger"
-                          onClick={() => setConfirmDeleteProfile(selectedProfile)}
-                        >
-                          {t("profiles.delete")}
-                        </Button>
-                        <Button
-                          onClick={() =>
-                            void runSafe(async () => {
-                              const toml = await kuraApi.profile.exportToml(selectedProfile.id);
-                              setStoreBanner(toml.slice(0, 160));
-                            })
-                          }
-                        >
-                          {t("profiles.import_export")}
-                        </Button>
-                        <Button
-                          data-variant="solid"
-                          onClick={() => handleSaveProfileOptimistic(selectedProfile, "", false)}
-                        >
-                          {t("profiles.save")}
-                        </Button>
-                      </div>
-                    </div>
+                {activeProfile ? (
+                  (() => {
+                    const primaryTarget = activeProfile.targets.find((tgt) => tgt.primary);
+                    const profileValidationError = activeProfile.targets
+                      .map((tgt) => getTargetValidationError(tgt, primaryTarget, store.lang))
+                      .find((err): err is string => err !== null);
+                    const hasLocal = activeProfile.targets.some((tgt) => tgt.type === "local");
+                    const hasGDrive = activeProfile.targets.some((tgt) => tgt.type === "gdrive");
 
-                    {selectedProfile.targets.map((tgt) => (
-                      <div key={tgt.id} className="card-nested stack">
+                    return (
+                      <div className="card stack">
                         <div className="row-between">
-                          <strong>
-                            {tgt.primary
-                              ? t("profiles.local_baseline")
-                              : t("profiles.additional_destinations")}{" "}
-                            — {t(`provider.${tgt.type}.name`)}
-                          </strong>
-                          <div className="row">
+                          <div className="row-compact">
+                            <h3 style={{ margin: 0 }}>{activeProfile.name}</h3>
+                            {hasUnsavedChanges && (
+                              <span className="badge warn">
+                                {ui("未保存の変更あり", "Unsaved changes")}
+                              </span>
+                            )}
+                          </div>
+                          <div className="row-compact">
                             <Button
-                              onClick={() =>
-                                void runSafe(async () => {
-                                  setDryRunScan(
-                                    await kuraApi.profile.dryRunScan(selectedProfile.id, tgt.id),
-                                  );
-                                })
-                              }
+                              className="btn-danger"
+                              onClick={() => setConfirmDeleteProfile(activeProfile)}
                             >
-                              {t("profiles.dry_run_scan")}
+                              {t("profiles.delete")}
                             </Button>
                             <Button
                               onClick={() =>
                                 void runSafe(async () => {
-                                  setDryRunForget(
-                                    await kuraApi.profile.dryRunForget(selectedProfile.id, tgt.id),
-                                  );
+                                  const toml = await kuraApi.profile.exportToml(activeProfile.id);
+                                  setStoreBanner(toml.slice(0, 160));
                                 })
                               }
                             >
-                              {t("profiles.dry_run_forget")}
+                              {t("profiles.import_export")}
+                            </Button>
+                            <Button
+                              data-variant="solid"
+                              disabled={Boolean(profileValidationError)}
+                              onClick={() => {
+                                handleSaveProfileOptimistic(activeProfile, "", false);
+                                setDraftProfile(null);
+                              }}
+                            >
+                              {t("profiles.save")}
                             </Button>
                           </div>
                         </div>
 
-                        {!tgt.primary && (
-                          <div className="setting-list">
-                            <label className="setting-row">
-                              <span className="setting-row-text">
-                                <span className="setting-row-title">
-                                  {ui("この予備の保存先を有効にする", "Enable this destination")}
+                        {activeProfile.targets.map((tgt) => (
+                          <div key={tgt.id} className="card-nested stack">
+                            <div className="row-between">
+                              <strong>
+                                {tgt.primary
+                                  ? t("profiles.local_baseline")
+                                  : t("profiles.additional_destinations")}{" "}
+                                — {t(`provider.${tgt.type}.name`)}
+                              </strong>
+                              <div className="row-compact">
+                                {!tgt.primary && (
+                                  <Button
+                                    className="btn-danger"
+                                    onClick={() => {
+                                      const updated: Profile = {
+                                        ...activeProfile,
+                                        targets: activeProfile.targets.filter(
+                                          (x) => x.id !== tgt.id,
+                                        ),
+                                      };
+                                      handleSaveProfileOptimistic(updated, "", false);
+                                      setDraftProfile(null);
+                                    }}
+                                  >
+                                    {ui("この保存先を削除", "Remove")}
+                                  </Button>
+                                )}
+                                <Button
+                                  onClick={() =>
+                                    void runSafe(async () => {
+                                      setDryRunScan(
+                                        await kuraApi.profile.dryRunScan(activeProfile.id, tgt.id),
+                                      );
+                                    })
+                                  }
+                                >
+                                  {t("profiles.dry_run_scan")}
+                                </Button>
+                                <Button
+                                  onClick={() =>
+                                    void runSafe(async () => {
+                                      setDryRunForget(
+                                        await kuraApi.profile.dryRunForget(
+                                          activeProfile.id,
+                                          tgt.id,
+                                        ),
+                                      );
+                                    })
+                                  }
+                                >
+                                  {t("profiles.dry_run_forget")}
+                                </Button>
+                              </div>
+                            </div>
+
+                            {!tgt.primary && (
+                              <div className="setting-list">
+                                <label className="setting-row">
+                                  <span className="setting-row-text">
+                                    <span className="setting-row-title">
+                                      {ui(
+                                        "この予備の保存先を有効にする",
+                                        "Enable this destination",
+                                      )}
+                                    </span>
+                                    <span className="setting-row-desc">
+                                      {ui(
+                                        "オンにすると即時反映され、自動バックアップの対象に含まれます。",
+                                        "Takes effect immediately and includes this destination in scheduled backups.",
+                                      )}
+                                    </span>
+                                  </span>
+                                  <Switch
+                                    checked={tgt.enabled}
+                                    onCheckedChange={(checked) =>
+                                      handleToggleTargetOptimistic(activeProfile, tgt.id, (x) => ({
+                                        ...x,
+                                        enabled: checked,
+                                      }))
+                                    }
+                                  >
+                                    <SwitchThumb />
+                                  </Switch>
+                                </label>
+                                <label className="setting-row">
+                                  <span className="setting-row-text">
+                                    <span className="setting-row-title">
+                                      {t("profiles.inherit_selection")}
+                                    </span>
+                                    <span className="setting-row-desc">
+                                      {ui(
+                                        "オフにすると、この保存先だけの対象フォルダーや除外ルールを個別に編集できます。",
+                                        "Turn off to edit separate folders and exclusions for this destination.",
+                                      )}
+                                    </span>
+                                  </span>
+                                  <Switch
+                                    checked={tgt.inheritSelection ?? true}
+                                    onCheckedChange={(checked) =>
+                                      handleToggleTargetOptimistic(
+                                        activeProfile,
+                                        tgt.id,
+                                        (x, primary) => {
+                                          if (!checked && primary) {
+                                            return {
+                                              ...x,
+                                              inheritSelection: false,
+                                              selection: {
+                                                ...primary.selection,
+                                                paths: [...primary.selection.paths],
+                                                include: [...primary.selection.include],
+                                                exclude: [...primary.selection.exclude],
+                                              },
+                                            };
+                                          }
+                                          return { ...x, inheritSelection: checked };
+                                        },
+                                      )
+                                    }
+                                  >
+                                    <SwitchThumb />
+                                  </Switch>
+                                </label>
+                                <label className="setting-row">
+                                  <span className="setting-row-text">
+                                    <span className="setting-row-title">
+                                      {t("profiles.inherit_retention")}
+                                    </span>
+                                    <span className="setting-row-desc">
+                                      {ui(
+                                        "オフにすると、この保存先だけの世代数（日次・週次・月次）を個別に設定できます。",
+                                        "Turn off to configure separate daily, weekly, and monthly counts.",
+                                      )}
+                                    </span>
+                                  </span>
+                                  <Switch
+                                    checked={tgt.inheritRetention ?? true}
+                                    onCheckedChange={(checked) =>
+                                      handleToggleTargetOptimistic(
+                                        activeProfile,
+                                        tgt.id,
+                                        (x, primary) => {
+                                          if (!checked && primary) {
+                                            return {
+                                              ...x,
+                                              inheritRetention: false,
+                                              retention: { ...primary.retention },
+                                            };
+                                          }
+                                          return { ...x, inheritRetention: checked };
+                                        },
+                                      )
+                                    }
+                                  >
+                                    <SwitchThumb />
+                                  </Switch>
+                                </label>
+                              </div>
+                            )}
+
+                            <Collapsible>
+                              <CollapsibleTrigger className="disclosure-trigger">
+                                <span>
+                                  {ui("詳細設定を編集", "Edit settings")} ·{" "}
+                                  {ui("自動実行", "Schedule")}:{" "}
+                                  {tgt.schedule || ui("手動のみ", "manual")} ·{" "}
+                                  {ui("保存期間", "Retention")}: {tgt.retention.keepLast}/
+                                  {tgt.retention.keepDaily}/{tgt.retention.keepWeekly}/
+                                  {tgt.retention.keepMonthly}
                                 </span>
-                                <span className="setting-row-desc">
-                                  {ui(
-                                    "オンにすると即時反映され、自動バックアップの対象に含まれます。",
-                                    "Takes effect immediately and includes this destination in scheduled backups.",
-                                  )}
-                                </span>
-                              </span>
-                              <Switch
-                                checked={tgt.enabled}
-                                onCheckedChange={(checked) =>
-                                  handleToggleTargetOptimistic(selectedProfile, tgt.id, (x) => ({
-                                    ...x,
-                                    enabled: checked,
-                                  }))
-                                }
-                              >
-                                <SwitchThumb />
-                              </Switch>
-                            </label>
-                            <label className="setting-row">
-                              <span className="setting-row-text">
-                                <span className="setting-row-title">
-                                  {t("profiles.inherit_selection")}
-                                </span>
-                                <span className="setting-row-desc">
-                                  {ui(
-                                    "基本の保存先で選んだフォルダーや除外ルールを自動で同期します。",
-                                    "Automatically mirrors the primary destination's folders and exclusion rules.",
-                                  )}
-                                </span>
-                              </span>
-                              <Switch
-                                checked={tgt.inheritSelection ?? true}
-                                onCheckedChange={(checked) =>
-                                  handleToggleTargetOptimistic(
-                                    selectedProfile,
-                                    tgt.id,
-                                    (x, primary) => {
-                                      if (!checked && primary) {
-                                        return {
-                                          ...x,
-                                          inheritSelection: false,
-                                          selection: {
-                                            ...primary.selection,
-                                            paths: [...primary.selection.paths],
-                                            include: [...primary.selection.include],
-                                            exclude: [...primary.selection.exclude],
-                                          },
-                                        };
-                                      }
-                                      return { ...x, inheritSelection: checked };
+                                <ChevronIcon />
+                              </CollapsibleTrigger>
+                              <CollapsiblePanel>
+                                <TargetEditor
+                                  target={tgt}
+                                  primary={primaryTarget}
+                                  lang={store.lang}
+                                  onChange={(nextTarget) => {
+                                    setDraftProfile({
+                                      ...activeProfile,
+                                      targets: activeProfile.targets.map((x) =>
+                                        x.id === tgt.id ? nextTarget : x,
+                                      ),
+                                    });
+                                  }}
+                                />
+                              </CollapsiblePanel>
+                            </Collapsible>
+                          </div>
+                        ))}
+
+                        {(!hasLocal || !hasGDrive) && (
+                          <div className="row-compact">
+                            {!hasLocal && (
+                              <Button
+                                onClick={() => {
+                                  const newTarget = createSecondaryTarget(
+                                    activeProfile.id,
+                                    "local",
+                                    activeProfile.targets.map((x) => x.id),
+                                  );
+                                  handleSaveProfileOptimistic(
+                                    {
+                                      ...activeProfile,
+                                      targets: [...activeProfile.targets, newTarget],
                                     },
-                                  )
-                                }
+                                    "",
+                                    false,
+                                  );
+                                  setDraftProfile(null);
+                                }}
                               >
-                                <SwitchThumb />
-                              </Switch>
-                            </label>
-                            <label className="setting-row">
-                              <span className="setting-row-text">
-                                <span className="setting-row-title">
-                                  {t("profiles.inherit_retention")}
-                                </span>
-                                <span className="setting-row-desc">
-                                  {ui(
-                                    "基本の保存先と同じ世代数（日次・週次・月次）で履歴を保持します。",
-                                    "Keeps the same daily, weekly, and monthly snapshot counts as primary.",
-                                  )}
-                                </span>
-                              </span>
-                              <Switch
-                                checked={tgt.inheritRetention ?? true}
-                                onCheckedChange={(checked) =>
-                                  handleToggleTargetOptimistic(
-                                    selectedProfile,
-                                    tgt.id,
-                                    (x, primary) => {
-                                      if (!checked && primary) {
-                                        return {
-                                          ...x,
-                                          inheritRetention: false,
-                                          retention: { ...primary.retention },
-                                        };
-                                      }
-                                      return { ...x, inheritRetention: checked };
+                                <PlusIcon />{" "}
+                                {ui("パソコン・外付けドライブを追加", "Add Local / External Drive")}
+                              </Button>
+                            )}
+                            {!hasGDrive && (
+                              <Button
+                                onClick={() => {
+                                  const newTarget = createSecondaryTarget(
+                                    activeProfile.id,
+                                    "gdrive",
+                                    activeProfile.targets.map((x) => x.id),
+                                  );
+                                  handleSaveProfileOptimistic(
+                                    {
+                                      ...activeProfile,
+                                      targets: [...activeProfile.targets, newTarget],
                                     },
-                                  )
-                                }
+                                    "",
+                                    false,
+                                  );
+                                  setDraftProfile(null);
+                                }}
                               >
-                                <SwitchThumb />
-                              </Switch>
-                            </label>
+                                <PlusIcon /> {ui("Google ドライブを追加", "Add Google Drive")}
+                              </Button>
+                            )}
                           </div>
                         )}
 
-                        <Collapsible>
-                          <CollapsibleTrigger className="disclosure-trigger">
-                            <span>
-                              {ui("自動実行", "Schedule")}: {tgt.schedule || "-"} ·{" "}
-                              {ui("保存期間", "Retention")}: {tgt.retention.keepLast}/
-                              {tgt.retention.keepDaily}/{tgt.retention.keepWeekly}/
-                              {tgt.retention.keepMonthly}
-                            </span>
-                            <ChevronIcon />
-                          </CollapsibleTrigger>
-                          <CollapsiblePanel>
-                            <dl className="detail-grid">
-                              <dt>{ui("対象のフォルダー", "Target folders")}</dt>
-                              <dd>
-                                {tgt.selection.paths.join(", ") ||
-                                  ui("（基本設定を継承）", "(inherited)")}
-                              </dd>
-                              <dt>{ui("定期点検", "Maintenance")}</dt>
-                              <dd>
-                                {ui("整理", "prune")}={tgt.maintenance.pruneSchedule} /{" "}
-                                {ui("検証", "check")}={tgt.maintenance.checkSchedule} (
-                                {tgt.maintenance.checkReadDataSubset})
-                              </dd>
-                              <dt>{ui("通信速度上限", "Upload cap")}</dt>
-                              <dd>
-                                {tgt.recovery.uploadLimitKiB === 0
-                                  ? ui("無制限", "Unlimited")
-                                  : `${tgt.recovery.uploadLimitKiB} KiB/s`}
-                              </dd>
-                            </dl>
-                          </CollapsiblePanel>
-                        </Collapsible>
+                        {dryRunScan && (
+                          <div className="pre-box">
+                            Included: {dryRunScan.includedFiles.length} (
+                            {formatBytes(dryRunScan.totalBytes)}) | Excluded:{" "}
+                            {dryRunScan.excludedCount} | Skipped: {dryRunScan.skippedPaths.length}
+                          </div>
+                        )}
+                        {dryRunForget && (
+                          <div className="pre-box">
+                            Keep: {dryRunForget.keptSnapshots.length} | Remove:{" "}
+                            {dryRunForget.removedSnapshots.length} | Guard:{" "}
+                            {String(dryRunForget.guardTriggered)}
+                          </div>
+                        )}
                       </div>
-                    ))}
-
-                    {dryRunScan && (
-                      <div className="pre-box">
-                        Included: {dryRunScan.includedFiles.length} (
-                        {formatBytes(dryRunScan.totalBytes)}) | Excluded: {dryRunScan.excludedCount}{" "}
-                        | Skipped: {dryRunScan.skippedPaths.length}
-                      </div>
-                    )}
-                    {dryRunForget && (
-                      <div className="pre-box">
-                        Keep: {dryRunForget.keptSnapshots.length} | Remove:{" "}
-                        {dryRunForget.removedSnapshots.length} | Guard:{" "}
-                        {String(dryRunForget.guardTriggered)}
-                      </div>
-                    )}
-                  </div>
+                    );
+                  })()
                 ) : (
                   <div className="card empty-state">
                     <EmptyBoxIcon />
