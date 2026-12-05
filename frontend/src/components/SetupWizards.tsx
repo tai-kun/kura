@@ -43,7 +43,7 @@ function HorizontalStepper({ steps, currentStep, onSelectStep }: StepperProps) {
         const isDone = idx < currentStep;
         const isActive = idx === currentStep;
         return (
-          <span key={label} style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <span key={label} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
             <button
               type="button"
               className={`stepper-item${isActive ? " active" : ""}${isDone ? " done" : ""}`}
@@ -80,6 +80,16 @@ const PRESET_FOLDERS = [
 
 const DEFAULT_EXCLUDE_TEXT = "**/node_modules/\n**/*.tmp\n**/target/";
 
+type SchedulePreset = "hourly" | "daily" | "weekly" | "manual" | "custom";
+
+function parseNonNegativeInt(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isNaN(parsed) || parsed < 0) {
+    return 0;
+  }
+  return Math.min(365, parsed);
+}
+
 function countEnabledCharTypes(opts: PasswordGenOptions): number {
   return (
     Number(opts.uppercase) + Number(opts.lowercase) + Number(opts.digits) + Number(opts.symbols)
@@ -104,6 +114,12 @@ export function FirstRunWizardDialog(props: {
   const [respectGitignore, setRespectGitignore] = useState(true);
   const [repoPath, setRepoPath] = useState("/var/backups/kura/personal");
   const [mountPoint, setMountPoint] = useState("");
+  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>("hourly");
+  const [customSchedule, setCustomSchedule] = useState("*-*-* 03:00:00");
+  const [keepLast, setKeepLast] = useState(5);
+  const [keepDaily, setKeepDaily] = useState(14);
+  const [keepWeekly, setKeepWeekly] = useState(8);
+  const [keepMonthly, setKeepMonthly] = useState(12);
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -114,6 +130,7 @@ export function FirstRunWizardDialog(props: {
     ui("名前", "Name"),
     ui("対象のフォルダー", "Folders"),
     ui("保存先", "Destination"),
+    ui("実行・世代", "Schedule"),
     ui("パスワード", "Password"),
     ui("確認", "Review"),
   ];
@@ -134,12 +151,34 @@ export function FirstRunWizardDialog(props: {
   const conflictingSource = allPaths.find((src) => isSameOrSubpath(src, repoPath));
   const hasDestConflict = Boolean(conflictingSource);
 
+  const effectiveSchedule =
+    schedulePreset === "manual"
+      ? ""
+      : schedulePreset === "custom"
+        ? customSchedule.trim()
+        : schedulePreset;
+  const totalRetention = keepLast + keepDaily + keepWeekly + keepMonthly;
+  const hasRetentionError = totalRetention < 1;
+  const hasScheduleError = schedulePreset === "custom" && customSchedule.trim().length === 0;
+
+  const scheduleSummaryLabel =
+    schedulePreset === "hourly"
+      ? ui("毎時（1時間ごと）", "Hourly")
+      : schedulePreset === "daily"
+        ? ui("毎日", "Daily")
+        : schedulePreset === "weekly"
+          ? ui("毎週", "Weekly")
+          : schedulePreset === "manual"
+            ? ui("手動のみ", "Manual only")
+            : customSchedule.trim();
+
   const canProceed =
     (step === 0 && name.trim().length > 0) ||
     (step === 1 && allPaths.length > 0) ||
     (step === 2 && repoPath.trim().length > 0 && !hasDestConflict) ||
-    (step === 3 && confirmed && password.length >= 4) ||
-    step === 4;
+    (step === 3 && !hasRetentionError && !hasScheduleError) ||
+    (step === 4 && confirmed && password.length >= 4) ||
+    step === 5;
 
   const handleClose = (open: boolean) => {
     if (!open) {
@@ -485,6 +524,184 @@ export function FirstRunWizardDialog(props: {
                 <Field>
                   <span className="field-label-row">
                     <FieldLabel>
+                      {ui("バックアップのタイミングを選択", "Backup schedule")}
+                    </FieldLabel>
+                    <FieldHelp
+                      buttonLabel={ui("バックアップタイミングのヘルプ", "Help for backup schedule")}
+                      title={ui("自動バックアップのタイミング", "Automatic backup schedule")}
+                      body={ui(
+                        "OS 標準のスケジューラーを使ってバックグラウンドで自動実行します。実行時刻にパソコンの電源が入っていなかった場合も、次回起動時に自動で補完実行されます。",
+                        "Runs automatically via your OS scheduler. If your computer was asleep or off at the scheduled time, it catches up automatically on next boot.",
+                      )}
+                      example={ui("おすすめ：毎時 または 毎日", "Recommended: Hourly or Daily")}
+                    />
+                  </span>
+                  <select
+                    className="native-select"
+                    aria-label={ui("バックアップのタイミング", "Backup schedule")}
+                    value={schedulePreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (
+                        val === "hourly" ||
+                        val === "daily" ||
+                        val === "weekly" ||
+                        val === "manual" ||
+                        val === "custom"
+                      ) {
+                        setSchedulePreset(val);
+                      }
+                    }}
+                  >
+                    <option value="hourly">
+                      {ui("毎時（1時間ごと・おすすめ）", "Hourly (recommended)")}
+                    </option>
+                    <option value="daily">{ui("毎日", "Daily")}</option>
+                    <option value="weekly">{ui("毎週", "Weekly")}</option>
+                    <option value="manual">
+                      {ui("手動のみ（自動実行しない）", "Manual only (no auto schedule)")}
+                    </option>
+                    <option value="custom">
+                      {ui("カスタム（日時を直接指定）", "Custom (systemd OnCalendar)")}
+                    </option>
+                  </select>
+                </Field>
+
+                {schedulePreset === "custom" && (
+                  <Field>
+                    <span className="field-label-row">
+                      <FieldLabel>
+                        {ui(
+                          "カスタムスケジュール（OnCalendar 書式）",
+                          "Custom schedule (OnCalendar)",
+                        )}
+                      </FieldLabel>
+                    </span>
+                    <Input
+                      value={customSchedule}
+                      onChange={(e) => setCustomSchedule(e.target.value)}
+                      placeholder={ui("例：*-*-* 03:00:00", "e.g. *-*-* 03:00:00")}
+                    />
+                    {hasScheduleError ? (
+                      <p className="field-error" role="alert">
+                        {ui(
+                          "カスタムスケジュールを入力してください。",
+                          "Please enter a custom schedule expression.",
+                        )}
+                      </p>
+                    ) : (
+                      <p className="field-hint">
+                        {ui(
+                          "例：毎日 3:00 は「*-*-* 03:00:00」、毎週日曜 2:30 は「Sun *-*-* 02:30:00」",
+                          "Example: '*-*-* 03:00:00' for 3:00 AM daily, or 'Sun *-*-* 02:30:00' for Sundays.",
+                        )}
+                      </p>
+                    )}
+                  </Field>
+                )}
+
+                <div className="stack">
+                  <span className="field-label-row">
+                    <strong style={{ fontSize: 13 }}>
+                      {ui("世代管理（過去の履歴を残す数）", "Retention policy (snapshots to keep)")}
+                    </strong>
+                    <FieldHelp
+                      buttonLabel={ui("世代管理のヘルプ", "Help for retention policy")}
+                      title={ui("世代管理とは？", "How retention works")}
+                      body={ui(
+                        "「直近」「日次」「週次」「月次」ごとに残す履歴の数を決めておくと、古い履歴が定期点検で自動整理され、保存先の容量を圧迫せずに過去の時点へさかのぼれます。",
+                        "Sets how many recent, daily, weekly, and monthly snapshots to retain. Older snapshots are pruned automatically during maintenance so storage stays manageable.",
+                      )}
+                      example={ui(
+                        "既定：直近 5 件・日次 14 日・週次 8 週・月次 12 か月",
+                        "Default: 5 latest, 14 daily, 8 weekly, 12 monthly",
+                      )}
+                    />
+                  </span>
+
+                  <div className="retention-grid">
+                    <Field>
+                      <FieldLabel>{ui("直近の履歴", "Latest snapshots")}</FieldLabel>
+                      <div className="retention-input-row">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={365}
+                          aria-label={ui("直近の履歴", "Latest snapshots")}
+                          value={String(keepLast)}
+                          onChange={(e) => setKeepLast(parseNonNegativeInt(e.target.value))}
+                        />
+                        <span className="retention-unit">{ui("件", "runs")}</span>
+                      </div>
+                    </Field>
+                    <Field>
+                      <FieldLabel>{ui("日次（毎日）", "Daily")}</FieldLabel>
+                      <div className="retention-input-row">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={365}
+                          aria-label={ui("日次（毎日）", "Daily")}
+                          value={String(keepDaily)}
+                          onChange={(e) => setKeepDaily(parseNonNegativeInt(e.target.value))}
+                        />
+                        <span className="retention-unit">{ui("日分", "days")}</span>
+                      </div>
+                    </Field>
+                    <Field>
+                      <FieldLabel>{ui("週次（毎週）", "Weekly")}</FieldLabel>
+                      <div className="retention-input-row">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={365}
+                          aria-label={ui("週次（毎週）", "Weekly")}
+                          value={String(keepWeekly)}
+                          onChange={(e) => setKeepWeekly(parseNonNegativeInt(e.target.value))}
+                        />
+                        <span className="retention-unit">{ui("週分", "weeks")}</span>
+                      </div>
+                    </Field>
+                    <Field>
+                      <FieldLabel>{ui("月次（毎月）", "Monthly")}</FieldLabel>
+                      <div className="retention-input-row">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={365}
+                          aria-label={ui("月次（毎月）", "Monthly")}
+                          value={String(keepMonthly)}
+                          onChange={(e) => setKeepMonthly(parseNonNegativeInt(e.target.value))}
+                        />
+                        <span className="retention-unit">{ui("か月分", "months")}</span>
+                      </div>
+                    </Field>
+                  </div>
+
+                  {hasRetentionError ? (
+                    <p className="field-error" role="alert">
+                      {ui(
+                        "安全のため、いずれかの項目に 1 以上の世代数を指定してください。",
+                        "At least one retention count must be 1 or greater.",
+                      )}
+                    </p>
+                  ) : (
+                    <p className="field-hint">
+                      {ui(
+                        "※ 安全ガードにより、最低 1 件の最新履歴は削除されずに必ず保持されます。",
+                        "Safety guard always preserves at least 1 latest snapshot.",
+                      )}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+
+            {step === 4 && (
+              <>
+                <Field>
+                  <span className="field-label-row">
+                    <FieldLabel>
                       {ui(
                         "暗号化パスワードを入力（4文字以上）",
                         "Encryption password (4+ characters)",
@@ -636,7 +853,7 @@ export function FirstRunWizardDialog(props: {
               </>
             )}
 
-            {step === 4 && (
+            {step === 5 && (
               <dl className="summary-dl">
                 <dt>{ui("設定の名前", "Plan name")}</dt>
                 <dd>{name}</dd>
@@ -654,6 +871,15 @@ export function FirstRunWizardDialog(props: {
                 <dd className="mono">{repoPath}</dd>
                 <dt>{ui("接続確認パス", "Mount check path")}</dt>
                 <dd className="mono">{mountPoint || ui("指定なし", "None")}</dd>
+                <dt>{ui("実行タイミング", "Schedule")}</dt>
+                <dd>{scheduleSummaryLabel}</dd>
+                <dt>{ui("世代管理", "Retention")}</dt>
+                <dd className="mono">
+                  {ui(
+                    `直近 ${keepLast} / 日次 ${keepDaily} / 週次 ${keepWeekly} / 月次 ${keepMonthly}`,
+                    `latest ${keepLast} / daily ${keepDaily} / weekly ${keepWeekly} / monthly ${keepMonthly}`,
+                  )}
+                </dd>
               </dl>
             )}
           </div>
@@ -680,7 +906,12 @@ export function FirstRunWizardDialog(props: {
             <Button
               data-variant="solid"
               disabled={
-                !confirmed || password.length < 4 || allPaths.length === 0 || hasDestConflict
+                !confirmed ||
+                password.length < 4 ||
+                allPaths.length === 0 ||
+                hasDestConflict ||
+                hasRetentionError ||
+                hasScheduleError
               }
               onClick={() => {
                 const id =
@@ -699,6 +930,14 @@ export function FirstRunWizardDialog(props: {
                     {
                       exclude: excludePatterns,
                       respectGitignore,
+                      schedule: effectiveSchedule,
+                      retention: {
+                        keepLast,
+                        keepDaily,
+                        keepWeekly,
+                        keepMonthly,
+                        minKeepGuard: 1,
+                      },
                     },
                   ),
                   password,

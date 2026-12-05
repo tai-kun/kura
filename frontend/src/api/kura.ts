@@ -13,6 +13,7 @@ import type {
   Progress,
   RecoverySheet,
   ReleaseInfo,
+  RetentionConfig,
   RunRecord,
   SnapshotInfo,
   TargetConfig,
@@ -365,9 +366,11 @@ export function createDefaultProfile(
   repoPath: string,
   mountPoint = "",
   markerFile = ".kura-target",
-  selectionOverrides?: {
+  overrides?: {
     exclude?: Array<string>;
     respectGitignore?: boolean;
+    schedule?: string;
+    retention?: Partial<RetentionConfig>;
   },
 ): Profile {
   return {
@@ -382,7 +385,7 @@ export function createDefaultProfile(
         primary: true,
         mode: "read_write",
         enabled: true,
-        schedule: "hourly",
+        schedule: overrides?.schedule ?? "hourly",
         passwordKeyringKey: `kura:profile:${id}:local`,
         options: {
           repo_path: repoPath,
@@ -391,19 +394,19 @@ export function createDefaultProfile(
         },
         selection: {
           paths,
-          respectGitignore: selectionOverrides?.respectGitignore ?? true,
+          respectGitignore: overrides?.respectGitignore ?? true,
           includeGitDir: true,
           useGlobalGitignore: false,
           include: ["**/.env", "**/.env.local"],
-          exclude: selectionOverrides?.exclude ?? ["**/node_modules/", "**/*.tmp", "**/target/"],
+          exclude: overrides?.exclude ?? ["**/node_modules/", "**/*.tmp", "**/target/"],
         },
         retention: {
           groupBy: "tags",
-          keepLast: 5,
-          keepDaily: 14,
-          keepWeekly: 8,
-          keepMonthly: 12,
-          minKeepGuard: 1,
+          keepLast: overrides?.retention?.keepLast ?? 5,
+          keepDaily: overrides?.retention?.keepDaily ?? 14,
+          keepWeekly: overrides?.retention?.keepWeekly ?? 8,
+          keepMonthly: overrides?.retention?.keepMonthly ?? 12,
+          minKeepGuard: Math.max(1, overrides?.retention?.minKeepGuard ?? 1),
         },
         maintenance: {
           pruneSchedule: "Sun *-*-* 03:00:00",

@@ -41,7 +41,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Step 1 -> Step 2 (Destination)
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
-    // Step 2 -> Step 3 (Password)
+    // Step 2 -> Step 3 (Schedule & Retention)
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.change(screen.getByLabelText("バックアップのタイミング"), {
+      target: { value: "daily" },
+    });
+    fireEvent.change(screen.getByLabelText("直近の履歴"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("日次（毎日）"), { target: { value: "30" } });
+
+    // Step 3 -> Step 4 (Password)
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
     // Generate strong password via button
@@ -68,6 +76,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(profile.targets[0]?.selection.paths).toContain("/home/user/Documents");
     expect(profile.targets[0]?.selection.exclude).toEqual(["*.tmp", "**/*.log"]);
     expect(profile.targets[0]?.selection.respectGitignore).toBe(true);
+    expect(profile.targets[0]?.schedule).toBe("daily");
+    expect(profile.targets[0]?.retention.keepLast).toBe(7);
+    expect(profile.targets[0]?.retention.keepDaily).toBe(30);
     expect(password.length).toBe(20);
   });
 
