@@ -729,7 +729,9 @@ td {
   border: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 1.6;
   color: var(--text);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -952,6 +954,7 @@ td {
 .summary-dl dd {
   margin: 0;
   color: var(--text);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
