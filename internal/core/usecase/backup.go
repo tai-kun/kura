@@ -30,7 +30,8 @@ type BackupUseCase struct {
 	locale      port.LocaleDetector
 	events      port.EventSink
 	scanner     *scanner.Scanner
-	binaryPath  string
+	binaryPath   string
+	profileCodec ProfileCodec
 	nowFn       func() time.Time
 	sleepFn     func(ctx context.Context, d time.Duration) error
 
@@ -51,7 +52,8 @@ type BackupDeps struct {
 	Locale      port.LocaleDetector
 	Events      port.EventSink
 	Scanner     *scanner.Scanner
-	BinaryPath  string
+	BinaryPath   string
+	ProfileCodec ProfileCodec
 }
 
 // NewBackupUseCase creates a BackupUseCase with injected ports.
@@ -76,7 +78,8 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		locale:      deps.Locale,
 		events:      deps.Events,
 		scanner:     sc,
-		binaryPath:  bin,
+		binaryPath:   bin,
+		profileCodec: deps.ProfileCodec,
 		nowFn:       func() time.Time { return time.Now().UTC() },
 		sleepFn:     sleepWithContext,
 		activeRuns:  make(map[string]context.CancelFunc),
@@ -195,7 +198,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.SkippedCount = int64(len(scanRes.SkippedPaths))
 
 	if profile.EmbedConfigInRepo {
-		if embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile); embedErr == nil {
+		if embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile, u.profileCodec); embedErr == nil {
 			defer cleanup()
 			files = append(files, embeddedPath)
 		}
@@ -547,17 +550,25 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func writeEmbeddedProfileSnapshot(profile domain.Profile) (string, func(), error) {
+func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "kura-profile-meta-*")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
-	// Persist minimal secret-free JSON/metadata copy inside encrypted repository for migration.
 	metaPath := filepath.Join(dir, fmt.Sprintf(".kura-profile-%s.toml", profile.ID))
-	content := fmt.Sprintf("id = %q\nname = %q\nembed_config_in_repo = true\n", profile.ID, profile.Name)
-	if err := os.WriteFile(metaPath, []byte(content), 0o600); err != nil {
+	var data []byte
+	if codec != nil {
+		data, err = codec.MarshalProfile(profile)
+		if err != nil {
+			cleanup()
+			return "", func() {}, err
+		}
+	} else {
+		data = []byte(fmt.Sprintf("id = %q\nname = %q\nembed_config_in_repo = true\n", profile.ID, profile.Name))
+	}
+	if err := os.WriteFile(metaPath, data, 0o600); err != nil {
 		cleanup()
 		return "", func() {}, err
 	}

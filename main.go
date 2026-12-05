@@ -27,7 +27,8 @@ import (
 var (
 	version   = "0.1.0"
 	commit    = "dev"
-	buildDate = "unknown"
+	buildDate        = "unknown"
+	releasePublicKey = ""
 )
 
 //go:embed all:frontend/dist
@@ -121,7 +122,8 @@ func run(args []string) int {
 		Locale:      plat.LocaleDetector,
 		Events:      eventBridge,
 		Scanner:     scanner.New(),
-		BinaryPath:  binaryPath,
+		BinaryPath:   binaryPath,
+		ProfileCodec: tomlProfileCodec{},
 	})
 
 	restoreUC := usecase.NewRestoreUseCase(
@@ -169,7 +171,7 @@ func run(args []string) int {
 		return cliApp.Execute(ctx, args)
 	}
 
-	releaseSrc := updater.NewGitHubReleaseSource("tai-kun/kura", "", string(plat.AppInstaller.Mode()))
+	releaseSrc := updater.NewGitHubReleaseSource("tai-kun", "kura", releasePublicKey)
 	updateUC := usecase.NewUpdateUseCase(
 		configStore,
 		historyStore,

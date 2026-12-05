@@ -102,6 +102,13 @@ func (s *GitHubReleaseSource) DownloadVerified(
 	dstPath string,
 	onProgress func(downloaded, total int64),
 ) error {
+	if strings.TrimSpace(s.publicKey) == "" {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, nil)
+	}
+	var parsedPub minisign.PublicKey
+	if err := parsedPub.UnmarshalText([]byte(strings.TrimSpace(s.publicKey))); err != nil {
+		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
+	}
 	sumsAsset, ok := findAssetByName(release.Assets, "SHA256SUMS")
 	if !ok {
 		return domain.NewCodedError(domain.ErrCodeChecksumMismatch, nil)

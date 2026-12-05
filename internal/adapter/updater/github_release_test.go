@@ -92,3 +92,22 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 		t.Fatalf("expected %s, got %v", domain.ErrCodeChecksumMismatch, err)
 	}
 }
+
+func TestGitHubReleaseSource_FailClosedOnEmptyOrMalformedPublicKey(t *testing.T) {
+	// Arrange
+	rel := domain.ReleaseInfo{Version: "v1.0.0"}
+	emptySrc := NewGitHubReleaseSource("tai-kun", "kura", "")
+	badSrc := NewGitHubReleaseSource("tai-kun", "kura", "not-a-valid-key")
+
+	// Act
+	errEmpty := emptySrc.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "a"), nil)
+	errBad := badSrc.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "b"), nil)
+
+	// Assert
+	if domain.ErrorCode(errEmpty) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected %s for empty key, got %v", domain.ErrCodeSignatureInvalid, errEmpty)
+	}
+	if domain.ErrorCode(errBad) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected %s for malformed key, got %v", domain.ErrCodeSignatureInvalid, errBad)
+	}
+}

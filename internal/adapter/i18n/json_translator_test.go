@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+
+	"github.com/tai-kun/kura/internal/core/domain"
 )
 
 var placeholderRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
@@ -73,5 +75,48 @@ func TestTranslatorFallbackAndInterpolation(t *testing.T) {
 	}
 	if missingMsg != "nonexistent.key" {
 		t.Fatalf("expected raw key on missing translation, got %q", missingMsg)
+	}
+}
+
+func TestAllDomainErrorCodesExistInCatalogs(t *testing.T) {
+	// Arrange
+	tr, err := NewEmbeddedTranslator()
+	if err != nil {
+		t.Fatalf("NewEmbeddedTranslator failed: %v", err)
+	}
+	codes := []string{
+		domain.ErrCodeInvalidConfig,
+		domain.ErrCodeProfileNotFound,
+		domain.ErrCodeTargetNotFound,
+		domain.ErrCodeProviderNotFound,
+		domain.ErrCodeTargetUnmounted,
+		domain.ErrCodeTargetRestoreOnly,
+		domain.ErrCodeTargetDisabled,
+		domain.ErrCodeMinKeepGuard,
+		domain.ErrCodeProcessLocked,
+		domain.ErrCodeLockActiveOtherHost,
+		domain.ErrCodeLockActiveSameHost,
+		domain.ErrCodeLockTooFresh,
+		domain.ErrCodeSecretNotFound,
+		domain.ErrCodeEngineFailed,
+		domain.ErrCodeEngineTransient,
+		domain.ErrCodeEngineRepoLocked,
+		domain.ErrCodeMountNotSupported,
+		domain.ErrCodeUpgradeBlockedJob,
+		domain.ErrCodeUpgradeBlockedMount,
+		domain.ErrCodeChecksumMismatch,
+		domain.ErrCodeSignatureInvalid,
+		domain.ErrCodeNoUpdateAvailable,
+		domain.ErrCodeCanceled,
+		domain.ErrCodeIO,
+	}
+
+	// Act & Assert
+	for _, code := range codes {
+		for _, lang := range []string{"en", "ja"} {
+			if _, ok := tr.catalogs[lang][code]; !ok {
+				t.Errorf("error code %q missing from %s.json", code, lang)
+			}
+		}
 	}
 }

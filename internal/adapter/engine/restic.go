@@ -442,6 +442,13 @@ func (e *ResticEngine) Restore(
 	req domain.RestoreRequest,
 	_ func(domain.Progress),
 ) error {
+	if !req.Overwrite {
+		if entries, err := os.ReadDir(req.TargetDir); err == nil && len(entries) > 0 {
+			return domain.NewCodedError(domain.ErrCodeIO, map[string]any{
+				"detail": "non-destructive restore target directory must be empty",
+			})
+		}
+	}
 	args, err := baseArgs(req.PasswordCmd, "restore", req.SnapshotID, "--target", req.TargetDir)
 	if err != nil {
 		return err
