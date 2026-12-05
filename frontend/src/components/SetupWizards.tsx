@@ -106,6 +106,7 @@ export function FirstRunWizardDialog(props: {
   const isJa = props.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
+  const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "大切なファイル" : "Personal Backup");
   const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["/home/user/Documents"]);
@@ -190,12 +191,19 @@ export function FirstRunWizardDialog(props: {
     (step === 4 && confirmed && password.length >= 4) ||
     step === 5;
 
-  const handleClose = (open: boolean) => {
-    if (!open) {
+  if (props.open !== prevOpen) {
+    setPrevOpen(props.open);
+    if (props.open) {
       setStep(0);
       setPassword("");
       setConfirmed(false);
       setCopied(false);
+      setGenOpen(false);
+    }
+  }
+
+  const handleClose = (open: boolean) => {
+    if (!open) {
       setGenOpen(false);
     }
     props.onOpenChange(open);
@@ -1053,7 +1061,6 @@ export function FirstRunWizardDialog(props: {
                   ),
                   password,
                 );
-                setStep(0);
               }}
             >
               {ui("この内容で設定を作成", "Create backup plan")}
@@ -1075,6 +1082,7 @@ export function ConnectExistingDialog(props: {
   const isJa = props.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
+  const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "引き継ぎバックアップ" : "Migrated Backup");
   const [provider, setProvider] = useState<"local" | "gdrive">("local");
@@ -1084,11 +1092,15 @@ export function ConnectExistingDialog(props: {
 
   const steps = [ui("保存先", "Location"), ui("パスワード", "Password"), ui("使い方", "Mode")];
 
-  const handleClose = (open: boolean) => {
-    if (!open) {
+  if (props.open !== prevOpen) {
+    setPrevOpen(props.open);
+    if (props.open) {
       setStep(0);
       setPassword("");
     }
+  }
+
+  const handleClose = (open: boolean) => {
     props.onOpenChange(open);
   };
 
@@ -1279,8 +1291,6 @@ export function ConnectExistingDialog(props: {
                     ? { repo_path: repoLocation.trim() }
                     : { rclone_remote: "kura-gdrive", repo_subpath: repoLocation.trim() };
                 props.onComplete(id, name.trim(), tgt, password);
-                setStep(0);
-                setPassword("");
               }}
             >
               {ui("このバックアップを読み込む", "Load this backup")}
