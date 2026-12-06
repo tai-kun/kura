@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -153,7 +155,39 @@ func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret
 	return os.Rename(tmpPath, configPath)
 }
 
-// StartGDriveOAuth invokes `rclone authorize drive` with isolated config and returns the OAuth token JSON.
+const (
+	defaultGDriveOAuthTimeout = 5 * time.Minute
+	gdriveOAuthWaitDelay      = 3 * time.Second
+)
+
+var browserLaunchEnvKeys = []string{
+	"DISPLAY",
+	"WAYLAND_DISPLAY",
+	"DBUS_SESSION_BUS_ADDRESS",
+	"XDG_CURRENT_DESKTOP",
+	"XDG_SESSION_TYPE",
+	"BROWSER",
+}
+
+type gdriveAuthorizeConfig struct {
+	Scope        string `json:"scope"`
+	ClientID     string `json:"client_id,omitempty"`
+	ClientSecret string `json:"client_secret,omitempty"`
+}
+
+func buildGDriveAuthorizeBlob(clientID, clientSecret string) (string, error) {
+	raw, err := json.Marshal(gdriveAuthorizeConfig{
+		Scope:        "drive.file",
+		ClientID:     strings.TrimSpace(clientID),
+		ClientSecret: strings.TrimSpace(clientSecret),
+	})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawStdEncoding.EncodeToString(raw), nil
+}
+
+// StartGDriveOAuth invokes `rclone authorize drive <base64_blob>` with isolated config and returns the OAuth token JSON.
 func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, clientSecret string) (string, error) {
 	if strings.TrimSpace(rclonePath) == "" {
 		rclonePath = "rclone"
@@ -161,17 +195,27 @@ func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, cli
 	if hasControlChars(clientID) || hasControlChars(clientSecret) {
 		return "", fmt.Errorf("invalid control characters in OAuth client credentials")
 	}
-	cmd := exec.CommandContext(ctx, rclonePath, "authorize", "--", "drive")
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultGDriveOAuthTimeout)
+		defer cancel()
+	}
+	blob, err := buildGDriveAuthorizeBlob(clientID, clientSecret)
+	if err != nil {
+		return "", fmt.Errorf("encode rclone authorize config: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, rclonePath, "authorize", "--", "drive", blob) //nolint:gosec // rclonePath is configured binary and blob is base64-encoded JSON
+	// Avoid blocking on browser child processes that inherit stdout/stderr descriptors.
+	cmd.WaitDelay = gdriveOAuthWaitDelay
 	envMap := buildSanitizedParentEnvMap()
+	for _, key := range browserLaunchEnvKeys {
+		if val, ok := os.LookupEnv(key); ok && val != "" {
+			envMap[key] = val
+		}
+	}
 	envMap["LC_ALL"] = "C"
 	envMap["LANG"] = "C"
 	envMap["RCLONE_CONFIG"] = configPath
-	if strings.TrimSpace(clientID) != "" {
-		envMap["RCLONE_DRIVE_CLIENT_ID"] = strings.TrimSpace(clientID)
-	}
-	if strings.TrimSpace(clientSecret) != "" {
-		envMap["RCLONE_DRIVE_CLIENT_SECRET"] = strings.TrimSpace(clientSecret)
-	}
 	env := make([]string, 0, len(envMap))
 	for k, v := range envMap {
 		env = append(env, k+"="+v)

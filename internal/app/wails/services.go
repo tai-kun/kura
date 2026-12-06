@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -541,6 +542,9 @@ type SystemService struct {
 	dataDir          string
 	appVersion       string
 	healthCache      *resilience.SWRCache[domain.EnvHealth]
+	oauthMu          sync.Mutex
+	oauthCancel      context.CancelFunc
+	oauthDone        chan struct{}
 }
 
 // SetDataDir configures the application data directory protected from diagnostic archive overwrites.
@@ -667,6 +671,8 @@ func (s *SystemService) ListGDriveRemotes(_ context.Context) ([]string, error) {
 	return engine.ListGDriveRemotes(s.rcloneConfigPath)
 }
 
+const gdriveOAuthTimeout = 5 * time.Minute
+
 func (s *SystemService) StartGDriveOAuth(ctx context.Context, remoteName, clientID, clientSecret string) error {
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
@@ -679,7 +685,46 @@ func (s *SystemService) StartGDriveOAuth(ctx context.Context, remoteName, client
 	if err != nil {
 		return err
 	}
-	token, err := engine.StartGDriveOAuth(ctx, cfg.Binaries.RclonePath, s.rcloneConfigPath, clientID, clientSecret)
+
+	var (
+		oauthCtx context.Context
+		cancel   context.CancelFunc
+		done     chan struct{}
+	)
+	for {
+		s.oauthMu.Lock()
+		if s.oauthDone == nil {
+			oauthCtx, cancel = context.WithTimeout(ctx, gdriveOAuthTimeout)
+			done = make(chan struct{})
+			s.oauthCancel = cancel
+			s.oauthDone = done
+			s.oauthMu.Unlock()
+			break
+		}
+		prevCancel := s.oauthCancel
+		prevDone := s.oauthDone
+		s.oauthMu.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+		}
+		select {
+		case <-prevDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	defer func() {
+		cancel()
+		s.oauthMu.Lock()
+		if s.oauthDone == done {
+			s.oauthCancel = nil
+			s.oauthDone = nil
+		}
+		s.oauthMu.Unlock()
+		close(done)
+	}()
+
+	token, err := engine.StartGDriveOAuth(oauthCtx, cfg.Binaries.RclonePath, s.rcloneConfigPath, clientID, clientSecret)
 	if err != nil {
 		return err
 	}
