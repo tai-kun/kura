@@ -136,6 +136,11 @@ go test -race -tags headless ./...
 pnpm --dir frontend run test
 '''
 
+[tasks."test:e2e"]
+description = "Run headless Chromium E2E tests against the production frontend build and Wails v3 runtime"
+depends = ["build:frontend"]
+run = "node scripts/e2e.mjs"
+
 [tasks.check]
 description = "Run all quality gates (fmt:check, lint, test, build:headless)"
 depends = ["fmt:check", "lint", "vuln", "test", "build:headless"]
