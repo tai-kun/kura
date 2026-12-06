@@ -3,7 +3,16 @@ export type ThemePreference = "system" | "light" | "dark";
 export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
 export type TargetMode = "read_write" | "restore_only";
 export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
-export type BannerSeverity = "info" | "success" | "error";
+export type NotificationSeverity = "info" | "success" | "warning" | "error";
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  description?: string;
+  severity: NotificationSeverity;
+  createdAt: string;
+  read: boolean;
+}
 export type ServiceKey = "profiles" | "runs" | "health" | "presets" | "mounts" | "update";
 
 export interface SelectionConfig {

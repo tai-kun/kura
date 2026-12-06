@@ -1,3 +1,4 @@
+import "@fontsource-variable/noto-sans-jp";
 import "@fontsource/atkinson-hyperlegible-mono/400.css";
 import "@fontsource/atkinson-hyperlegible-mono/600.css";
 import "@ui-sdk/core/web.css";

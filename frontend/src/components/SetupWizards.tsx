@@ -268,9 +268,9 @@ export function FirstRunWizardDialog(props: {
     step === 5;
 
   const scheduleLabels: Record<SchedulePreset, string> = {
-    hourly: ui("毎時（1時間ごと）", "Hourly"),
-    daily: ui("毎日", "Daily"),
-    weekly: ui("毎週", "Weekly"),
+    hourly: ui("毎時（毎時 00 分）", "Hourly (at :00)"),
+    daily: ui("毎日（0:00 / スリープ時は次回起動時）", "Daily (00:00, or on next wake)"),
+    weekly: ui("毎週（月曜 0:00 / スリープ時は次回起動時）", "Weekly (Mon 00:00, or on next wake)"),
     manual: ui("手動のみ", "Manual only"),
     custom: customSchedule.trim(),
   };
@@ -716,8 +716,8 @@ export function FirstRunWizardDialog(props: {
             onToggleShow={() => setShowPassword((prev) => !prev)}
             autoComplete="new-password"
             placeholder={ui(
-              "例：12文字以上の強力なパスフレーズを入力",
-              "e.g. a strong passphrase (12+ characters)",
+              "例：強力なパスフレーズや複数行の暗号鍵を入力・貼り付け",
+              "e.g. a strong passphrase or multiline key (12+ characters)",
             )}
             error={
               passwordTooShort

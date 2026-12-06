@@ -55,7 +55,7 @@ function findChromiumBinary() {
   );
 }
 
-function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
+function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady = true } = {}) {
   const assetsDir = path.join(distDir, "assets");
   if (!fs.existsSync(assetsDir)) {
     throw new Error("frontend/dist/assets not found. Run 'mise run build:frontend' first.");
@@ -83,6 +83,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
       window.localStorage.setItem("kura:theme:v1", ${JSON.stringify(theme)});
     } catch {}
     const DEMO_EMPTY = ${JSON.stringify(empty)};
+    const DEMO_PQ_TLS = ${JSON.stringify(pqTlsReady)};
     const DEMO_VERSION = ${JSON.stringify(appVersion)};
     const DEMO_JA = ${JSON.stringify(jaLocale)};
     const DEMO_EN = ${JSON.stringify(enLocale)};
@@ -203,6 +204,46 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
           switch (short) {
             case "ProfileService.ListProfiles": return DEMO_PROFILES;
             case "BackupService.ListRuns": return DEMO_RUNS;
+            case "BackupService.RunNow":
+            case "BackupService.RunNowWithKey": {
+              const [profileId, targetId] = args;
+              if (targetId === "gdrive-work") {
+                return {
+                  id: "r-demo-warn",
+                  profileId: profileId || "work-docs",
+                  targetId: "gdrive-work",
+                  operation: "backup",
+                  triggerSource: "manual",
+                  status: "warning",
+                  startedAt: "2026-12-06T18:10:00+09:00",
+                  finishedAt: "2026-12-06T18:14:00+09:00",
+                  filesNew: 5,
+                  filesChanged: 2,
+                  filesUnmodified: 1240,
+                  bytesAdded: 18432000,
+                  bytesProcessed: 4294967296,
+                  skippedCount: 0,
+                  errorCode: "error.lock.too_fresh",
+                  errorParams: { age_minutes: 4, threshold_minutes: 30 },
+                };
+              }
+              return {
+                id: "r-demo-ok",
+                profileId: profileId || "work-docs",
+                targetId: targetId || "local-ssd",
+                operation: "backup",
+                triggerSource: "manual",
+                status: "success",
+                startedAt: "2026-12-06T18:08:00+09:00",
+                finishedAt: "2026-12-06T18:09:12+09:00",
+                filesNew: 12,
+                filesChanged: 4,
+                filesUnmodified: 1240,
+                bytesAdded: 32505856,
+                bytesProcessed: 4294967296,
+                skippedCount: 0,
+              };
+            }
             case "RestoreService.ListActiveMounts":
               return DEMO_EMPTY ? [] : [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
             case "RestoreService.ListSnapshots": return DEMO_SNAPSHOTS;
@@ -211,7 +252,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
               return {
                 healthy: true, os: "linux", arch: "amd64", appVersion: DEMO_VERSION,
                 restic: { available: true, path: "/usr/bin/restic", version: "restic 0.17.3 compiled with go1.25.0" },
-                rclone: { available: true, path: "/usr/bin/rclone", version: "rclone v1.69.1", goVersion: "go1.25.0", pqTlsReady: true, configPath: "~/.config/kura/rclone.conf" },
+                rclone: { available: true, path: "/usr/bin/rclone", version: DEMO_PQ_TLS ? "rclone v1.69.1" : "rclone v1.68.1", goVersion: DEMO_PQ_TLS ? "go1.25.0" : "go1.23.2", pqTlsReady: DEMO_PQ_TLS, configPath: "~/.config/kura/rclone.conf" },
                 fuse: { supported: true, available: true, binary: "fusermount3" },
                 schedulerOk: true, schedulerNote: "systemd --user (active)", checkedAt: "2026-12-04T09:00:00+09:00",
               };
@@ -222,6 +263,8 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
                 { key: "downloads", path: "~/Downloads", exists: true },
                 { key: "pictures", path: "~/Pictures", exists: true },
               ];
+            case "SystemService.ListGDriveRemotes":
+              return DEMO_EMPTY ? [] : ["kura-gdrive"];
             case "SystemService.GetTranslations":
               return args[0] === "en" ? DEMO_EN : DEMO_JA;
             case "UpdateService.GetUpdateStatus":
@@ -664,6 +707,52 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "21_wizard_dark.png");
+
+    // 22: Google Drive target settings editor expanded
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await run(`(() => {
+      const triggers = [...document.querySelectorAll(".disclosure-trigger")];
+      triggers[1]?.click();
+    })()`);
+    await sleep(250);
+    await run(`(() => {
+      const pane = document.querySelector(".profile-detail-scroll");
+      const triggers = [...document.querySelectorAll(".disclosure-trigger")];
+      const gdriveTrigger = triggers[1];
+      if (pane && gdriveTrigger) {
+        const paneRect = pane.getBoundingClientRect();
+        const trigRect = gdriveTrigger.getBoundingClientRect();
+        pane.scrollTop += trigRect.top - paneRect.top - 12;
+      }
+    })()`);
+    await sleep(250);
+    await captureTo(auditDir, "22_profiles_gdrive_editor.png");
+
+    // 23 & 24: Toast notifications visible & bottom-right Notification Center popover open
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await run(`(() => {
+      const btns = [...document.querySelectorAll("button.target-row-action")];
+      btns[0]?.click();
+    })()`);
+    await sleep(250);
+    await run(`(() => {
+      const btns = [...document.querySelectorAll("button.target-row-action")];
+      btns[1]?.click();
+    })()`);
+    await sleep(450);
+    await captureTo(auditDir, "23_notifications_toast_visible.png");
+
+    await run(`document.querySelector('[data-testid="notification-center-trigger"]')?.click()`);
+    await sleep(450);
+    await captureTo(auditDir, "24_notifications_popover_open.png");
+
+    // 25: Diagnostics PQ-TLS not-ready red status & remediation help popover
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", pqTlsReady: false }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelector('[aria-label*="PQ-TLS"]')?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "25_diagnostics_pq_tls_not_ready.png");
 
     // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
     const websiteHtml = buildWebsiteHtml();

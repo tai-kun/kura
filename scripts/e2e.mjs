@@ -495,7 +495,8 @@ async function main() {
     await sleep(180);
     await evalJS(`(() => {
       const el = document.querySelector('[role="dialog"] [aria-label="暗号化パスワード"]');
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
       setter.call(el, "e2e-strong-passphrase-2026");
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));

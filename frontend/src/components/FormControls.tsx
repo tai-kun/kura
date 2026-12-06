@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { kuraApi } from "../api/kura";
+import { addStoreGDriveRemote, getKuraSnapshot, subscribeKuraStore } from "../state/kuraStore";
+import { useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import {
   AlertDialog,
@@ -335,17 +337,27 @@ export function ScheduleFields(props: {
     [
       "hourly",
       props.recommendedLabel
-        ? ui("毎時（1時間ごと・おすすめ）", "Hourly (recommended)")
-        : ui("毎時（1時間ごと）", "Hourly"),
+        ? ui("毎時（毎時 00 分・おすすめ）", "Hourly (at :00, recommended)")
+        : ui("毎時（毎時 00 分）", "Hourly (at :00)"),
     ],
-    ["daily", ui("毎日", "Daily")],
-    ["weekly", ui("毎週", "Weekly")],
+    ["daily", ui("毎日（0:00 / スリープ時は次回起動時）", "Daily (00:00, or on next wake)")],
+    [
+      "weekly",
+      ui("毎週（月曜 0:00 / スリープ時は次回起動時）", "Weekly (Mon 00:00, or on next wake)"),
+    ],
     ["manual", ui("手動のみ（自動実行しない）", "Manual only (no auto schedule)")],
     ["custom", ui("カスタム（OnCalendar 書式）", "Custom (OnCalendar)")],
   ];
+  const presetHint =
+    props.preset === "daily" || props.preset === "weekly" || props.preset === "hourly"
+      ? ui(
+          "時刻を指定したい場合は「カスタム」を選んでください（例：*-*-* 03:00:00）。macOS では間隔実行、Windows では登録時刻での実行になります。",
+          "Choose 'Custom' to set a specific time (e.g. *-*-* 03:00:00). On macOS it runs on an interval; on Windows it runs at the registration time.",
+        )
+      : undefined;
   return (
     <>
-      <LabeledField label={props.label} help={props.help}>
+      <LabeledField label={props.label} help={props.help} hint={presetHint}>
         <SelectBox
           ariaLabel={props.selectAriaLabel}
           value={props.preset}
@@ -379,6 +391,114 @@ export function ScheduleFields(props: {
         </LabeledField>
       )}
     </>
+  );
+}
+
+function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
+  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot);
+  const [connecting, setConnecting] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [oauthDone, setOauthDone] = useState(false);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+
+  const effectiveRemote = props.remoteName.trim() || "kura-gdrive";
+  const isConnected = store.gdriveRemotes.includes(effectiveRemote);
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    setOauthError(null);
+    setOauthDone(false);
+    try {
+      await kuraApi.system.startGDriveOAuth(effectiveRemote, clientId.trim(), clientSecret.trim());
+      addStoreGDriveRemote(effectiveRemote);
+      setClientSecret("");
+      setOauthDone(true);
+    } catch (error: unknown) {
+      setOauthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  return (
+    <div className="card-nested stack" style={{ padding: 14, gap: 10 }}>
+      <div className="row-between">
+        <span className="row-compact" style={{ gap: 8 }}>
+          <span className={`dot ${isConnected ? "ok" : "warn"}`} aria-hidden="true" />
+          <strong style={{ fontSize: 13 }}>
+            {isConnected
+              ? ui(
+                  `Google ドライブ連携済み（${effectiveRemote}）`,
+                  `Google Drive connected (${effectiveRemote})`,
+                )
+              : ui("Google ドライブ未連携", "Google Drive not connected")}
+          </strong>
+        </span>
+        <Button
+          type="button"
+          data-variant={isConnected ? undefined : "solid"}
+          disabled={connecting}
+          onClick={() => void handleConnect()}
+        >
+          {connecting
+            ? ui("ブラウザで認証を待機中…", "Waiting for browser sign-in…")
+            : isConnected
+              ? ui("再認証する", "Re-authorize")
+              : ui("Google ドライブと連携する", "Connect Google Drive")}
+        </Button>
+      </div>
+      <p className="field-hint" style={{ margin: 0 }}>
+        {isConnected
+          ? ui(
+              "専用設定ファイル（rclone.conf）に認証情報が保存されています。別のアカウントへ切り替える場合は再認証してください。",
+              "Credentials are stored in the isolated rclone.conf. Re-authorize to switch accounts.",
+            )
+          : ui(
+              "ボタンを押すとブラウザが開き、Google アカウントの認証後に専用設定ファイル（rclone.conf）へ自動保存されます。",
+              "Click to open your browser, sign in to Google, and save credentials to the isolated rclone.conf automatically.",
+            )}
+      </p>
+      {oauthDone && (
+        <p className="field-hint" role="status" style={{ margin: 0, color: "var(--ok)" }}>
+          {ui(
+            `Google ドライブ（${effectiveRemote}）との連携が完了しました。`,
+            `Google Drive (${effectiveRemote}) is now connected.`,
+          )}
+        </p>
+      )}
+      {oauthError && (
+        <p className="field-error" role="alert" style={{ margin: 0 }}>
+          {oauthError}
+        </p>
+      )}
+      <DisclosureSection
+        label={ui("カスタム OAuth クライアント設定（任意）", "Custom OAuth credentials (optional)")}
+      >
+        <div className="grid-2" style={{ marginTop: 8 }}>
+          <LabeledField label={ui("OAuth クライアント ID", "OAuth Client ID")}>
+            <Input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </LabeledField>
+          <LabeledField label={ui("OAuth クライアントシークレット", "OAuth Client Secret")}>
+            <Input
+              type="password"
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </LabeledField>
+        </div>
+      </DisclosureSection>
+    </div>
   );
 }
 
@@ -499,15 +619,15 @@ export function DestinationFields(props: {
               )
             : undefined
         }
-        help={h({
+        help={{
           buttonLabel: ui("rclone リモート名のヘルプ", "Help for rclone remote"),
-          title: ui("rclone リモート名とは", "What is an rclone remote?"),
+          title: ui("rclone リモート名とは", "What is an rclone remote name?"),
           body: ui(
-            "Kura が Google ドライブと通信するための接続設定名です。通常は既定の「kura-gdrive」のままで問題ありません。",
-            "The rclone connection name Kura uses for Google Drive. The default 'kura-gdrive' works in most setups.",
+            "Kura が Google ドライブへ接続する際に使う認証設定の名前（専用 rclone.conf 内のセクション名）です。通常は既定の「kura-gdrive」のままで問題ありません。複数の Google アカウントを使い分けたい場合のみ別名（例：kura-gdrive-work）を付けて、下の連携ボタンから認証してください。",
+            "The name of the Google Drive credential section stored in Kura's isolated rclone.conf. Keep the default 'kura-gdrive' unless you want to separate multiple Google accounts (e.g. 'kura-gdrive-work'), then authorize it below.",
           ),
           example: "kura-gdrive",
-        })}
+        }}
       >
         <Input
           maxLength={INPUT_LIMITS.pathMaxLen}
@@ -519,7 +639,12 @@ export function DestinationFields(props: {
     </>
   );
 
-  return props.layout === "grid" ? <div className="grid-2">{gdriveInputs}</div> : gdriveInputs;
+  return (
+    <div className="stack" style={{ gap: 12 }}>
+      {props.layout === "grid" ? <div className="grid-2">{gdriveInputs}</div> : gdriveInputs}
+      <GDriveOAuthCard lang={props.lang} remoteName={props.rcloneRemote} />
+    </div>
+  );
 }
 
 export function PasswordField(props: {
@@ -592,9 +717,9 @@ export function PasswordField(props: {
 
   return (
     <LabeledField label={props.label} help={props.help}>
-      <input
-        type={props.showPassword ? "text" : "password"}
-        className="password-input"
+      <Textarea
+        rows={3}
+        className={props.showPassword ? "password-textarea" : "password-textarea masked"}
         aria-label={ui("暗号化パスワード", "Encryption password")}
         aria-invalid={Boolean(props.error) || undefined}
         maxLength={INPUT_LIMITS.passwordMaxLen}

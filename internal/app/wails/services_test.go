@@ -172,3 +172,30 @@ func TestSystemService_SaveSettingsPreservesProfilesAndProtectsDataDir(t *testin
 		t.Fatalf("expected ~/kura-diag.zip to expand to absolute path, got %q err=%v", resolvedTilde, tildeErr)
 	}
 }
+
+func TestNormalizeRunOutcome_DoesNotFailRPCOnWarningOrSkipped(t *testing.T) {
+	// Arrange
+	warnRec := domain.RunRecord{
+		Status:      domain.RunStatusWarning,
+		ErrorCode:   domain.ErrCodeLockTooFresh,
+		ErrorParams: map[string]any{"age_minutes": 4, "threshold_minutes": 30},
+	}
+	warnErr := domain.NewCodedError(domain.ErrCodeLockTooFresh, warnRec.ErrorParams)
+	failRec := domain.RunRecord{Status: domain.RunStatusFailed, ErrorCode: domain.ErrCodeEngineFailed}
+	failErr := domain.NewCodedError(domain.ErrCodeEngineFailed, nil)
+
+	// Act
+	gotWarnRec, gotWarnErr := normalizeRunOutcome(warnRec, warnErr)
+	gotFailRec, gotFailErr := normalizeRunOutcome(failRec, failErr)
+
+	// Assert
+	if gotWarnErr != nil {
+		t.Fatalf("expected warning run to resolve without RPC error, got %v", gotWarnErr)
+	}
+	if gotWarnRec.Status != domain.RunStatusWarning || gotWarnRec.ErrorCode != domain.ErrCodeLockTooFresh {
+		t.Fatalf("expected warning metadata preserved, got %+v", gotWarnRec)
+	}
+	if gotFailErr == nil || gotFailRec.Status != domain.RunStatusFailed {
+		t.Fatalf("expected failed run to still return error, got rec=%+v err=%v", gotFailRec, gotFailErr)
+	}
+}

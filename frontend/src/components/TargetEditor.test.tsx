@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { createDefaultProfile } from "../api/kura";
+import { createDefaultProfile, createSecondaryTarget } from "../api/kura";
 import { getTargetValidationError, TargetEditor } from "./TargetEditor";
 
 afterEach(() => {
@@ -113,5 +113,19 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     // Assert
     expect(err).not.toBeNull();
     expect(err).toContain("/home/user/Documents");
+  });
+
+  it("always shows the rclone remote name help button for Google Drive targets", () => {
+    // Arrange
+    const target = createSecondaryTarget("work", "gdrive", []);
+    render(<TargetEditor target={target} lang="ja" onChange={() => {}} />);
+
+    // Act
+    const helpBtn = screen.getByRole("button", { name: "rclone リモート名のヘルプ" });
+    fireEvent.click(helpBtn);
+
+    // Assert
+    expect(screen.getByText("rclone リモート名とは")).toBeTruthy();
+    expect(screen.getByText(/専用 rclone\.conf 内のセクション名/)).toBeTruthy();
   });
 });
