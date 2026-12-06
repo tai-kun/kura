@@ -45,13 +45,21 @@ function findChromiumBinary() {
 }
 
 function loadWailsRuntimeJS() {
-  const modDir = execFileSync(
-    "go",
-    ["list", "-m", "-f", "{{.Dir}}", "github.com/wailsapp/wails/v3"],
-    { cwd: repoDir, encoding: "utf8" },
-  ).trim();
+  const queryModDir = () =>
+    execFileSync("go", ["list", "-m", "-f", "{{.Dir}}", "github.com/wailsapp/wails/v3"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+  let modDir = queryModDir();
+  if (!modDir) {
+    execFileSync("go", ["mod", "download", "github.com/wailsapp/wails/v3"], {
+      cwd: repoDir,
+      stdio: "inherit",
+    });
+    modDir = queryModDir();
+  }
   const runtimePath = path.join(modDir, "internal", "assetserver", "bundledassets", "runtime.js");
-  if (!fs.existsSync(runtimePath)) {
+  if (!modDir || !fs.existsSync(runtimePath)) {
     throw new Error(`Wails v3 runtime.js not found at ${runtimePath}`);
   }
   return fs.readFileSync(runtimePath);

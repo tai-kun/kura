@@ -53,6 +53,7 @@ jobs:
           pnpm --dir frontend run typecheck
           pnpm --dir frontend run test
           pnpm --dir frontend run build
+          go mod download github.com/wailsapp/wails/v3
           node scripts/e2e.mjs
 
   build:
@@ -254,12 +255,19 @@ jobs:
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "${VERIFY_DIR}"' EXIT
           tar -xzf artifacts/kura_linux_amd64.tar.gz -C "${VERIFY_DIR}"
-          OUT="$("${VERIFY_DIR}/kura_linux_amd64" version)"
-          echo "Signed Linux archive version: ${OUT}"
-          if [[ "${OUT}" != "kura ${RELEASE_TAG} ("* ]]; then
-            echo "error: signed archive version mismatch: got '${OUT}', want 'kura ${RELEASE_TAG} (...)'" >&2
-            exit 1
-          fi
+          tar -xzf artifacts/kura_darwin_arm64.tar.gz -C "${VERIFY_DIR}"
+          unzip -q artifacts/kura_windows_amd64.zip -d "${VERIFY_DIR}"
+          for bin in kura_linux_amd64 kura_darwin_arm64 kura_windows_amd64.exe; do
+            BUILD_INFO="$(go version -m "${VERIFY_DIR}/${bin}")"
+            if ! grep -Fq -- "-X main.version=${RELEASE_TAG}" <<< "${BUILD_INFO}"; then
+              echo "error: signed archive ${bin} missing main.version=${RELEASE_TAG}" >&2
+              exit 1
+            fi
+            if ! grep -Fq -- "-X main.releasePublicKey=mldsa87:" <<< "${BUILD_INFO}"; then
+              echo "error: signed archive ${bin} missing ML-DSA-87 release public key" >&2
+              exit 1
+            fi
+          done
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
