@@ -164,7 +164,7 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
    * Never shows modal popups or OS notifications; renders only a compact version badge on the right edge of the bottom status bar.
    * Clicking the badge opens a popover displaying release notes and three actions: **Upgrade Now**, **Skip This Version**, and **Disable Update Checks**.
 2. **Integrity Verification & Active-Job Guards:**
-   * Downloaded artifacts are applied **only after passing dual verification**: `SHA256SUMS` hash check **and** cryptographic signature verification (`SHA256SUMS.minisig`) against an embedded release public key.
+   * Downloaded artifacts are applied **only after passing dual verification**: `SHA256SUMS` hash check **and** post-quantum cryptographic signature verification (`SHA256SUMS.mldsa87.sig`, ML-DSA-87 / FIPS 204) against an embedded release public key.
    * Blocks upgrades while any backup or maintenance lock is active; prompts to cleanly unmount active FUSE mounts before proceeding.
 3. **OS & Install-Mode Self-Upgrade (`AppInstaller` Port):**
    * **Linux (`.deb` / system-managed):** Saves verified `.deb` to temp storage -> runs `pkexec apt-get install -y ./kura.deb` -> restarts.
@@ -208,7 +208,7 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
 |   ├── engine/      (restic, rclone, health check)                 |
 |   ├── store/       (toml_config, sqlite_history WAL)              |
 |   ├── i18n/        (json_translator + //go:embed locales)         |
-|   └── updater/     (github_release + SHA256 + minisig verify)     |
+|   └── updater/     (github_release + SHA256 + ML-DSA-87 verify)     |
 +-------------------------------------------------------------------+
 ```
 
@@ -693,7 +693,7 @@ wails3 doctor
   * Linux: `.deb` (bundling `.desktop` and icon) + standalone archive
   * macOS: `.dmg` (`.app` bundle)
   * Windows: installer `.exe` + portable `.zip`
-  * Verification artifacts: `SHA256SUMS`, `SHA256SUMS.minisig` (signed with release key), and GitHub Artifact Attestations
+  * Verification artifacts: `SHA256SUMS`, `SHA256SUMS.mldsa87.sig` (signed with ML-DSA-87 release key), and GitHub Artifact Attestations
 
 ---
 
@@ -712,5 +712,5 @@ wails3 doctor
 * **Exit Criteria:** Full end-to-end GUI functionality on Debian 13 Wayland including Japanese IME input and restart-free `ja` / `en` language switching.
 
 ### Milestone 4: Diagnostics, Self-Upgrade, & 3-OS Automated Releases
-* **Scope:** Redacted diagnostic ZIP exporter, subtle status-bar update badge, `adapter/updater` (`SHA256SUMS` + `minisig` dual verification), OS/install-mode `AppInstaller`, post-upgrade `Scheduler.Sync`, and GitHub Actions 3-OS release workflow.
+* **Scope:** Redacted diagnostic ZIP exporter, subtle status-bar update badge, `adapter/updater` (`SHA256SUMS` + `ML-DSA-87` dual verification), OS/install-mode `AppInstaller`, post-upgrade `Scheduler.Sync`, and GitHub Actions 3-OS release workflow.
 * **Exit Criteria:** Tagging a release automatically builds and publishes signed packages for Linux, macOS, and Windows, and older GUI builds safely self-upgrade and restart from the status bar.

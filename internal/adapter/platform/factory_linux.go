@@ -366,7 +366,7 @@ func (i *linuxAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackage
 		if err != nil {
 			return err
 		}
-		if err := exec.CommandContext(ctx, pkexecBin, aptGetBin, "install", "-y", "--", verifiedPackagePath).Run(); err != nil { //nolint:gosec // fixed system pkexec/apt-get on minisign+SHA256 verified package
+		if err := exec.CommandContext(ctx, pkexecBin, aptGetBin, "install", "-y", "--", verifiedPackagePath).Run(); err != nil { //nolint:gosec // fixed system pkexec/apt-get on ML-DSA-87+SHA256 verified package
 			return err
 		}
 	} else {

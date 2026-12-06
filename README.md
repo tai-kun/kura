@@ -44,7 +44,7 @@
 
 | レイヤー | 採用技術 |
 | --- | --- |
-| バックエンド | Go 1.27 / Wails v3 / Hexagonal Architecture / SQLite (`modernc.org/sqlite`) / Minisign |
+| バックエンド | Go 1.27 / Wails v3 / Hexagonal Architecture / SQLite (`modernc.org/sqlite`) / ML-DSA-87 (FIPS 204) |
 | フロントエンド | React 19 / `@ui-sdk/react` / TypeScript 7 / Vite+ (Rolldown, Vitest, Oxlint, Oxfmt) |
 | バックアップ基盤 | `restic` / `rclone` / `fuse3` (`fusermount3`) |
 

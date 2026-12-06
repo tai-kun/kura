@@ -23,3 +23,4 @@ frontend/dist/
 *.key
 *.pem
 minisign.key
+kura-release.key

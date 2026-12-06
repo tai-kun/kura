@@ -88,7 +88,7 @@
   "error.update.blocked_active_job": "Upgrade is blocked while a backup or maintenance job is running.",
   "error.update.blocked_active_mount": "Please unmount all active FUSE snapshot mounts before upgrading.",
   "error.update.checksum_mismatch": "Downloaded update failed SHA256 checksum verification.",
-  "error.update.signature_invalid": "Downloaded update failed minisign cryptographic signature verification.",
+  "error.update.signature_invalid": "Downloaded update failed ML-DSA-87 post-quantum signature verification.",
   "error.update.not_available": "No newer release is currently available.",
   "error.operation.canceled": "Operation was canceled.",
   "error.io": "I/O error: {detail}"

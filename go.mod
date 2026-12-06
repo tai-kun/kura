@@ -3,7 +3,6 @@ module github.com/tai-kun/kura
 go 1.27.4
 
 require (
-	aead.dev/minisign v0.3.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/sys v0.50.0

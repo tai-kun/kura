@@ -2,7 +2,6 @@ package updater
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,30 +9,35 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
-
-	"aead.dev/minisign"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
 func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testing.T) {
 	// Arrange
-	pub, priv, err := minisign.GenerateKey(rand.Reader)
+	pubKey, privSeed, err := GenerateReleaseKeyPair()
 	if err != nil {
-		t.Fatalf("GenerateKey failed: %v", err)
-	}
-	pubText, err := pub.MarshalText()
-	if err != nil {
-		t.Fatalf("MarshalText failed: %v", err)
+		t.Fatalf("GenerateReleaseKeyPair failed: %v", err)
 	}
 
 	assetName := fmt.Sprintf("kura_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	payload := []byte("verified-kura-binary-payload")
 	sum := sha256.Sum256(payload)
 	sumsContent := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName))
-	validSig := minisign.SignWithComments(priv, sumsContent, "kura-release:v1.0.0:tai-kun/kura", "")
-	tamperedSig := minisign.Sign(priv, []byte("tampered"))
+	ctxStr, err := FormatReleaseContext("v1.0.0", "tai-kun/kura")
+	if err != nil {
+		t.Fatalf("FormatReleaseContext failed: %v", err)
+	}
+	validSig, err := SignReleaseChecksums(privSeed, sumsContent, ctxStr)
+	if err != nil {
+		t.Fatalf("SignReleaseChecksums failed: %v", err)
+	}
+	tamperedSig, err := SignReleaseChecksums(privSeed, []byte("tampered"), ctxStr)
+	if err != nil {
+		t.Fatalf("SignReleaseChecksums (tampered) failed: %v", err)
+	}
 
 	serveValidSig := true
 	serveTamperedPayload := false
@@ -41,7 +45,7 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 		switch r.URL.Path {
 		case "/SHA256SUMS":
 			_, _ = w.Write(sumsContent)
-		case "/SHA256SUMS.minisig":
+		case "/" + ReleaseSignatureFileName:
 			if serveValidSig {
 				_, _ = w.Write(validSig)
 			} else {
@@ -59,7 +63,7 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	}))
 	defer srv.Close()
 
-	src := NewGitHubReleaseSource("tai-kun", "kura", string(pubText))
+	src := NewGitHubReleaseSource("tai-kun", "kura", pubKey)
 	src.allowInsecureTestURLs = true
 	src.httpClient = srv.Client()
 
@@ -67,12 +71,12 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 		Version: "v1.0.0",
 		Assets: []domain.ReleaseAsset{
 			{Name: "SHA256SUMS", DownloadURL: srv.URL + "/SHA256SUMS"},
-			{Name: "SHA256SUMS.minisig", DownloadURL: srv.URL + "/SHA256SUMS.minisig"},
+			{Name: ReleaseSignatureFileName, DownloadURL: srv.URL + "/" + ReleaseSignatureFileName},
 			{Name: assetName, DownloadURL: srv.URL + "/" + assetName, Size: int64(len(payload))},
 		},
 	}
 
-	// Act & Assert: valid signature + valid checksum
+	// Act & Assert: valid ML-DSA-87 signature + valid checksum
 	dst := filepath.Join(t.TempDir(), "kura.tar.gz")
 	if err := src.DownloadVerified(context.Background(), rel, dst, nil); err != nil {
 		t.Fatalf("expected verified download to succeed, got %v", err)
@@ -91,6 +95,44 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	err = src.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "bad_hash.tar.gz"), nil)
 	if domain.ErrorCode(err) != domain.ErrCodeChecksumMismatch {
 		t.Fatalf("expected %s, got %v", domain.ErrCodeChecksumMismatch, err)
+	}
+}
+
+func TestVerifyReleaseSignature_RejectsContextTamperingAndWrongKey(t *testing.T) {
+	// Arrange
+	pubKey, privSeed, err := GenerateReleaseKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateReleaseKeyPair failed: %v", err)
+	}
+	otherPubKey, _, err := GenerateReleaseKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateReleaseKeyPair (other) failed: %v", err)
+	}
+	data := []byte("0123456789abcdef  kura_linux_amd64.tar.gz\n")
+	sig, err := SignReleaseChecksums(privSeed, data, "kura-release:v1.2.3:tai-kun/kura")
+	if err != nil {
+		t.Fatalf("SignReleaseChecksums failed: %v", err)
+	}
+	tamperedContextSig := []byte(strings.Replace(string(sig), "v1.2.3", "v9.9.9", 1))
+
+	// Act
+	errValid := VerifyReleaseSignature(pubKey, data, sig, "v1.2.3", "tai-kun/kura")
+	errWrongKey := VerifyReleaseSignature(otherPubKey, data, sig, "v1.2.3", "tai-kun/kura")
+	errTamperedCtx := VerifyReleaseSignature(pubKey, data, tamperedContextSig, "v9.9.9", "tai-kun/kura")
+	errWrongVersion := VerifyReleaseSignature(pubKey, data, sig, "v1.2.4", "tai-kun/kura")
+
+	// Assert
+	if errValid != nil {
+		t.Fatalf("expected valid signature to pass, got %v", errValid)
+	}
+	if domain.ErrorCode(errWrongKey) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid for wrong key, got %v", errWrongKey)
+	}
+	if domain.ErrorCode(errTamperedCtx) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid when context is tampered, got %v", errTamperedCtx)
+	}
+	if domain.ErrorCode(errWrongVersion) != domain.ErrCodeSignatureInvalid {
+		t.Fatalf("expected signature invalid on version mismatch, got %v", errWrongVersion)
 	}
 }
 
@@ -143,14 +185,14 @@ func TestGitHubReleaseSource_ValidateURLAndPlatformSelection(t *testing.T) {
 	}
 }
 
-func TestValidateTrustedCommentBinding(t *testing.T) {
+func TestValidateReleaseContextBinding(t *testing.T) {
 	// Act
-	errMatch := validateTrustedCommentBinding("timestamp:123 kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
-	errVerMismatch := validateTrustedCommentBinding("kura-release:v1.0.0:tai-kun/kura", "v1.2.3", "tai-kun/kura")
-	errRepoMismatch := validateTrustedCommentBinding("kura-release:v1.2.3:evil/kura", "v1.2.3", "tai-kun/kura")
-	errMissing := validateTrustedCommentBinding("timestamp:123 file:SHA256SUMS", "v1.2.3", "tai-kun/kura")
-	errExtraSeg := validateTrustedCommentBinding("kura-release:v1.2.3:tai-kun/kura:extra", "v1.2.3", "tai-kun/kura")
-	errDuplicate := validateTrustedCommentBinding("kura-release:v1.2.3:tai-kun/kura kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+	errMatch := validateReleaseContextBinding("kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+	errVerMismatch := validateReleaseContextBinding("kura-release:v1.0.0:tai-kun/kura", "v1.2.3", "tai-kun/kura")
+	errRepoMismatch := validateReleaseContextBinding("kura-release:v1.2.3:evil/kura", "v1.2.3", "tai-kun/kura")
+	errMissing := validateReleaseContextBinding("timestamp:123 file:SHA256SUMS", "v1.2.3", "tai-kun/kura")
+	errExtraSeg := validateReleaseContextBinding("kura-release:v1.2.3:tai-kun/kura:extra", "v1.2.3", "tai-kun/kura")
+	errDuplicate := validateReleaseContextBinding("kura-release:v1.2.3:tai-kun/kura kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
 
 	// Assert
 	if errMatch != nil {

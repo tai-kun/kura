@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"aead.dev/minisign"
-
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/resilience"
 )
@@ -48,7 +46,7 @@ var allowedAssetExtensions = []string{
 	".appimage",
 }
 
-// GitHubReleaseSource fetches releases from GitHub and enforces SHA256SUMS + minisig dual verification.
+// GitHubReleaseSource fetches releases from GitHub and enforces SHA256SUMS + ML-DSA-87 dual verification.
 type GitHubReleaseSource struct {
 	owner                 string
 	repo                  string
@@ -177,7 +175,7 @@ func (s *GitHubReleaseSource) fetchLatest(ctx context.Context) (domain.ReleaseIn
 	}, nil
 }
 
-// DownloadVerified downloads the platform asset and verifies both SHA256SUMS.minisig and SHA256SUMS.
+// DownloadVerified downloads the platform asset and verifies both SHA256SUMS.mldsa87.sig and SHA256SUMS.
 func (s *GitHubReleaseSource) DownloadVerified(
 	ctx context.Context,
 	release domain.ReleaseInfo,
@@ -187,15 +185,14 @@ func (s *GitHubReleaseSource) DownloadVerified(
 	if strings.TrimSpace(s.publicKey) == "" {
 		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, nil)
 	}
-	var parsedPub minisign.PublicKey
-	if err := parsedPub.UnmarshalText([]byte(strings.TrimSpace(s.publicKey))); err != nil {
+	if _, err := ParseReleasePublicKey(s.publicKey); err != nil {
 		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
 	}
 	sumsAsset, ok := findAssetByName(release.Assets, "SHA256SUMS")
 	if !ok {
 		return domain.NewCodedError(domain.ErrCodeChecksumMismatch, nil)
 	}
-	sigAsset, ok := findAssetByName(release.Assets, "SHA256SUMS.minisig")
+	sigAsset, ok := findAssetByName(release.Assets, ReleaseSignatureFileName)
 	if !ok {
 		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, nil)
 	}
@@ -213,7 +210,7 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		return err
 	}
 
-	if err := verifyMinisigWithRelease(s.publicKey, sumsBytes, sigBytes, release.Version, s.owner+"/"+s.repo); err != nil {
+	if err := VerifyReleaseSignature(s.publicKey, sumsBytes, sigBytes, release.Version, s.owner+"/"+s.repo); err != nil {
 		return err
 	}
 
@@ -243,81 +240,6 @@ func (s *GitHubReleaseSource) DownloadVerified(
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
-	}
-	return nil
-}
-
-// VerifyMinisig verifies a minisign signature over data against the encoded public key.
-func VerifyMinisig(publicKeyStr string, data, sigBytes []byte) error {
-	return verifyMinisigWithRelease(publicKeyStr, data, sigBytes, "", "")
-}
-
-func verifyMinisigWithRelease(publicKeyStr string, data, sigBytes []byte, expectedVersion, expectedRepo string) error {
-	var pub minisign.PublicKey
-	if err := pub.UnmarshalText([]byte(strings.TrimSpace(publicKeyStr))); err != nil {
-		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
-	}
-	var sig minisign.Signature
-	if err := sig.UnmarshalText(sigBytes); err != nil {
-		return domain.WrapCodedError(domain.ErrCodeSignatureInvalid, err, nil)
-	}
-	if !minisign.Verify(pub, data, sigBytes) {
-		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, nil)
-	}
-	if hasControlChar(sig.TrustedComment) {
-		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-			"reason": "trusted comment contains control characters",
-		})
-	}
-	if err := validateTrustedCommentBinding(sig.TrustedComment, expectedVersion, expectedRepo); err != nil {
-		return err
-	}
-	return nil
-}
-
-func validateTrustedCommentBinding(comment, expectedVersion, expectedRepo string) error {
-	foundBinding := false
-	for _, field := range strings.Fields(comment) {
-		if !strings.HasPrefix(field, trustedBindPrefix) {
-			continue
-		}
-		if foundBinding {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "duplicate release binding in trusted comment",
-			})
-		}
-		parts := strings.Split(strings.TrimPrefix(field, trustedBindPrefix), ":")
-		if len(parts) != 2 {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "malformed release binding in trusted comment",
-			})
-		}
-		boundVer := strings.TrimPrefix(strings.TrimSpace(parts[0]), "v")
-		boundRepo := strings.TrimSpace(parts[1])
-		if boundVer == "" || boundRepo == "" {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "empty release binding field in trusted comment",
-			})
-		}
-		if expectedVersion != "" {
-			expVer := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v")
-			if boundVer != expVer {
-				return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-					"reason": "trusted comment version mismatch",
-				})
-			}
-		}
-		if expectedRepo != "" && !strings.EqualFold(boundRepo, expectedRepo) {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "trusted comment repository mismatch",
-			})
-		}
-		foundBinding = true
-	}
-	if (expectedVersion != "" || expectedRepo != "") && !foundBinding {
-		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-			"reason": "missing release binding in trusted comment",
-		})
 	}
 	return nil
 }
