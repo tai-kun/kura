@@ -80,6 +80,7 @@
   "error.engine.failed": "バックアップ処理の実行に失敗しました: {detail}",
   "error.engine.transient": "再試行しましたが、一時的な通信エラーが解消しませんでした: {detail}",
   "error.engine.repo_locked": "保存先が別の処理によってロックされています。",
+  "error.engine.repo_not_found": "保存先にバックアップリポジトリがまだ初期化されていません。",
   "error.mount.not_supported": "お使いの OS では履歴をフォルダーとして開く機能に対応していません。",
   "error.update.blocked_active_job": "バックアップや整理作業の実行中は更新できません。",
   "error.update.blocked_active_mount": "更新する前に、開いている履歴フォルダーをすべて閉じてください。",

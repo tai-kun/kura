@@ -183,9 +183,11 @@ func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
 	if err != nil {
 		return 2
 	}
+	var cfg domain.AppConfig
 	if a.ConfigStore != nil {
-		cfg, err := a.ConfigStore.Load(ctx)
-		if err != nil {
+		var loadErr error
+		cfg, loadErr = a.ConfigStore.Load(ctx)
+		if loadErr != nil {
 			return 1
 		}
 		if !isKeyRegisteredInConfig(cfg, parsedKey.String()) {
@@ -194,7 +196,12 @@ func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
 	}
 	// Never log anything in password-helper; restic reads stdout verbatim as the repository password.
 	secret, err := a.Secrets.Get(ctx, parsedKey.String())
-	if err != nil {
+	if err != nil || secret == "" {
+		if primaryKey := findPrimaryKeyForSecondaryKey(cfg, parsedKey.String()); primaryKey != "" {
+			secret, err = a.Secrets.Get(ctx, primaryKey)
+		}
+	}
+	if err != nil || secret == "" {
 		return 1
 	}
 	secretBytes := []byte(secret)
@@ -212,6 +219,25 @@ func isKeyRegisteredInConfig(cfg domain.AppConfig, key string) bool {
 		}
 	}
 	return false
+}
+
+func findPrimaryKeyForSecondaryKey(cfg domain.AppConfig, key string) string {
+	for _, p := range cfg.Profiles {
+		matchedSecondary := false
+		primaryKey := ""
+		for _, t := range p.Targets {
+			if t.Primary && t.PasswordKeyringKey != "" {
+				primaryKey = t.PasswordKeyringKey
+			}
+			if !t.Primary && t.PasswordKeyringKey == key {
+				matchedSecondary = true
+			}
+		}
+		if matchedSecondary && primaryKey != "" && primaryKey != key {
+			return primaryKey
+		}
+	}
+	return ""
 }
 
 func (a *App) runDiag(ctx context.Context, args []string) int {

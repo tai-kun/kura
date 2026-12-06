@@ -1322,22 +1322,30 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               {t("profiles.connect_existing")}
             </Button>
           </div>
-          {optimisticProfiles.length === 0 ? (
-            <EmptyState icon={false} compact description={t("dashboard.no_profiles")} />
-          ) : (
-            optimisticProfiles.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="row-between profile-nav-item"
-                aria-current={selectedProfile?.id === p.id ? "true" : undefined}
-                onClick={() => setSelectedProfileId(p.id)}
-              >
-                <span className="truncate-text">{p.name}</span>
-                <span className="badge mono">{p.targets.length}</span>
-              </button>
-            ))
-          )}
+          <hr className="sidebar-divider" />
+          <div className="sidebar-section">
+            <div className="sidebar-section-title">
+              {ui("バックアップ設定の一覧", "Backup plans")}
+            </div>
+            {optimisticProfiles.length === 0 ? (
+              <EmptyState icon={false} compact description={t("dashboard.no_profiles")} />
+            ) : (
+              <div className="sidebar-nav-list">
+                {optimisticProfiles.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="row-between profile-nav-item"
+                    aria-current={selectedProfile?.id === p.id ? "true" : undefined}
+                    onClick={() => setSelectedProfileId(p.id)}
+                  >
+                    <span className="truncate-text">{p.name}</span>
+                    <span className="badge mono">{p.targets.length}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </aside>
 
         <section className="flex-col profile-detail-pane">

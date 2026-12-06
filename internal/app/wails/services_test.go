@@ -2,6 +2,7 @@ package wailsapp
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -12,12 +13,16 @@ import (
 )
 
 type memConfig struct {
-	cfg  domain.AppConfig
-	path string
+	cfg     domain.AppConfig
+	path    string
+	saveErr error
 }
 
 func (m *memConfig) Load(context.Context) (domain.AppConfig, error) { return m.cfg, nil }
 func (m *memConfig) Save(_ context.Context, cfg domain.AppConfig) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
 	m.cfg = cfg
 	return nil
 }
@@ -197,5 +202,72 @@ func TestNormalizeRunOutcome_DoesNotFailRPCOnWarningOrSkipped(t *testing.T) {
 	}
 	if gotFailErr == nil || gotFailRec.Status != domain.RunStatusFailed {
 		t.Fatalf("expected failed run to still return error, got rec=%+v err=%v", gotFailRec, gotFailErr)
+	}
+}
+
+func TestProfileService_SaveProfileSeedsSecondaryTargetPassword(t *testing.T) {
+	// Arrange
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.3.0")}
+	secrets := memSecrets{}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
+	ctx := context.Background()
+
+	profile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	if _, err := svc.SaveProfile(ctx, profile, "top-secret-password-123", false); err != nil {
+		t.Fatalf("initial SaveProfile: %v", err)
+	}
+
+	secondary := profile.Targets[0]
+	secondary.ID = "local-2"
+	secondary.Primary = false
+	secondary.PasswordKeyringKey = "kura:profile:work:local-2"
+	secondary.Options = map[string]any{"repo_path": "/mnt/hdd/repo-2"}
+	profile.Targets = append(profile.Targets, secondary)
+
+	// Act
+	if _, err := svc.SaveProfile(ctx, profile, "", false); err != nil {
+		t.Fatalf("secondary SaveProfile: %v", err)
+	}
+
+	// Assert
+	if secrets["kura:profile:work:local-2"] != "top-secret-password-123" {
+		t.Fatalf("expected secondary target password seeded from primary, got %q", secrets["kura:profile:work:local-2"])
+	}
+}
+
+func TestProfileService_SaveProfileRollsBackSeededSecondaryPasswordOnSaveError(t *testing.T) {
+	// Arrange
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.3.0")}
+	secrets := memSecrets{}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
+	ctx := context.Background()
+
+	profile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	if _, err := svc.SaveProfile(ctx, profile, "top-secret-password-123", false); err != nil {
+		t.Fatalf("initial SaveProfile: %v", err)
+	}
+
+	secondary := profile.Targets[0]
+	secondary.ID = "local-2"
+	secondary.Primary = false
+	secondary.PasswordKeyringKey = "kura:profile:work:local-2"
+	secondary.Options = map[string]any{"repo_path": "/mnt/hdd/repo-2"}
+	profile.Targets = append(profile.Targets, secondary)
+	cfgStore.saveErr = errors.New("disk full")
+
+	// Act
+	_, err := svc.SaveProfile(ctx, profile, "", false)
+
+	// Assert
+	if err == nil {
+		t.Fatal("expected SaveProfile to fail when configStore.Save fails")
+	}
+	if _, exists := secrets["kura:profile:work:local-2"]; exists {
+		t.Fatalf("expected seeded secondary secret to be rolled back on save error")
+	}
+	if secrets["kura:profile:work:local"] != "top-secret-password-123" {
+		t.Fatalf("expected primary secret to remain intact")
 	}
 }

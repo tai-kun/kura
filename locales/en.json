@@ -80,6 +80,7 @@
   "error.engine.failed": "Backup engine failed: {detail}",
   "error.engine.transient": "Transient transfer error after retries: {detail}",
   "error.engine.repo_locked": "Repository is currently locked.",
+  "error.engine.repo_not_found": "Backup repository is not initialized at the destination.",
   "error.mount.not_supported": "FUSE snapshot mounting is not supported on this operating system.",
   "error.update.blocked_active_job": "Upgrade is blocked while a backup or maintenance job is running.",
   "error.update.blocked_active_mount": "Please unmount all active FUSE snapshot mounts before upgrading.",

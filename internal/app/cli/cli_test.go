@@ -210,3 +210,39 @@ func TestCLI_ParsesFlagsAndEnforcesIdempotencyAndProtectedDiagDir(t *testing.T) 
 		t.Fatalf("expected CLI --idempotency-key deduplication, codes=%d/%d calls=%d", codeIdem1, codeIdem2, eng.backupCalls.Load())
 	}
 }
+
+func TestCLI_PasswordHelperFallsBackToPrimaryTargetSecret(t *testing.T) {
+	// Arrange
+	var stdout, stderr bytes.Buffer
+	cfg := domain.AppConfig{
+		Profiles: []domain.Profile{
+			{
+				ID: "work",
+				Targets: []domain.TargetConfig{
+					{ID: "local", Primary: true, PasswordKeyringKey: "kura:profile:work:local"},
+					{ID: "gdrive", Primary: false, PasswordKeyringKey: "kura:profile:work:gdrive"},
+				},
+			},
+		},
+	}
+	app := &App{
+		ConfigStore: stubConfigStore{cfg: cfg},
+		Secrets:     stubSecrets{"kura:profile:work:local": "primary-s3cr3t"},
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+	}
+
+	// Act
+	code := app.Execute(context.Background(), []string{"password-helper", "--key", "kura:profile:work:gdrive"})
+
+	// Assert
+	if code != 0 {
+		t.Fatalf("expected exit 0 via primary fallback, got %d", code)
+	}
+	if stdout.String() != "primary-s3cr3t" {
+		t.Fatalf("expected primary secret on stdout, got %q", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected zero stderr output, got %q", stderr.String())
+	}
+}

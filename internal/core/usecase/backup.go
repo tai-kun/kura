@@ -271,14 +271,15 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	}
 
 	var backupRes domain.BackupResult
+	initedOnce := false
 	err = u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
-		var callErr error
-		backupRes, callErr = u.engine.Backup(attemptCtx, spec, domain.BackupRequest{
+		req := domain.BackupRequest{
 			PasswordCmd:    passwordCmd,
 			Files:          files,
 			Tags:           tags,
 			UploadLimitKiB: target.Recovery.UploadLimitKiB,
-		}, func(p domain.Progress) {
+		}
+		onProgress := func(p domain.Progress) {
 			p.RunID = runID
 			p.ProfileID = profileID
 			p.TargetID = targetID
@@ -287,7 +288,19 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 					droppedProgress.Add(1)
 				}
 			}
-		})
+		}
+		var callErr error
+		backupRes, callErr = u.engine.Backup(attemptCtx, spec, req, onProgress)
+		if domain.ErrorCode(callErr) == domain.ErrCodeEngineRepoNotFound && !initedOnce {
+			if initErr := u.engine.Init(attemptCtx, spec, passwordCmd); initErr != nil {
+				if domain.ErrorCode(initErr) != domain.ErrCodeEngineTransient {
+					initedOnce = true
+				}
+				return initErr
+			}
+			initedOnce = true
+			backupRes, callErr = u.engine.Backup(attemptCtx, spec, req, onProgress)
+		}
 		return callErr
 	})
 	if err != nil {

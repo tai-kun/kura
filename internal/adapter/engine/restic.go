@@ -570,7 +570,8 @@ var allowedParentEnvKeys = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true,
 	"TMPDIR": true, "TEMP": true, "TMP": true,
 	"XDG_CACHE_HOME": true, "XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_RUNTIME_DIR": true,
-	"SYSTEMROOT": true, "APPDATA": true, "LOCALAPPDATA": true, "USERPROFILE": true,
+	"DBUS_SESSION_BUS_ADDRESS": true,
+	"SYSTEMROOT":               true, "APPDATA": true, "LOCALAPPDATA": true, "USERPROFILE": true,
 	"GODEBUG": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 }
 
@@ -718,6 +719,9 @@ func classifyResticError(ctxErr error, exitCode int, stderr string, cause error)
 	}
 	lower := strings.ToLower(stderr)
 	trimmed := strings.TrimSpace(stderr)
+	if exitCode == 10 || strings.Contains(lower, "is there a repository at the following location") || strings.Contains(lower, "repository does not exist") {
+		return domain.WrapCodedError(domain.ErrCodeEngineRepoNotFound, cause, map[string]any{"detail": trimmed})
+	}
 	if exitCode == 11 || strings.Contains(lower, "already locked") || strings.Contains(lower, "unable to create lock") {
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": trimmed})
 	}

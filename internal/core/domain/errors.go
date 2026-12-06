@@ -20,6 +20,7 @@ const (
 	ErrCodeEngineFailed        = "error.engine.failed"
 	ErrCodeEngineTransient     = "error.engine.transient"
 	ErrCodeEngineRepoLocked    = "error.engine.repo_locked"
+	ErrCodeEngineRepoNotFound  = "error.engine.repo_not_found"
 	ErrCodeCircuitOpen         = "error.engine.circuit_open"
 	ErrCodeMountNotSupported   = "error.mount.not_supported"
 	ErrCodeUpgradeBlockedJob   = "error.update.blocked_active_job"

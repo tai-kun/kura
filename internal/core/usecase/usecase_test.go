@@ -100,6 +100,8 @@ func (i stubInspector) Hostname() (string, error)   { return i.host, nil }
 func (i stubInspector) IsProcessAlive(pid int) bool { return i.alive[pid] }
 
 type mockEngine struct {
+	initErrs     []error
+	initCalls    int
 	backupErrs   []error
 	backupCalls  int
 	locks        []domain.LockInfo
@@ -108,7 +110,14 @@ type mockEngine struct {
 	forgetCalled int
 }
 
-func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error {
+	idx := e.initCalls
+	e.initCalls++
+	if idx < len(e.initErrs) && e.initErrs[idx] != nil {
+		return e.initErrs[idx]
+	}
+	return nil
+}
 func (e *mockEngine) Backup(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
 	idx := e.backupCalls
 	e.backupCalls++
@@ -361,5 +370,94 @@ func TestDiagnostics_RedactsSecretsAndAnonymizesPaths(t *testing.T) {
 	}
 	if strings.Contains(runsContent, "supersecret123") || strings.Contains(runsContent, "abcdefg") {
 		t.Fatalf("expected secrets to be redacted, got: %s", runsContent)
+	}
+}
+
+func TestBackupUseCase_AutoInitializesMissingRepoAndRetriesTransientInit(t *testing.T) {
+	// Arrange
+	srcDir := t.TempDir()
+	cfg := config.DefaultAppConfig("0.3.0")
+	p := config.NewLocalFirstProfile("work", "Work", []string{srcDir}, "/tmp/repo", "", "")
+	p.Targets[0].Recovery.RetryMaxAttempts = 3
+	cfg.Profiles = []domain.Profile{p}
+
+	eng := &mockEngine{
+		initErrs: []error{
+			domain.NewCodedError(domain.ErrCodeEngineTransient, nil),
+			nil,
+		},
+		backupErrs: []error{
+			domain.NewCodedError(domain.ErrCodeEngineRepoNotFound, nil),
+			domain.NewCodedError(domain.ErrCodeEngineRepoNotFound, nil),
+			nil,
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+		Locker:      stubLocker{},
+		Inspector:   stubInspector{host: "h"},
+		BinaryPath:  "kura",
+	})
+	uc.sleepFn = func(context.Context, time.Duration) error { return nil }
+
+	// Act
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+	if rec.Status != domain.RunStatusSuccess {
+		t.Fatalf("expected success, got %s", rec.Status)
+	}
+	if eng.initCalls != 2 {
+		t.Fatalf("expected 2 Init calls (1 transient retry + 1 success), got %d", eng.initCalls)
+	}
+	if eng.backupCalls != 3 {
+		t.Fatalf("expected 3 Backup calls, got %d", eng.backupCalls)
+	}
+}
+
+func TestBackupUseCase_AutoInitRunsAtMostOnceOnPersistentRepoNotFound(t *testing.T) {
+	// Arrange
+	srcDir := t.TempDir()
+	cfg := config.DefaultAppConfig("0.3.0")
+	p := config.NewLocalFirstProfile("work", "Work", []string{srcDir}, "/tmp/repo", "", "")
+	cfg.Profiles = []domain.Profile{p}
+
+	eng := &mockEngine{
+		backupErrs: []error{
+			domain.NewCodedError(domain.ErrCodeEngineRepoNotFound, nil),
+			domain.NewCodedError(domain.ErrCodeEngineRepoNotFound, nil),
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+		Locker:      stubLocker{},
+		Inspector:   stubInspector{host: "h"},
+		BinaryPath:  "kura",
+	})
+
+	// Act
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeEngineRepoNotFound {
+		t.Fatalf("expected repo_not_found error, got %v", err)
+	}
+	if rec.Status != domain.RunStatusFailed {
+		t.Fatalf("expected failed status, got %s", rec.Status)
+	}
+	if eng.initCalls != 1 {
+		t.Fatalf("expected exactly 1 Init call, got %d", eng.initCalls)
+	}
+	if eng.backupCalls != 2 {
+		t.Fatalf("expected 2 Backup calls, got %d", eng.backupCalls)
 	}
 }
