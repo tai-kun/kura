@@ -1668,7 +1668,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           )}
         </div>
 
-        <div className="status-group">
+        <div className="status-group status-meta">
           {store.updateStatus?.available && store.updateStatus.release && (
             <Popover open={updateOpen} onOpenChange={setUpdateOpen}>
               <PopoverTrigger>
@@ -1715,6 +1715,27 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               </PopoverContent>
             </Popover>
           )}
+          {(store.health?.appVersion || store.updateStatus?.currentVersion) && (
+            <span className="status-version" data-testid="status-app-version">
+              {(() => {
+                const raw = (
+                  store.health?.appVersion ||
+                  store.updateStatus?.currentVersion ||
+                  ""
+                ).trim();
+                return raw.startsWith("v") || raw === "dev" ? raw : `v${raw}`;
+              })()}
+            </span>
+          )}
+          <a
+            className="status-repo-link"
+            href="https://github.com/tai-kun/kura"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={ui("GitHub リポジトリを開く", "Open GitHub repository")}
+          >
+            GitHub
+          </a>
         </div>
       </footer>
 

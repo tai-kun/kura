@@ -76,7 +76,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText("よく使われるフォルダーから選択")).toBeTruthy();
     expect(screen.getByText("ドキュメント")).toBeTruthy();
     expect(screen.getByText("写真")).toBeTruthy();
-    expect(screen.getByPlaceholderText("例：/home/user/Work")).toBeTruthy();
+    expect(screen.getByPlaceholderText("例：~/Work")).toBeTruthy();
     expect(screen.getByText(/glob パターン不可・# 始まりはコメント/)).toBeTruthy();
     expect(screen.getByText(/除外パターンを入力/)).toBeTruthy();
     expect(screen.getByText(".gitignore のルールに従う")).toBeTruthy();
@@ -99,6 +99,16 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     // Assert
     expect(screen.getByLabelText("Filter status")).toBeTruthy();
     expect(screen.getByLabelText("Filter operation")).toBeTruthy();
+  });
+
+  it("displays app version and GitHub repository link in the bottom status bar", async () => {
+    await renderApp();
+    const versionEl = screen.getByTestId("status-app-version");
+    expect(versionEl.textContent).toMatch(/^v/);
+    const repoLink = screen.getByRole("link", { name: /GitHub/i });
+    expect(repoLink.getAttribute("href")).toBe("https://github.com/tai-kun/kura");
+    expect(repoLink.getAttribute("target")).toBe("_blank");
+    expect(repoLink.getAttribute("rel")).toContain("noopener");
   });
 });
 
