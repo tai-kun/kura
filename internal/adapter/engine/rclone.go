@@ -175,13 +175,21 @@ type gdriveAuthorizeConfig struct {
 	Scope        string `json:"scope"`
 	ClientID     string `json:"client_id,omitempty"`
 	ClientSecret string `json:"client_secret,omitempty"`
+	AuthURL      string `json:"auth_url,omitempty"`
+	TokenURL     string `json:"token_url,omitempty"`
 }
 
 func buildGDriveAuthorizeBlob(clientID, clientSecret string) (string, error) {
+	return buildGDriveAuthorizeBlobWithEndpoints(clientID, clientSecret, "", "")
+}
+
+func buildGDriveAuthorizeBlobWithEndpoints(clientID, clientSecret, authURL, tokenURL string) (string, error) {
 	raw, err := json.Marshal(gdriveAuthorizeConfig{
 		Scope:        "drive.file",
 		ClientID:     strings.TrimSpace(clientID),
 		ClientSecret: strings.TrimSpace(clientSecret),
+		AuthURL:      strings.TrimSpace(authURL),
+		TokenURL:     strings.TrimSpace(tokenURL),
 	})
 	if err != nil {
 		return "", err
@@ -191,6 +199,10 @@ func buildGDriveAuthorizeBlob(clientID, clientSecret string) (string, error) {
 
 // StartGDriveOAuth invokes `rclone authorize drive <base64_blob>` with isolated config and returns the OAuth token JSON.
 func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, clientSecret string) (string, error) {
+	return startGDriveOAuthWithEndpoints(ctx, rclonePath, configPath, clientID, clientSecret, "", "")
+}
+
+func startGDriveOAuthWithEndpoints(ctx context.Context, rclonePath, configPath, clientID, clientSecret, authURL, tokenURL string) (string, error) {
 	if strings.TrimSpace(rclonePath) == "" {
 		rclonePath = "rclone"
 	}
@@ -202,7 +214,7 @@ func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, cli
 		ctx, cancel = context.WithTimeout(ctx, defaultGDriveOAuthTimeout)
 		defer cancel()
 	}
-	blob, err := buildGDriveAuthorizeBlob(clientID, clientSecret)
+	blob, err := buildGDriveAuthorizeBlobWithEndpoints(clientID, clientSecret, authURL, tokenURL)
 	if err != nil {
 		return "", fmt.Errorf("encode rclone authorize config: %w", err)
 	}
@@ -255,7 +267,31 @@ func extractRcloneToken(output string) string {
 	if end < 0 {
 		return ""
 	}
-	return strings.TrimSpace(rest[:end])
+	raw := strings.TrimSpace(rest[:end])
+	if raw == "" {
+		return ""
+	}
+	if json.Valid([]byte(raw)) {
+		return raw
+	}
+	// `rclone authorize <backend> <base64_blob>` outputs a base64-encoded JSON envelope `{"token":"..."}`.
+	decoded, err := base64.RawStdEncoding.DecodeString(raw)
+	if err != nil {
+		decoded, err = base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			return raw
+		}
+	}
+	var envelope struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(decoded, &envelope); err == nil && strings.TrimSpace(envelope.Token) != "" {
+		return strings.TrimSpace(envelope.Token)
+	}
+	if json.Valid(decoded) {
+		return strings.TrimSpace(string(decoded))
+	}
+	return raw
 }
 
 // ListGDriveRemotes returns sorted remote names configured as Google Drive with an OAuth token in configPath.
