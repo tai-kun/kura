@@ -222,6 +222,8 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
                 { key: "downloads", path: "~/Downloads", exists: true },
                 { key: "pictures", path: "~/Pictures", exists: true },
               ];
+            case "SystemService.ListGDriveRemotes":
+              return DEMO_EMPTY ? [] : ["kura-gdrive"];
             case "SystemService.GetTranslations":
               return args[0] === "en" ? DEMO_EN : DEMO_JA;
             case "UpdateService.GetUpdateStatus":

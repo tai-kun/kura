@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { kuraApi } from "../api/kura";
+import { addStoreGDriveRemote, getKuraSnapshot, subscribeKuraStore } from "../state/kuraStore";
+import { useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import {
   AlertDialog,
@@ -382,6 +384,114 @@ export function ScheduleFields(props: {
   );
 }
 
+function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
+  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot);
+  const [connecting, setConnecting] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [oauthDone, setOauthDone] = useState(false);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+
+  const effectiveRemote = props.remoteName.trim() || "kura-gdrive";
+  const isConnected = store.gdriveRemotes.includes(effectiveRemote);
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    setOauthError(null);
+    setOauthDone(false);
+    try {
+      await kuraApi.system.startGDriveOAuth(effectiveRemote, clientId.trim(), clientSecret.trim());
+      addStoreGDriveRemote(effectiveRemote);
+      setClientSecret("");
+      setOauthDone(true);
+    } catch (error: unknown) {
+      setOauthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  return (
+    <div className="card-nested stack" style={{ padding: 14, gap: 10 }}>
+      <div className="row-between">
+        <span className="row-compact" style={{ gap: 8 }}>
+          <span className={`dot ${isConnected ? "ok" : "warn"}`} aria-hidden="true" />
+          <strong style={{ fontSize: 13 }}>
+            {isConnected
+              ? ui(
+                  `Google ドライブ連携済み（${effectiveRemote}）`,
+                  `Google Drive connected (${effectiveRemote})`,
+                )
+              : ui("Google ドライブ未連携", "Google Drive not connected")}
+          </strong>
+        </span>
+        <Button
+          type="button"
+          data-variant={isConnected ? undefined : "solid"}
+          disabled={connecting}
+          onClick={() => void handleConnect()}
+        >
+          {connecting
+            ? ui("ブラウザで認証を待機中…", "Waiting for browser sign-in…")
+            : isConnected
+              ? ui("再認証する", "Re-authorize")
+              : ui("Google ドライブと連携する", "Connect Google Drive")}
+        </Button>
+      </div>
+      <p className="field-hint" style={{ margin: 0 }}>
+        {isConnected
+          ? ui(
+              "専用設定ファイル（rclone.conf）に認証情報が保存されています。別のアカウントへ切り替える場合は再認証してください。",
+              "Credentials are stored in the isolated rclone.conf. Re-authorize to switch accounts.",
+            )
+          : ui(
+              "ボタンを押すとブラウザが開き、Google アカウントの認証後に専用設定ファイル（rclone.conf）へ自動保存されます。",
+              "Click to open your browser, sign in to Google, and save credentials to the isolated rclone.conf automatically.",
+            )}
+      </p>
+      {oauthDone && (
+        <p className="field-hint" role="status" style={{ margin: 0, color: "var(--ok)" }}>
+          {ui(
+            `Google ドライブ（${effectiveRemote}）との連携が完了しました。`,
+            `Google Drive (${effectiveRemote}) is now connected.`,
+          )}
+        </p>
+      )}
+      {oauthError && (
+        <p className="field-error" role="alert" style={{ margin: 0 }}>
+          {oauthError}
+        </p>
+      )}
+      <DisclosureSection
+        label={ui("カスタム OAuth クライアント設定（任意）", "Custom OAuth credentials (optional)")}
+      >
+        <div className="grid-2" style={{ marginTop: 8 }}>
+          <LabeledField label={ui("OAuth クライアント ID", "OAuth Client ID")}>
+            <Input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </LabeledField>
+          <LabeledField label={ui("OAuth クライアントシークレット", "OAuth Client Secret")}>
+            <Input
+              type="password"
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </LabeledField>
+        </div>
+      </DisclosureSection>
+    </div>
+  );
+}
+
 export function DestinationFields(props: {
   lang: Language;
   type: string;
@@ -519,7 +629,12 @@ export function DestinationFields(props: {
     </>
   );
 
-  return props.layout === "grid" ? <div className="grid-2">{gdriveInputs}</div> : gdriveInputs;
+  return (
+    <div className="stack" style={{ gap: 12 }}>
+      {props.layout === "grid" ? <div className="grid-2">{gdriveInputs}</div> : gdriveInputs}
+      <GDriveOAuthCard lang={props.lang} remoteName={props.rcloneRemote} />
+    </div>
+  );
 }
 
 export function PasswordField(props: {

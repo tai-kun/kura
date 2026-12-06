@@ -1,12 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { embeddedCatalogs } from "./api/kura";
+import { embeddedCatalogs, kuraApi } from "./api/kura";
 import {
   ConnectExistingDialog,
   FirstRunWizardDialog,
   resetClipboardClearTimerForTest,
 } from "./components/SetupWizards";
 import { VirtualList } from "./components/VirtualList";
+import { resetKuraStoreForTest } from "./state/kuraStore";
 
 afterEach(() => {
   resetClipboardClearTimerForTest();
@@ -424,6 +425,33 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
     const [, submittedPassword] = onComplete.mock.calls[0];
     expect(submittedPassword).toBe(multilineSecret);
+  });
+
+  it("allows initiating Google Drive OAuth directly from the wizard and updates status to connected", async () => {
+    // Arrange
+    resetKuraStoreForTest();
+    const oauthSpy = vi.spyOn(kuraApi.system, "startGDriveOAuth").mockResolvedValueOnce();
+    render(
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
+    );
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    const destSelect = screen.getByDisplayValue("パソコン・外付けドライブ");
+    fireEvent.change(destSelect, { target: { value: "gdrive" } });
+    expect(screen.getByText("Google ドライブ未連携")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Google ドライブと連携する" }));
+
+    // Assert
+    await vi.waitFor(() => {
+      expect(oauthSpy).toHaveBeenCalledWith("kura-gdrive", "", "");
+      expect(screen.getByText("Google ドライブ連携済み（kura-gdrive）")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "再認証する" })).toBeTruthy();
+    });
+    oauthSpy.mockRestore();
+    resetKuraStoreForTest();
   });
 });
 

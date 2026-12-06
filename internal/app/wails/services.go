@@ -656,6 +656,10 @@ func (s *SystemService) GetTranslations(ctx context.Context, lang string) map[st
 	return s.translator.Catalog(lang)
 }
 
+func (s *SystemService) ListGDriveRemotes(_ context.Context) ([]string, error) {
+	return engine.ListGDriveRemotes(s.rcloneConfigPath)
+}
+
 func (s *SystemService) StartGDriveOAuth(ctx context.Context, remoteName, clientID, clientSecret string) error {
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
@@ -672,7 +676,13 @@ func (s *SystemService) StartGDriveOAuth(ctx context.Context, remoteName, client
 	if err != nil {
 		return err
 	}
-	return engine.WriteGDriveRemote(s.rcloneConfigPath, parsedRemote.String(), token, clientID, clientSecret)
+	if err := engine.WriteGDriveRemote(s.rcloneConfigPath, parsedRemote.String(), token, clientID, clientSecret); err != nil {
+		return err
+	}
+	if s.healthCache != nil {
+		s.healthCache.Invalidate("health")
+	}
+	return nil
 }
 
 // UpdateService exposes update status, manual check, version skipping, and verified self-upgrade.

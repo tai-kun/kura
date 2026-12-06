@@ -563,3 +563,40 @@ func TestParseNDJSON_FastPathAndFallbackEquivalence(t *testing.T) {
 		t.Fatalf("unexpected diffs: %+v", diffs)
 	}
 }
+
+func TestListGDriveRemotes(t *testing.T) {
+	// Arrange
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "rclone.conf")
+
+	// Act & Assert: missing config returns empty slice
+	got, err := ListGDriveRemotes(cfgPath)
+	if err != nil {
+		t.Fatalf("ListGDriveRemotes missing: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 remotes, got %v", got)
+	}
+
+	// Arrange: write two valid drive remotes and one without token
+	if err := WriteGDriveRemote(cfgPath, "kura-work", `{"access_token":"tok1"}`, "", ""); err != nil {
+		t.Fatalf("WriteGDriveRemote 1: %v", err)
+	}
+	if err := WriteGDriveRemote(cfgPath, "kura-gdrive", `{"access_token":"tok2"}`, "", ""); err != nil {
+		t.Fatalf("WriteGDriveRemote 2: %v", err)
+	}
+	if err := WriteGDriveRemote(cfgPath, "incomplete", "", "", ""); err != nil {
+		t.Fatalf("WriteGDriveRemote 3: %v", err)
+	}
+
+	// Act
+	got, err = ListGDriveRemotes(cfgPath)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("ListGDriveRemotes populated: %v", err)
+	}
+	if len(got) != 2 || got[0] != "kura-gdrive" || got[1] != "kura-work" {
+		t.Fatalf("unexpected remotes: %v", got)
+	}
+}

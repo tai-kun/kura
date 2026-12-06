@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -204,4 +205,71 @@ func extractRcloneToken(output string) string {
 		return ""
 	}
 	return strings.TrimSpace(rest[:end])
+}
+
+// ListGDriveRemotes returns sorted remote names configured as Google Drive with an OAuth token in configPath.
+func ListGDriveRemotes(configPath string) ([]string, error) {
+	if strings.TrimSpace(configPath) == "" {
+		return []string{}, nil
+	}
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to read symlink rclone config")
+	}
+	raw, err := os.ReadFile(configPath) //nolint:gosec // app-isolated rclone.conf after symlink check
+	if err != nil {
+		return nil, err
+	}
+	var (
+		current  string
+		isDrive  bool
+		hasToken bool
+		remotes  []string
+	)
+	flush := func() {
+		if current != "" && isDrive && hasToken {
+			remotes = append(remotes, current)
+		}
+	}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			flush()
+			current = strings.TrimSpace(line[1 : len(line)-1])
+			isDrive = false
+			hasToken = false
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "type":
+			isDrive = strings.EqualFold(val, "drive")
+		case "token":
+			hasToken = val != ""
+		}
+	}
+	flush()
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if remotes == nil {
+		return []string{}, nil
+	}
+	slices.Sort(remotes)
+	return slices.Compact(remotes), nil
 }

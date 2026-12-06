@@ -32,6 +32,7 @@ export interface KuraSnapshot {
   health: EnvHealth | null;
   presetFolders: Array<PresetFolder>;
   mounts: Array<ActiveMount>;
+  gdriveRemotes: Array<string>;
   updateStatus: UpdateStatus | null;
   updateProgress: UpdateProgress | null;
   activeProgress: Record<string, Progress>;
@@ -137,6 +138,7 @@ function createInitialSnapshot(): KuraSnapshot {
     health: null,
     presetFolders: [...DEFAULT_PRESET_FOLDERS],
     mounts: [],
+    gdriveRemotes: [],
     updateStatus: null,
     updateProgress: null,
     activeProgress: {},
@@ -252,59 +254,66 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
     kuraApi.system.healthCheck(),
     kuraApi.system.getPresetFolders(),
     kuraApi.restore.listMounts(),
+    kuraApi.system.listGDriveRemotes(),
     includeCritical ? kuraApi.update.getStatus() : Promise.resolve(null),
   ])
-    .then(([profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]) => {
-      updateSnapshot((prev) => {
-        const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
-          ? {}
-          : { ...prev.serviceErrors };
-        if (includeCritical) {
-          applyServiceError(nextErrors, "profiles", profilesRes);
-          applyServiceError(nextErrors, "update", updateRes);
-        }
-        applyServiceError(nextErrors, "runs", runsRes);
-        applyServiceError(nextErrors, "health", healthRes);
-        applyServiceError(nextErrors, "presets", presetsRes);
-        applyServiceError(nextErrors, "mounts", mountsRes);
-        const results = includeCritical
-          ? [profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]
-          : [runsRes, healthRes, presetsRes, mountsRes];
-        const anyFulfilled = results.some((r) => r.status === "fulfilled");
-        return {
-          ...prev,
-          initialized: includeCritical ? true : prev.initialized,
-          revalidating: false,
-          profiles:
-            includeCritical &&
-            profilesRes.status === "fulfilled" &&
-            Array.isArray(profilesRes.value)
-              ? profilesRes.value
-              : prev.profiles,
-          runs:
-            runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
-              ? runsRes.value
-              : prev.runs,
-          health: healthRes.status === "fulfilled" ? healthRes.value : prev.health,
-          presetFolders:
-            presetsRes.status === "fulfilled" &&
-            Array.isArray(presetsRes.value) &&
-            presetsRes.value.length > 0
-              ? presetsRes.value
-              : prev.presetFolders,
-          mounts:
-            mountsRes.status === "fulfilled" && Array.isArray(mountsRes.value)
-              ? mountsRes.value
-              : prev.mounts,
-          updateStatus:
-            includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
-              ? updateRes.value
-              : prev.updateStatus,
-          serviceErrors: nextErrors,
-          lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
-        };
-      });
-    })
+    .then(
+      ([profilesRes, runsRes, healthRes, presetsRes, mountsRes, gdriveRemotesRes, updateRes]) => {
+        updateSnapshot((prev) => {
+          const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
+            ? {}
+            : { ...prev.serviceErrors };
+          if (includeCritical) {
+            applyServiceError(nextErrors, "profiles", profilesRes);
+            applyServiceError(nextErrors, "update", updateRes);
+          }
+          applyServiceError(nextErrors, "runs", runsRes);
+          applyServiceError(nextErrors, "health", healthRes);
+          applyServiceError(nextErrors, "presets", presetsRes);
+          applyServiceError(nextErrors, "mounts", mountsRes);
+          const results = includeCritical
+            ? [profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]
+            : [runsRes, healthRes, presetsRes, mountsRes];
+          const anyFulfilled = results.some((r) => r.status === "fulfilled");
+          return {
+            ...prev,
+            initialized: includeCritical ? true : prev.initialized,
+            revalidating: false,
+            profiles:
+              includeCritical &&
+              profilesRes.status === "fulfilled" &&
+              Array.isArray(profilesRes.value)
+                ? profilesRes.value
+                : prev.profiles,
+            runs:
+              runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
+                ? runsRes.value
+                : prev.runs,
+            health: healthRes.status === "fulfilled" ? healthRes.value : prev.health,
+            presetFolders:
+              presetsRes.status === "fulfilled" &&
+              Array.isArray(presetsRes.value) &&
+              presetsRes.value.length > 0
+                ? presetsRes.value
+                : prev.presetFolders,
+            mounts:
+              mountsRes.status === "fulfilled" && Array.isArray(mountsRes.value)
+                ? mountsRes.value
+                : prev.mounts,
+            gdriveRemotes:
+              gdriveRemotesRes.status === "fulfilled" && Array.isArray(gdriveRemotesRes.value)
+                ? gdriveRemotesRes.value
+                : prev.gdriveRemotes,
+            updateStatus:
+              includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
+                ? updateRes.value
+                : prev.updateStatus,
+            serviceErrors: nextErrors,
+            lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
+          };
+        });
+      },
+    )
     .finally(() => {
       if (revalidateInFlight === task) {
         revalidateInFlight = null;
@@ -359,6 +368,16 @@ export function setStoreProfiles(profiles: Array<Profile>): void {
     const serviceErrors = { ...prev.serviceErrors };
     delete serviceErrors.profiles;
     return { ...prev, profiles, serviceErrors };
+  });
+}
+
+export function addStoreGDriveRemote(remoteName: string): void {
+  const normalized = remoteName.trim() || "kura-gdrive";
+  updateSnapshot((prev) => {
+    if (prev.gdriveRemotes.includes(normalized)) {
+      return prev;
+    }
+    return { ...prev, gdriveRemotes: [...prev.gdriveRemotes, normalized].sort() };
   });
 }
 

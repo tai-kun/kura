@@ -147,6 +147,7 @@ const INITIAL_UPDATE: UpdateStatus = {
 let fallbackProfiles: Array<Profile> = [];
 let fallbackRuns: Array<RunRecord> = [];
 let fallbackMounts: Array<ActiveMount> = [];
+let fallbackGDriveRemotes: Array<string> = [];
 let fallbackUpdate: UpdateStatus = { ...INITIAL_UPDATE };
 
 function makeFallbackRun(
@@ -366,6 +367,7 @@ export const kuraApi = {
     unmountAll: () =>
       callGo<void>("RestoreService", "UnmountAll", [], () => {
         fallbackMounts = [];
+        fallbackGDriveRemotes = [];
       }),
     listMounts: () =>
       callGo<Array<ActiveMount>>("RestoreService", "ListActiveMounts", [], () => [
@@ -416,6 +418,23 @@ export const kuraApi = {
       callGo<Array<PresetFolder>>("SystemService", "GetPresetFolders", [], () => [
         ...DEFAULT_PRESET_FOLDERS,
       ]),
+    listGDriveRemotes: () =>
+      callGo<Array<string>>("SystemService", "ListGDriveRemotes", [], () => [
+        ...fallbackGDriveRemotes,
+      ]),
+    startGDriveOAuth: (remoteName: string, clientId = "", clientSecret = "") =>
+      callGo<void>(
+        "SystemService",
+        "StartGDriveOAuth",
+        [remoteName, clientId, clientSecret],
+        () => {
+          const normalized = remoteName.trim() || "kura-gdrive";
+          if (!fallbackGDriveRemotes.includes(normalized)) {
+            fallbackGDriveRemotes = [...fallbackGDriveRemotes, normalized].sort();
+          }
+        },
+        0,
+      ),
     getTranslations: (lang: Language) =>
       callGo<Record<string, string>>(
         "SystemService",
