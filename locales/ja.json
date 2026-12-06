@@ -88,7 +88,7 @@
   "error.update.blocked_active_job": "バックアップや整理作業の実行中は更新できません。",
   "error.update.blocked_active_mount": "更新する前に、開いている履歴フォルダーをすべて閉じてください。",
   "error.update.checksum_mismatch": "ダウンロードした更新ファイルの整合性確認（SHA256）に失敗しました。",
-  "error.update.signature_invalid": "ダウンロードした更新ファイルの電子署名確認（minisign）に失敗しました。",
+  "error.update.signature_invalid": "ダウンロードした更新ファイルの耐量子電子署名確認（ML-DSA-87）に失敗しました。",
   "error.update.not_available": "新しいバージョンはありません。",
   "error.operation.canceled": "処理をキャンセルしました。",
   "error.io": "ファイルの読み書きでエラーが発生しました: {detail}"
