@@ -199,9 +199,17 @@ export interface UpdateStatus {
   available: boolean;
   skipped: boolean;
   checkEnabled: boolean;
+  canSelfUpgrade?: boolean;
   installMode: string;
   release?: ReleaseInfo;
   checkedAt?: string;
+}
+
+export interface UpdateProgress {
+  stage: string;
+  percent: number;
+  downloaded: number;
+  total: number;
 }
 
 export interface RecoverySheet {

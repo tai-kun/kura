@@ -14,6 +14,7 @@ import type {
   Progress,
   RunRecord,
   ThemePreference,
+  UpdateProgress,
   UpdateStatus,
 } from "../types/kura";
 
@@ -30,6 +31,7 @@ export interface KuraSnapshot {
   presetFolders: Array<PresetFolder>;
   mounts: Array<ActiveMount>;
   updateStatus: UpdateStatus | null;
+  updateProgress: UpdateProgress | null;
   activeProgress: Record<string, Progress>;
   banner: string;
 }
@@ -138,6 +140,7 @@ function createInitialSnapshot(): KuraSnapshot {
     presetFolders: [...DEFAULT_PRESET_FOLDERS],
     mounts: [],
     updateStatus: null,
+    updateProgress: null,
     activeProgress: {},
     banner: "",
   };
@@ -187,13 +190,20 @@ function attachRuntimeEvents(): void {
       updateStatus: prev.updateStatus
         ? { ...prev.updateStatus, available: true, release: rel }
         : {
-            currentVersion: "0.1.0",
+            currentVersion: prev.health?.appVersion ?? "",
             available: true,
             skipped: false,
             checkEnabled: true,
+            canSelfUpgrade: true,
             installMode: "user_binary",
             release: rel,
           },
+    }));
+  });
+  const offUpdateProgress = kuraApi.events.onUpdateProgress((p) => {
+    updateSnapshot((prev) => ({
+      ...prev,
+      updateProgress: p,
     }));
   });
   detachEvents = () => {
@@ -201,6 +211,7 @@ function attachRuntimeEvents(): void {
     offCompleted();
     offMounts();
     offUpdate();
+    offUpdateProgress();
   };
 }
 
@@ -344,4 +355,10 @@ export function resetKuraStoreForTest(): void {
   applyThemeToDocument("system");
   resetFallbackApiForTest();
   snapshot = createInitialSnapshot();
+}
+
+export function clearUpdateProgress(): void {
+  updateSnapshot((prev) =>
+    prev.updateProgress === null ? prev : { ...prev, updateProgress: null },
+  );
 }
