@@ -4,7 +4,6 @@ package platform
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
+//declscope:shared
 func resolveSystemBin(candidates ...string) (string, error) {
 	for _, p := range candidates {
 		info, err := os.Stat(p)
@@ -35,7 +35,7 @@ func NewBundle() (*Bundle, error) {
 	return &Bundle{
 		Paths:            paths,
 		Scheduler:        &systemdScheduler{unitDir: filepath.Join(home, ".config", "systemd", "user")},
-		SecretStore:      &secretServiceStore{},
+		SecretStore:      newLinuxSecretStore(),
 		MountChecker:     &linuxMountChecker{mountInfoPath: "/proc/self/mountinfo"},
 		Notifier:         &dbusNotifier{},
 		ProcessLocker:    &flockProcessLocker{lockDir: paths.LockDir()},
@@ -178,51 +178,6 @@ func renderSystemdTimer(job domain.ScheduleJob) (string, error) {
 	}
 	return fmt.Sprintf("[Unit]\nDescription=Kura Schedule Timer (%s)\n\n[Timer]\nOnCalendar=%s\nPersistent=%s\n\n[Install]\nWantedBy=timers.target\n",
 		descID, job.OnCalendar, persistent), nil
-}
-
-type secretServiceStore struct{}
-
-func (s *secretServiceStore) Get(ctx context.Context, key string) (string, error) {
-	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return "", domain.NewCodedError(domain.ErrCodeSecretNotFound, map[string]any{"key": key})
-	}
-	bin, err := resolveSystemBin("/usr/bin/secret-tool", "/bin/secret-tool")
-	if err != nil {
-		return "", domain.WrapCodedError(domain.ErrCodeSecretNotFound, err, map[string]any{"key": key})
-	}
-	cmd := exec.CommandContext(ctx, bin, "lookup", "--", "application", "app.kura.backup", "key", key) //nolint:gosec // fixed system secret-tool with -- separator
-	out, err := cmd.Output()
-	if err != nil {
-		return "", domain.WrapCodedError(domain.ErrCodeSecretNotFound, err, map[string]any{"key": key})
-	}
-	defer clear(out)
-	return strings.TrimRight(string(out), "\r\n"), nil
-}
-
-func (s *secretServiceStore) Set(ctx context.Context, key, value string) error {
-	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.InvalidField("password_keyring_key", "invalid keyring key")
-	}
-	bin, err := resolveSystemBin("/usr/bin/secret-tool", "/bin/secret-tool")
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, bin, "store", "--label=Kura: "+key, "--", "application", "app.kura.backup", "key", key) //nolint:gosec // fixed system secret-tool with stdin secret and -- separator
-	valBytes := []byte(value)
-	defer clear(valBytes)
-	cmd.Stdin = bytes.NewReader(valBytes)
-	return cmd.Run()
-}
-
-func (s *secretServiceStore) Delete(ctx context.Context, key string) error {
-	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.InvalidField("password_keyring_key", "invalid keyring key")
-	}
-	bin, err := resolveSystemBin("/usr/bin/secret-tool", "/bin/secret-tool")
-	if err != nil {
-		return err
-	}
-	return exec.CommandContext(ctx, bin, "clear", "--", "application", "app.kura.backup", "key", key).Run() //nolint:gosec // fixed system secret-tool with -- separator
 }
 
 type linuxMountChecker struct {
