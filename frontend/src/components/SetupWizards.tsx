@@ -81,11 +81,11 @@ function HorizontalStepper({ steps, currentStep, onSelectStep }: StepperProps) {
 }
 
 const PRESET_FOLDERS = [
-  { id: "docs", ja: "ドキュメント", en: "Documents", path: "/home/user/Documents" },
-  { id: "pics", ja: "写真", en: "Pictures", path: "/home/user/Pictures" },
-  { id: "desk", ja: "デスクトップ", en: "Desktop", path: "/home/user/Desktop" },
-  { id: "dl", ja: "ダウンロード", en: "Downloads", path: "/home/user/Downloads" },
-  { id: "proj", ja: "開発プロジェクト", en: "Projects", path: "/home/user/Projects" },
+  { id: "docs", ja: "ドキュメント", en: "Documents", path: "~/Documents" },
+  { id: "pics", ja: "写真", en: "Pictures", path: "~/Pictures" },
+  { id: "desk", ja: "デスクトップ", en: "Desktop", path: "~/Desktop" },
+  { id: "dl", ja: "ダウンロード", en: "Downloads", path: "~/Downloads" },
+  { id: "proj", ja: "開発プロジェクト", en: "Projects", path: "~/Projects" },
 ] as const;
 
 const MIN_PASSWORD_LENGTH = 12;
@@ -154,7 +154,7 @@ export function FirstRunWizardDialog(props: {
   const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "大切なファイル" : "Personal Backup");
-  const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["/home/user/Documents"]);
+  const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["~/Documents"]);
   const [customPathsText, setCustomPathsText] = useState("");
   const initialExcludeText = (
     props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS
@@ -163,7 +163,7 @@ export function FirstRunWizardDialog(props: {
   const [savedDefaultExclude, setSavedDefaultExclude] = useState(false);
   const [respectGitignore, setRespectGitignore] = useState(true);
   const [destinationType, setDestinationType] = useState<"local" | "gdrive">("local");
-  const [repoPath, setRepoPath] = useState("/var/backups/kura/personal");
+  const [repoPath, setRepoPath] = useState("~/Backups/kura/personal");
   const [mountPoint, setMountPoint] = useState("");
   const [rcloneRemote, setRcloneRemote] = useState("kura-gdrive");
   const [repoSubpath, setRepoSubpath] = useState("KuraBackups/personal");
@@ -385,7 +385,7 @@ export function FirstRunWizardDialog(props: {
                         "チェックを入れたフォルダーの中身が自動的に暗号化されて保存されます。まずは定番フォルダーから選び、足りない場所だけ下の欄に追記できます。",
                         "Every checked folder is encrypted and backed up automatically. Pick common folders here, then optionally add custom paths below.",
                       )}
-                      example="/home/user/Documents"
+                      example="~/Documents"
                     />
                   </span>
                   <div className="folder-choices">
@@ -430,7 +430,7 @@ export function FirstRunWizardDialog(props: {
                         "上の選択肢にないフォルダーも対象にしたい場合は、実際のフルパスを 1 行に 1 つずつ入力してください。ここでは * などの glob パターンは使えません。空のままでも次へ進めます。",
                         "Enter one exact absolute folder path per line for any extra folders not listed above. Glob patterns (*) cannot be used here.",
                       )}
-                      example={"/home/user/Work\n/home/user/Notes"}
+                      example={"~/Work\n~/Notes"}
                     />
                   </span>
                   <Textarea
@@ -438,7 +438,7 @@ export function FirstRunWizardDialog(props: {
                     maxLength={INPUT_LIMITS.pathsTextMaxLen}
                     value={customPathsText}
                     onChange={(e) => setCustomPathsText(e.target.value)}
-                    placeholder={ui("例：/home/user/Work", "e.g. /home/user/Work")}
+                    placeholder={ui("例：~/Work", "e.g. ~/Work")}
                   />
                   <div className="field-meta-row">
                     <p className="field-hint" style={{ margin: 0 }}>
@@ -645,7 +645,7 @@ export function FirstRunWizardDialog(props: {
                             "暗号化されたバックアップデータを保存するフォルダーです。パソコン内の別ドライブ・別フォルダー、外付け SSD / HDD、NAS など任意の場所を指定できます。ただし、バックアップ対象のフォルダー自身やその配下は保存先に指定できません。",
                             "Any folder where encrypted backup data is stored (another internal drive, external SSD/HDD, NAS, or dedicated local folder). It cannot be inside one of the backup source folders.",
                           )}
-                          example="/var/backups/kura/personal"
+                          example="~/Backups/kura/personal"
                         />
                       </span>
                       <Input
@@ -654,8 +654,8 @@ export function FirstRunWizardDialog(props: {
                         onChange={(e) => setRepoPath(e.target.value)}
                         maxLength={INPUT_LIMITS.pathMaxLen}
                         placeholder={ui(
-                          "例：/var/backups/kura/personal",
-                          "e.g. /var/backups/kura/personal",
+                          "例：~/Backups/kura/personal",
+                          "e.g. ~/Backups/kura/personal",
                         )}
                       />
                       {hasDestConflict ? (
@@ -1286,7 +1286,7 @@ export function ConnectExistingDialog(props: {
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "引き継ぎバックアップ" : "Migrated Backup");
   const [provider, setProvider] = useState<"local" | "gdrive">("local");
-  const [repoLocation, setRepoLocation] = useState("/mnt/backup/kura/old");
+  const [repoLocation, setRepoLocation] = useState("~/Backups/kura/old");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [mode, setMode] = useState<TargetMode>("restore_only");
@@ -1386,7 +1386,7 @@ export function ConnectExistingDialog(props: {
                         "すでにバックアップデータが保存されているフォルダーの場所を入力してください。",
                         "Enter the exact path or folder containing your existing backup.",
                       )}
-                      example={provider === "local" ? "/mnt/backup/kura/old" : "KuraBackups/work"}
+                      example={provider === "local" ? "~/Backups/kura/old" : "KuraBackups/work"}
                     />
                   </span>
                   <Input
@@ -1394,7 +1394,7 @@ export function ConnectExistingDialog(props: {
                     onChange={(e) => setRepoLocation(e.target.value)}
                     placeholder={
                       provider === "local"
-                        ? ui("例：/mnt/backup/kura/old", "e.g. /mnt/backup/kura/old")
+                        ? ui("例：~/Backups/kura/old", "e.g. ~/Backups/kura/old")
                         : ui("例：KuraBackups/work", "e.g. KuraBackups/work")
                     }
                   />

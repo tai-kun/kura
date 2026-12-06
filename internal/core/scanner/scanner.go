@@ -100,7 +100,12 @@ func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain
 			return nil, err
 		}
 
-		cleanPath := filepath.Clean(rawPath)
+		expandedPath, err := domain.ExpandHomePath(rawPath)
+		if err != nil {
+			result.SkippedPaths = append(result.SkippedPaths, rawPath)
+			continue
+		}
+		cleanPath := filepath.Clean(expandedPath)
 		info, err := os.Lstat(cleanPath)
 		if err != nil {
 			result.SkippedPaths = append(result.SkippedPaths, cleanPath)

@@ -271,16 +271,22 @@ func resolveExistingPathPrefix(cleaned string) string {
 
 func (p SafePath) String() string { return p.value }
 
-func expandLeadingTilde(p string) (string, error) {
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+// ExpandHomePath expands a leading "~", "~/", or "~\" to the current user's home directory.
+func ExpandHomePath(p string) (string, error) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
 			return "", fmt.Errorf("resolve user home dir: %w", err)
 		}
-		if p == "~" {
+		if trimmed == "~" {
 			return home, nil
 		}
-		return filepath.Join(home, p[2:]), nil
+		return filepath.Join(home, trimmed[2:]), nil
 	}
-	return p, nil
+	return trimmed, nil
+}
+
+func expandLeadingTilde(p string) (string, error) {
+	return ExpandHomePath(p)
 }

@@ -223,10 +223,7 @@ export function TargetEditor(props: {
                 maxLength={INPUT_LIMITS.pathMaxLen}
                 value={repoPath}
                 onChange={(e) => updateOption("repo_path", e.target.value)}
-                placeholder={ui(
-                  "例：/var/backups/kura/personal",
-                  "e.g. /var/backups/kura/personal",
-                )}
+                placeholder={ui("例：~/Backups/kura/personal", "e.g. ~/Backups/kura/personal")}
               />
             </Field>
             <Field>
@@ -316,7 +313,7 @@ export function TargetEditor(props: {
                     },
                   });
                 }}
-                placeholder={ui("例：/home/user/Documents", "e.g. /home/user/Documents")}
+                placeholder={ui("例：~/Documents", "e.g. ~/Documents")}
               />
               <div className="field-meta-row">
                 <span

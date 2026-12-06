@@ -443,7 +443,7 @@ export function createSecondaryTarget(
     inheritSelection: true,
     inheritRetention: true,
     options: {
-      repo_path: `/var/backups/kura/${profileId}`,
+      repo_path: `~/Backups/kura/${profileId}`,
       mount_point: "",
       marker_file: ".kura-target",
     },

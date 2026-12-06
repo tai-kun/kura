@@ -364,3 +364,32 @@ func TestScanner_IgnoresSymlinkGitignoreAndHandlesCharClass(t *testing.T) {
 		t.Fatalf("expected keep.txt to remain included when .gitignore is a symlink")
 	}
 }
+
+func TestScanner_ExpandsLeadingTildePath(t *testing.T) {
+	// Arrange
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	docsDir := filepath.Join(fakeHome, "Documents")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	filePath := filepath.Join(docsDir, "note.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	sc := scanner.New()
+
+	// Act
+	res, err := sc.Scan(context.Background(), domain.SelectionConfig{
+		Paths: []string{"~/Documents"},
+	})
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.IncludedFiles) != 1 || res.IncludedFiles[0] != filePath {
+		t.Fatalf("expected [%q], got %v", filePath, res.IncludedFiles)
+	}
+}

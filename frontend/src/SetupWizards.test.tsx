@@ -81,7 +81,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     const [profile, password] = onComplete.mock.calls[0];
     expect(profile.id).toBe("default");
     expect(profile.name).toBe("大切なファイル");
-    expect(profile.targets[0]?.selection.paths).toContain("/home/user/Documents");
+    expect(profile.targets[0]?.selection.paths).toContain("~/Documents");
     expect(profile.targets[0]?.selection.exclude).toEqual(["*.tmp", "**/*.log"]);
     expect(profile.targets[0]?.selection.respectGitignore).toBe(true);
     expect(profile.targets[0]?.schedule).toBe("daily");
@@ -239,8 +239,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
-    const destInput = screen.getByPlaceholderText("例：/var/backups/kura/personal");
-    fireEvent.change(destInput, { target: { value: "/home/user/Documents/backup" } });
+    const destInput = screen.getByPlaceholderText("例：~/Backups/kura/personal");
+    fireEvent.change(destInput, { target: { value: "~/Documents/backup" } });
 
     // Assert
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -349,7 +349,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
     const [id, _name, target, submittedPassword] = onComplete.mock.calls[0];
     expect(id).toBe("migrated");
-    expect(target.options).toEqual({ repo_path: "/mnt/backup/kura/old" });
+    expect(target.options).toEqual({ repo_path: "~/Backups/kura/old" });
     expect(submittedPassword).toBe("existing-secret-passphrase");
   });
 });

@@ -537,9 +537,17 @@ func validateTarget(p domain.Profile, t domain.TargetConfig, registry port.Desti
 
 	if t.Type == "local" {
 		if rawRepo, ok := t.Options["repo_path"].(string); ok && strings.TrimSpace(rawRepo) != "" {
-			cleanRepo := filepath.Clean(strings.TrimSpace(rawRepo))
+			expandedRepo, err := domain.ExpandHomePath(rawRepo)
+			if err != nil {
+				expandedRepo = strings.TrimSpace(rawRepo)
+			}
+			cleanRepo := filepath.Clean(expandedRepo)
 			for _, src := range resolved.Selection.Paths {
-				cleanSrc := filepath.Clean(strings.TrimSpace(src))
+				expandedSrc, srcErr := domain.ExpandHomePath(src)
+				if srcErr != nil {
+					expandedSrc = strings.TrimSpace(src)
+				}
+				cleanSrc := filepath.Clean(expandedSrc)
 				if cleanSrc == "" {
 					continue
 				}

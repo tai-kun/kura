@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -262,4 +263,27 @@ func TestValidateConfig_SecurityHardening(t *testing.T) {
 			t.Fatalf("expected invalid config for relative binary path, got %v", err)
 		}
 	})
+}
+
+func TestValidateProfile_DetectsCircularBackupWithTildePath(t *testing.T) {
+	// Arrange
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	p := NewLocalFirstProfile(
+		"tilde-loop",
+		"Tilde Loop",
+		[]string{"~/Documents"},
+		filepath.Join(fakeHome, "Documents", "backup"),
+		"",
+		"",
+	)
+
+	// Act
+	err := ValidateProfile(p, nil)
+
+	// Assert
+	if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected circular backup rejection with tilde source, got %v", err)
+	}
 }
