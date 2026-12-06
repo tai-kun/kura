@@ -103,6 +103,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
 
   it("displays app version and GitHub repository link in the bottom status bar", async () => {
     await renderApp();
+    expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
     const versionEl = screen.getByTestId("status-app-version");
     expect(versionEl.textContent).toMatch(/^v/);
     const repoLink = screen.getByRole("link", { name: /GitHub/i });

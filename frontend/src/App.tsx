@@ -400,7 +400,30 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     }
     return op;
   };
-  const activeJobCount = Object.keys(store.activeProgress).length;
+  const activeProgressList = Object.values(store.activeProgress);
+  const activeJobCount = activeProgressList.length;
+  const resolveActiveProfileName = (profileId: string) =>
+    optimisticProfiles.find((p) => p.id === profileId)?.name || profileId;
+  let activeBackupText = t("status.backups_idle");
+  let activeBackupTitle: string | undefined;
+  const firstActiveProgress = activeProgressList[0];
+  if (firstActiveProgress) {
+    const firstName = resolveActiveProfileName(firstActiveProgress.profileId);
+    if (activeProgressList.length === 1) {
+      activeBackupText = t("status.active_backup_single", {
+        name: firstName,
+        percent: Math.round(firstActiveProgress.percent),
+      });
+    } else {
+      activeBackupText = t("status.active_backup_multi", {
+        name: firstName,
+        others: activeProgressList.length - 1,
+      });
+      activeBackupTitle = activeProgressList
+        .map((p) => `${resolveActiveProfileName(p.profileId)} (${Math.round(p.percent)}%)`)
+        .join(", ");
+    }
+  }
 
   return (
     <Tabs
@@ -1659,7 +1682,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
 
         <div className="status-group">
-          <span>{t("status.active_jobs", { count: activeJobCount })}</span>
+          <span title={activeBackupTitle}>{activeBackupText}</span>
           {optimisticMounts.length > 0 && (
             <>
               <span>{t("status.active_mounts", { count: optimisticMounts.length })}</span>
