@@ -258,3 +258,34 @@ func TestSystemService_StartGDriveOAuthCancelsPreviousRun(t *testing.T) {
 		t.Fatalf("expected second token in rclone.conf, got:\n%s", rawConf)
 	}
 }
+
+func TestProfileService_SaveProfileSeedsSecondaryTargetPassword(t *testing.T) {
+	// Arrange
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.3.0")}
+	secrets := memSecrets{}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
+	ctx := context.Background()
+
+	profile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	if _, err := svc.SaveProfile(ctx, profile, "top-secret-password-123", false); err != nil {
+		t.Fatalf("initial SaveProfile: %v", err)
+	}
+
+	secondary := profile.Targets[0]
+	secondary.ID = "local-2"
+	secondary.Primary = false
+	secondary.PasswordKeyringKey = "kura:profile:work:local-2"
+	secondary.Options = map[string]any{"repo_path": "/mnt/hdd/repo-2"}
+	profile.Targets = append(profile.Targets, secondary)
+
+	// Act
+	if _, err := svc.SaveProfile(ctx, profile, "", false); err != nil {
+		t.Fatalf("secondary SaveProfile: %v", err)
+	}
+
+	// Assert
+	if secrets["kura:profile:work:local-2"] != "top-secret-password-123" {
+		t.Fatalf("expected secondary target password seeded from primary, got %q", secrets["kura:profile:work:local-2"])
+	}
+}

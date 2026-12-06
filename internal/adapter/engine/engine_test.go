@@ -600,3 +600,37 @@ func TestListGDriveRemotes(t *testing.T) {
 		t.Fatalf("unexpected remotes: %v", got)
 	}
 }
+
+func TestBuildResticEnvPreservesDBusSessionAddress(t *testing.T) {
+	// Arrange
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+
+	// Act
+	env := buildResticEnv(port.RepoSpec{URI: "/tmp/repo"})
+
+	// Assert
+	found := false
+	for _, kv := range env {
+		if kv == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected DBUS_SESSION_BUS_ADDRESS in restic env, got %v", env)
+	}
+}
+
+func TestClassifyResticError_RepoNotFound(t *testing.T) {
+	// Arrange & Act
+	errByCode := classifyResticError(nil, 10, "Fatal: repository does not exist", nil)
+	errByMsg := classifyResticError(nil, 1, "Fatal: unable to open config file: Is there a repository at the following location?", nil)
+
+	// Assert
+	if domain.ErrorCode(errByCode) != domain.ErrCodeEngineRepoNotFound {
+		t.Fatalf("expected repo_not_found for exit 10, got %v", errByCode)
+	}
+	if domain.ErrorCode(errByMsg) != domain.ErrCodeEngineRepoNotFound {
+		t.Fatalf("expected repo_not_found for missing repo stderr, got %v", errByMsg)
+	}
+}

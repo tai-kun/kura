@@ -153,6 +153,30 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	if !replaced {
 		cfg.Profiles = append(cfg.Profiles, profile)
 	}
+	if s.secrets != nil {
+		seedPassword := initialPassword
+		if seedPassword == "" {
+			if primary, ok := config.FindPrimaryTarget(profile); ok && primary.PasswordKeyringKey != "" {
+				if primarySecret, getErr := s.secrets.Get(ctx, primary.PasswordKeyringKey); getErr == nil && primarySecret != "" {
+					seedPassword = primarySecret
+				}
+			}
+		}
+		if seedPassword != "" {
+			for _, tgt := range profile.Targets {
+				if tgt.PasswordKeyringKey == "" {
+					continue
+				}
+				if existing, getErr := s.secrets.Get(ctx, tgt.PasswordKeyringKey); getErr == nil && existing != "" {
+					continue
+				}
+				if setErr := s.secrets.Set(ctx, tgt.PasswordKeyringKey, seedPassword); setErr != nil {
+					rollbackSecret()
+					return domain.Profile{}, setErr
+				}
+			}
+		}
+	}
 	if err := s.configStore.Save(ctx, cfg); err != nil {
 		rollbackSecret()
 		return domain.Profile{}, err
