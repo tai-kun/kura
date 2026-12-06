@@ -1637,18 +1637,41 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const renderDiagnostics = () => {
     const h = store.health;
-    const envRows = h
+    const rcloneStatusNode: ReactNode = !h?.rclone.available ? (
+      ui("未検出", "Missing")
+    ) : h.rclone.pqTlsReady ? (
+      t("diagnostics.pq_tls_ready", { go_version: h.rclone.goVersion || "unknown" })
+    ) : (
+      <span className="env-status-error">
+        <span>
+          {t("diagnostics.pq_tls_not_ready", { go_version: h.rclone.goVersion || "unknown" })}
+        </span>
+        <FieldHelp
+          tone="error"
+          buttonLabel={ui(
+            "耐量子暗号通信（PQ-TLS）への対応方法",
+            "How to enable post-quantum TLS (PQ-TLS)",
+          )}
+          title={ui(
+            "耐量子暗号通信（PQ-TLS）に対応するには",
+            "How to enable post-quantum TLS (PQ-TLS)",
+          )}
+          body={ui(
+            "表示されている Go バージョンは、Kura 本体ではなく OS 上の外部コマンド「rclone」をビルドした Go のバージョンです。Go 1.24 以降でビルドされた最新の rclone へ更新すると耐量子ハイブリッド鍵交換（ML-KEM）が有効になります（apt 版などは古い Go でビルドされていることがあります）。",
+            "The Go version shown here is the toolchain used to build the external rclone binary (not Kura itself). Update rclone to a release built with Go 1.24 or newer to enable post-quantum hybrid key exchange (ML-KEM).",
+          )}
+          example={ui(
+            "公式版を導入: curl https://rclone.org/install.sh | sudo bash\n公式版を更新: sudo rclone selfupdate",
+            "Install official rclone: curl https://rclone.org/install.sh | sudo bash\nUpdate official rclone: sudo rclone selfupdate",
+          )}
+        />
+      </span>
+    );
+
+    const envRows: Array<readonly [string, ReactNode]> = h
       ? [
           ["restic", h.restic.available ? h.restic.version : ui("未検出", "Missing")],
-          [
-            "rclone / PQ-TLS",
-            h.rclone.available
-              ? t(
-                  h.rclone.pqTlsReady ? "diagnostics.pq_tls_ready" : "diagnostics.pq_tls_not_ready",
-                  { go_version: h.rclone.goVersion || "unknown" },
-                )
-              : ui("未検出", "Missing"),
-          ],
+          ["rclone / PQ-TLS", rcloneStatusNode],
           [
             "FUSE",
             h.fuse.supported

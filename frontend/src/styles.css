@@ -823,6 +823,22 @@ th {
   background: var(--accent-soft);
   outline: none;
 }
+.help-trigger-error {
+  color: var(--err);
+}
+.help-trigger-error:hover,
+.help-trigger-error:focus-visible {
+  color: var(--err);
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+}
+.env-status-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--err);
+  font-weight: 500;
+}
 .help-body {
   margin: 0;
   font-size: 13px;

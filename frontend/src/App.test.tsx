@@ -133,6 +133,42 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
   });
 
+  it("highlights PQ-TLS not-ready status in error color with remediation help popover", async () => {
+    // Arrange
+    vi.spyOn(kuraApi.system, "healthCheck").mockResolvedValue({
+      healthy: true,
+      os: "linux",
+      arch: "amd64",
+      appVersion: "0.2.3",
+      restic: { available: true, path: "/usr/bin/restic", version: "restic 0.17.3" },
+      rclone: {
+        available: true,
+        path: "/usr/bin/rclone",
+        version: "rclone v1.68.1",
+        goVersion: "go1.23.2",
+        pqTlsReady: false,
+        configPath: "~/.config/kura/rclone.conf",
+      },
+      fuse: { supported: true, available: true, binary: "fusermount3" },
+      schedulerOk: true,
+      schedulerNote: "systemd --user (active)",
+      checkedAt: "2026-12-06T00:00:00Z",
+    });
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    const notReadyText = screen.getByText("耐量子暗号通信に未対応 (go1.23.2)");
+    const helpBtn = screen.getByRole("button", { name: "耐量子暗号通信（PQ-TLS）への対応方法" });
+    fireEvent.click(helpBtn);
+
+    // Assert
+    expect(notReadyText.closest(".env-status-error")).not.toBeNull();
+    expect(helpBtn.className).toContain("help-trigger-error");
+    expect(screen.getByText("耐量子暗号通信（PQ-TLS）に対応するには")).toBeTruthy();
+    expect(screen.getByText(/sudo rclone selfupdate/)).toBeTruthy();
+  });
+
   it("displays app version and opens GitHub repository link via Wails Browser.OpenURL", async () => {
     const openUrl = vi.fn().mockResolvedValue(undefined);
     const prevWails = window.wails;

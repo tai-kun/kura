@@ -6,12 +6,16 @@ interface FieldHelpProps {
   body: string;
   example?: string;
   buttonLabel: string;
+  tone?: "default" | "error";
 }
 
-export function FieldHelp({ title, body, example, buttonLabel }: FieldHelpProps) {
+export function FieldHelp({ title, body, example, buttonLabel, tone = "default" }: FieldHelpProps) {
   return (
     <Popover>
-      <PopoverTrigger className="help-trigger" aria-label={buttonLabel}>
+      <PopoverTrigger
+        className={tone === "error" ? "help-trigger help-trigger-error" : "help-trigger"}
+        aria-label={buttonLabel}
+      >
         <HelpCircleIcon size={16} />
       </PopoverTrigger>
       <PopoverContent
