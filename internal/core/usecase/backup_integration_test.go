@@ -73,7 +73,7 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	}
 
 	rcloneCfg := filepath.Join(dir, "rclone.conf")
-	rcloneConfBody := "[kura-local-remote]\ntype = alias\nremote = " + filepath.ToSlash(dir) + "\n"
+	rcloneConfBody := "[kura-local-base]\ntype = local\n\n[kura-local-remote]\ntype = alias\nremote = kura-local-base:" + filepath.Clean(dir) + "\n"
 	if err := os.WriteFile(rcloneCfg, []byte(rcloneConfBody), 0o600); err != nil {
 		t.Fatalf("write rclone.conf: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	// Act 1: first backup against uninitialized rclone: repository must auto-init and succeed.
 	rec1, err := uc.RunBackup(context.Background(), "integ", "gdrive", domain.TriggerManual)
 	if err != nil {
-		t.Fatalf("first RunBackup failed: %v", err)
+		t.Fatalf("first RunBackup failed: %v (detail=%q, rec=%+v)", err, rec1.DetailLog, rec1)
 	}
 	if rec1.Status != domain.RunStatusSuccess || rec1.SnapshotID == "" {
 		t.Fatalf("unexpected first backup record: %+v", rec1)
@@ -140,7 +140,7 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	}
 	rec2, err := uc.RunBackup(context.Background(), "integ", "gdrive", domain.TriggerManual)
 	if err != nil {
-		t.Fatalf("second RunBackup failed: %v", err)
+		t.Fatalf("second RunBackup failed: %v (detail=%q, rec=%+v)", err, rec2.DetailLog, rec2)
 	}
 	if rec2.Status != domain.RunStatusSuccess || rec2.SnapshotID == "" || rec2.SnapshotID == rec1.SnapshotID {
 		t.Fatalf("unexpected second backup record: %+v", rec2)
