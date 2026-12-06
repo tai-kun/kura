@@ -6,9 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
-	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 	"github.com/tai-kun/kura/internal/core/usecase"
@@ -30,6 +30,7 @@ type App struct {
 	EnvChecker  port.EnvChecker
 	Translator  port.Translator
 	Locale      port.LocaleDetector
+	DataDir     string
 	Build       BuildInfo
 	Stdout      io.Writer
 	Stderr      io.Writer
@@ -71,15 +72,37 @@ func (a *App) runBackup(ctx context.Context, args []string) int {
 	profileID := fs.String("profile", "", "profile ID")
 	targetID := fs.String("target", "", "target ID")
 	trigger := fs.String("trigger", string(domain.TriggerSchedule), "trigger source (manual|schedule)")
+	idemKey := fs.String("idempotency-key", "", "optional idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" {
-		_, _ = fmt.Fprintln(a.Stderr, "error: --profile and --target are required")
+	pID, err := domain.ParseProfileID(*profileID)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 2
+	}
+	tID, err := domain.ParseTargetID(*targetID)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 2
+	}
+	parsedTrigger, err := domain.ParseTriggerSource(*trigger)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 2
 	}
 
-	rec, err := a.Backup.RunBackup(ctx, *profileID, *targetID, domain.TriggerSource(*trigger))
+	var rec domain.RunRecord
+	if strings.TrimSpace(*idemKey) != "" {
+		parsedKey, keyErr := domain.ParseIdempotencyKey(*idemKey)
+		if keyErr != nil {
+			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, keyErr))
+			return 2
+		}
+		rec, err = a.Backup.RunBackupWithKey(ctx, pID.String(), tID.String(), parsedTrigger.Value(), parsedKey.String())
+	} else {
+		rec, err = a.Backup.RunBackup(ctx, pID.String(), tID.String(), parsedTrigger.Value())
+	}
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
@@ -101,15 +124,42 @@ func (a *App) runMaintain(ctx context.Context, args []string) int {
 	targetID := fs.String("target", "", "target ID")
 	mode := fs.String("mode", "", "maintenance mode (prune|check)")
 	trigger := fs.String("trigger", string(domain.TriggerSchedule), "trigger source (manual|schedule)")
+	idemKey := fs.String("idempotency-key", "", "optional idempotency key")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*profileID) == "" || strings.TrimSpace(*targetID) == "" || strings.TrimSpace(*mode) == "" {
-		_, _ = fmt.Fprintln(a.Stderr, "error: --profile, --target, and --mode are required")
+	pID, err := domain.ParseProfileID(*profileID)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 2
+	}
+	tID, err := domain.ParseTargetID(*targetID)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 2
+	}
+	parsedMode, err := domain.ParseMaintenanceMode(*mode)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
+		return 2
+	}
+	parsedTrigger, err := domain.ParseTriggerSource(*trigger)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 2
 	}
 
-	rec, err := a.Backup.RunMaintenance(ctx, *profileID, *targetID, *mode, domain.TriggerSource(*trigger))
+	var rec domain.RunRecord
+	if strings.TrimSpace(*idemKey) != "" {
+		parsedKey, keyErr := domain.ParseIdempotencyKey(*idemKey)
+		if keyErr != nil {
+			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, keyErr))
+			return 2
+		}
+		rec, err = a.Backup.RunMaintenanceWithKey(ctx, pID.String(), tID.String(), parsedMode.String(), parsedTrigger.Value(), parsedKey.String())
+	} else {
+		rec, err = a.Backup.RunMaintenance(ctx, pID.String(), tID.String(), parsedMode.String(), parsedTrigger.Value())
+	}
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
@@ -118,7 +168,7 @@ func (a *App) runMaintain(ctx context.Context, args []string) int {
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
-	_, _ = fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", *mode, rec.Status)
+	_, _ = fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", parsedMode.String(), rec.Status)
 	return 0
 }
 
@@ -129,8 +179,8 @@ func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	trimmedKey := strings.TrimSpace(*key)
-	if err := config.ValidatePasswordKeyringKey(trimmedKey); err != nil {
+	parsedKey, err := domain.ParseKeyringKey(*key)
+	if err != nil {
 		return 2
 	}
 	if a.ConfigStore != nil {
@@ -138,12 +188,12 @@ func (a *App) runPasswordHelper(ctx context.Context, args []string) int {
 		if err != nil {
 			return 1
 		}
-		if !isKeyRegisteredInConfig(cfg, trimmedKey) {
+		if !isKeyRegisteredInConfig(cfg, parsedKey.String()) {
 			return 1
 		}
 	}
 	// Never log anything in password-helper; restic reads stdout verbatim as the repository password.
-	secret, err := a.Secrets.Get(ctx, trimmedKey)
+	secret, err := a.Secrets.Get(ctx, parsedKey.String())
 	if err != nil {
 		return 1
 	}
@@ -172,15 +222,25 @@ func (a *App) runDiag(ctx context.Context, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*outPath) == "" {
-		_, _ = fmt.Fprintln(a.Stderr, "error: --out is required")
+	var protected []string
+	if a.ConfigStore != nil {
+		if cfgPath := strings.TrimSpace(a.ConfigStore.ConfigPath()); cfgPath != "" {
+			protected = append(protected, filepath.Dir(cfgPath))
+		}
+	}
+	if strings.TrimSpace(a.DataDir) != "" {
+		protected = append(protected, a.DataDir)
+	}
+	safeOut, err := domain.ParseSafeDiagnosticZipPath(*outPath, protected...)
+	if err != nil {
+		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 2
 	}
-	if err := a.Diagnostics.ExportDiagnosticZIP(ctx, *outPath, *anonymize); err != nil {
+	if err := a.Diagnostics.ExportDiagnosticZIP(ctx, safeOut.String(), *anonymize); err != nil {
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
-	_, _ = fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", *outPath)
+	_, _ = fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", safeOut.String())
 	return 0
 }
 

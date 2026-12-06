@@ -2,16 +2,17 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/resilience"
 )
 
 type trackedMount struct {
@@ -29,8 +30,10 @@ type RestoreUseCase struct {
 	binaryPath  string
 	mountRoot   string
 	nowFn       func() time.Time
+	breakers    *resilience.KeyedBreakers
+	restoreIdem *resilience.IdempotencyGuard[string]
 
-	mu     sync.Mutex
+	mu     *resilience.OrderedMutex
 	mounts map[string]trackedMount
 }
 
@@ -59,8 +62,31 @@ func NewRestoreUseCase(
 		binaryPath:  binaryPath,
 		mountRoot:   mountRoot,
 		nowFn:       func() time.Time { return time.Now().UTC() },
+		breakers:    resilience.NewKeyedBreakers(3, 60*time.Second),
+		restoreIdem: resilience.NewIdempotencyGuard[string](256),
+		mu:          resilience.NewOrderedMutex(resilience.RankMount, "restore.mounts"),
 		mounts:      make(map[string]trackedMount),
 	}
+}
+
+// OrderedLocks returns all production OrderedMutex locks owned by RestoreUseCase in ascending rank order.
+func (u *RestoreUseCase) OrderedLocks() []*resilience.OrderedMutex {
+	return []*resilience.OrderedMutex{
+		u.restoreIdem.OrderedLock(),
+		u.mu,
+		u.breakers.OrderedLock(),
+	}
+}
+
+func (u *RestoreUseCase) executeWithBreaker(spec port.RepoSpec, fn func() error) error {
+	breaker := u.breakers.Get(spec.URI)
+	err := breaker.ExecuteClassified(fn, func(callErr error) bool {
+		return callErr != nil && !errors.Is(callErr, context.Canceled) && domain.ErrorCode(callErr) != domain.ErrCodeCanceled
+	})
+	if errors.Is(err, resilience.ErrCircuitOpen) {
+		return domain.WrapCodedError(domain.ErrCodeCircuitOpen, err, map[string]any{"repo": spec.URI})
+	}
+	return err
 }
 
 func (u *RestoreUseCase) resolveTargetRepo(ctx context.Context, profileID, targetID string) (domain.TargetConfig, port.RepoSpec, error) {
@@ -78,7 +104,7 @@ func (u *RestoreUseCase) resolveTargetRepo(ctx context.Context, profileID, targe
 	}
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.TargetConfig{}, port.RepoSpec{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return domain.TargetConfig{}, port.RepoSpec{}, domain.ProviderNotFoundError(target.Type)
 	}
 	spec, err := provider.ResolveRepo(ctx, target)
 	return target, spec, err
@@ -94,7 +120,13 @@ func (u *RestoreUseCase) ListSnapshots(ctx context.Context, profileID, targetID 
 	if err != nil {
 		return nil, err
 	}
-	return u.engine.Snapshots(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), []string{"profile:" + profileID})
+	var out []domain.SnapshotInfo
+	err = u.executeWithBreaker(spec, func() error {
+		var callErr error
+		out, callErr = u.engine.Snapshots(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), []string{"profile:" + profileID})
+		return callErr
+	})
+	return out, err
 }
 
 // ListFiles lists files inside a snapshot for tree browsing.
@@ -103,7 +135,13 @@ func (u *RestoreUseCase) ListFiles(ctx context.Context, profileID, targetID, sna
 	if err != nil {
 		return nil, err
 	}
-	return u.engine.ListFiles(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), snapshotID)
+	var out []domain.FileEntry
+	err = u.executeWithBreaker(spec, func() error {
+		var callErr error
+		out, callErr = u.engine.ListFiles(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), snapshotID)
+		return callErr
+	})
+	return out, err
 }
 
 // DiffSnapshots compares two snapshots and returns added, modified, and removed entries.
@@ -112,7 +150,33 @@ func (u *RestoreUseCase) DiffSnapshots(ctx context.Context, profileID, targetID,
 	if err != nil {
 		return nil, err
 	}
-	return u.engine.Diff(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), fromID, toID)
+	var out []domain.DiffEntry
+	err = u.executeWithBreaker(spec, func() error {
+		var callErr error
+		out, callErr = u.engine.Diff(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), fromID, toID)
+		return callErr
+	})
+	return out, err
+}
+
+// RestoreFilesWithKey guarantees idempotency for restore operations sharing the same non-empty key.
+func (u *RestoreUseCase) RestoreFilesWithKey(
+	ctx context.Context,
+	profileID, targetID, snapshotID, destDir string,
+	includePaths []string,
+	overwrite bool,
+	idempotencyKey string,
+) (string, error) {
+	if idempotencyKey == "" {
+		return u.RestoreFiles(ctx, profileID, targetID, snapshotID, destDir, includePaths, overwrite)
+	}
+	key, err := domain.ParseIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return "", err
+	}
+	return u.restoreIdem.Do(ctx, key.String(), func(callCtx context.Context) (string, error) {
+		return u.RestoreFiles(callCtx, profileID, targetID, snapshotID, destDir, includePaths, overwrite)
+	})
 }
 
 // RestoreFiles restores selected items non-destructively by default (into an atomic 0700 restored_<timestamp>-* dir).
@@ -132,7 +196,7 @@ func (u *RestoreUseCase) RestoreFiles(
 		return "", err
 	}
 	if err := os.MkdirAll(safeDest.String(), 0o700); err != nil {
-		return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return "", domain.IOError(err, err.Error())
 	}
 
 	now := u.nowFn()
@@ -141,11 +205,11 @@ func (u *RestoreUseCase) RestoreFiles(
 		prefix := fmt.Sprintf("restored_%s-", now.Format("20060102_150405"))
 		created, err := os.MkdirTemp(safeDest.String(), prefix)
 		if err != nil {
-			return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+			return "", domain.IOError(err, err.Error())
 		}
 		if err := os.Chmod(created, 0o700); err != nil {
 			_ = os.Remove(created)
-			return "", domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+			return "", domain.IOError(err, err.Error())
 		}
 		actualDest = created
 	}
@@ -161,13 +225,15 @@ func (u *RestoreUseCase) RestoreFiles(
 		SnapshotID:    snapshotID,
 	}
 
-	err = u.engine.Restore(ctx, spec, domain.RestoreRequest{
-		PasswordCmd: u.passwordCmd(target.PasswordKeyringKey),
-		SnapshotID:  snapshotID,
-		TargetDir:   actualDest,
-		Include:     includePaths,
-		Overwrite:   overwrite,
-	}, nil)
+	err = u.executeWithBreaker(spec, func() error {
+		return u.engine.Restore(ctx, spec, domain.RestoreRequest{
+			PasswordCmd: u.passwordCmd(target.PasswordKeyringKey),
+			SnapshotID:  snapshotID,
+			TargetDir:   actualDest,
+			Include:     includePaths,
+			Overwrite:   overwrite,
+		}, nil)
+	})
 
 	finished := u.nowFn()
 	rec.FinishedAt = &finished
@@ -200,28 +266,33 @@ func (u *RestoreUseCase) MountSnapshot(ctx context.Context, profileID, targetID 
 	}
 
 	if err := os.MkdirAll(u.mountRoot, 0o700); err != nil {
-		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return domain.ActiveMount{}, domain.IOError(err, err.Error())
 	}
 	rootInfo, lerr := os.Lstat(u.mountRoot)
 	if lerr != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
-		return domain.ActiveMount{}, domain.NewCodedError(domain.ErrCodeIO, map[string]any{"detail": "mount root is not a secure directory"})
+		return domain.ActiveMount{}, domain.IOError(nil, "mount root is not a secure directory")
 	}
 	if oerr := verifyMountRootOwnership(rootInfo); oerr != nil {
-		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, oerr, map[string]any{"detail": oerr.Error()})
+		return domain.ActiveMount{}, domain.IOError(oerr, oerr.Error())
 	}
 
 	now := u.nowFn()
 	mountID := fmt.Sprintf("mount-%s-%s-%d", pID.String(), tID.String(), now.UnixNano())
 	mountDir, err := os.MkdirTemp(u.mountRoot, "mount-*")
 	if err != nil {
-		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return domain.ActiveMount{}, domain.IOError(err, err.Error())
 	}
 	if err := os.Chmod(mountDir, 0o700); err != nil {
 		_ = os.Remove(mountDir)
-		return domain.ActiveMount{}, domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return domain.ActiveMount{}, domain.IOError(err, err.Error())
 	}
 
-	unmountFn, err := u.engine.Mount(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), mountDir)
+	var unmountFn func() error
+	err = u.executeWithBreaker(spec, func() error {
+		var callErr error
+		unmountFn, callErr = u.engine.Mount(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), mountDir)
+		return callErr
+	})
 	if err != nil {
 		_ = os.Remove(mountDir)
 		return domain.ActiveMount{}, err

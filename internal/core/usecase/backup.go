@@ -8,7 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
@@ -18,7 +18,11 @@ import (
 	"github.com/tai-kun/kura/internal/core/scanner"
 )
 
-const maxIdempotentEntries = 256
+const (
+	maxIdempotentEntries = 256
+	progressSinkCapacity = 64
+	progressSendTimeout  = 50 * time.Millisecond
+)
 
 // BackupUseCase coordinates backups, dry-runs, auto-unlock, retries, and cancellation.
 type BackupUseCase struct {
@@ -39,14 +43,15 @@ type BackupUseCase struct {
 	sleepFn      func(ctx context.Context, d time.Duration) error
 
 	breakers     *resilience.KeyedBreakers
-	idemFlight   resilience.FlightGroup[domain.RunRecord]
+	backupIdem   *resilience.IdempotencyGuard[domain.RunRecord]
+	maintIdem    *resilience.IdempotencyGuard[domain.RunRecord]
 	maxRetryTime time.Duration
 
-	mu              sync.Mutex
-	activeRuns      map[string]context.CancelFunc
-	activeTargets   map[string]struct{}
-	idempotentRes   map[string]domain.RunRecord
-	idempotentOrder []string
+	targetMu      *resilience.OrderedMutex
+	activeTargets map[string]struct{}
+
+	runMu      *resilience.OrderedMutex
+	activeRuns map[string]context.CancelFunc
 }
 
 // BackupDeps groups dependencies injected into BackupUseCase.
@@ -93,25 +98,39 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		nowFn:         func() time.Time { return time.Now().UTC() },
 		sleepFn:       sleepWithContext,
 		breakers:      resilience.NewKeyedBreakers(3, 60*time.Second),
+		backupIdem:    resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
+		maintIdem:     resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
 		maxRetryTime:  15 * time.Minute,
-		activeRuns:    make(map[string]context.CancelFunc),
+		targetMu:      resilience.NewOrderedMutex(resilience.RankTarget, "backup.targets"),
 		activeTargets: make(map[string]struct{}),
-		idempotentRes: make(map[string]domain.RunRecord),
+		runMu:         resilience.NewOrderedMutex(resilience.RankRun, "backup.runs"),
+		activeRuns:    make(map[string]context.CancelFunc),
+	}
+}
+
+// OrderedLocks returns all production OrderedMutex locks owned by BackupUseCase in ascending rank order.
+func (u *BackupUseCase) OrderedLocks() []*resilience.OrderedMutex {
+	return []*resilience.OrderedMutex{
+		u.targetMu,
+		u.runMu,
+		u.backupIdem.OrderedLock(),
+		u.maintIdem.OrderedLock(),
+		u.breakers.OrderedLock(),
 	}
 }
 
 // ActiveJobCount returns the number of currently executing backup/maintenance runs.
 func (u *BackupUseCase) ActiveJobCount() int {
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.runMu.Lock()
+	defer u.runMu.Unlock()
 	return len(u.activeRuns)
 }
 
 // CancelRun cancels a running backup or maintenance job by runID.
 func (u *BackupUseCase) CancelRun(runID string) bool {
-	u.mu.Lock()
+	u.runMu.Lock()
 	cancel, ok := u.activeRuns[runID]
-	u.mu.Unlock()
+	u.runMu.Unlock()
 	if ok {
 		cancel()
 	}
@@ -120,14 +139,14 @@ func (u *BackupUseCase) CancelRun(runID string) bool {
 
 func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
-	u.mu.Lock()
+	u.runMu.Lock()
 	u.activeRuns[runID] = cancel
-	u.mu.Unlock()
+	u.runMu.Unlock()
 	return runCtx, func() {
 		cancel()
-		u.mu.Lock()
+		u.runMu.Lock()
 		delete(u.activeRuns, runID)
-		u.mu.Unlock()
+		u.runMu.Unlock()
 	}
 }
 
@@ -136,36 +155,12 @@ func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetI
 	if idempotencyKey == "" {
 		return u.RunBackup(ctx, profileID, targetID, trigger)
 	}
-	u.mu.Lock()
-	if prev, ok := u.idempotentRes[idempotencyKey]; ok {
-		u.mu.Unlock()
-		return prev, nil
+	key, err := domain.ParseIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return domain.RunRecord{}, err
 	}
-	u.mu.Unlock()
-
-	return u.idemFlight.Do(ctx, idempotencyKey, func(callCtx context.Context) (domain.RunRecord, error) {
-		u.mu.Lock()
-		if prev, ok := u.idempotentRes[idempotencyKey]; ok {
-			u.mu.Unlock()
-			return prev, nil
-		}
-		u.mu.Unlock()
-
-		rec, err := u.RunBackup(callCtx, profileID, targetID, trigger)
-		if err == nil {
-			u.mu.Lock()
-			if _, exists := u.idempotentRes[idempotencyKey]; !exists {
-				if len(u.idempotentOrder) >= maxIdempotentEntries {
-					evict := u.idempotentOrder[0]
-					u.idempotentOrder = u.idempotentOrder[1:]
-					delete(u.idempotentRes, evict)
-				}
-				u.idempotentOrder = append(u.idempotentOrder, idempotencyKey)
-			}
-			u.idempotentRes[idempotencyKey] = rec
-			u.mu.Unlock()
-		}
-		return rec, err
+	return u.backupIdem.Do(ctx, key.String(), func(callCtx context.Context) (domain.RunRecord, error) {
+		return u.RunBackup(callCtx, profileID, targetID, trigger)
 	})
 }
 
@@ -178,6 +173,9 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	profile, err := config.FindProfile(cfg, profileID)
 	if err != nil {
 		return domain.RunRecord{}, err
+	}
+	if !profile.Enabled {
+		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeProfileDisabled, map[string]any{"profile_id": profileID})
 	}
 	target, err := config.ResolveTarget(profile, targetID)
 	if err != nil {
@@ -192,7 +190,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return domain.RunRecord{}, domain.ProviderNotFoundError(target.Type)
 	}
 
 	startedAt := u.nowFn()
@@ -265,6 +263,13 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	passwordCmd := u.passwordCommand(target.PasswordKeyringKey)
 	tags := []string{"profile:" + profile.ID}
 
+	var progressSink *resilience.BackpressureSink[domain.Progress]
+	var droppedProgress atomic.Int64
+	if u.events != nil {
+		progressSink = resilience.NewBackpressureSink(progressSinkCapacity, progressSendTimeout, u.events.EmitBackupProgress)
+		defer progressSink.Close()
+	}
+
 	var backupRes domain.BackupResult
 	err = u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
 		var callErr error
@@ -277,13 +282,19 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 			p.RunID = runID
 			p.ProfileID = profileID
 			p.TargetID = targetID
-			if u.events != nil {
-				u.events.EmitBackupProgress(p)
+			if progressSink != nil {
+				if sendErr := progressSink.Send(attemptCtx, p); sendErr != nil {
+					droppedProgress.Add(1)
+				}
 			}
 		})
 		return callErr
 	})
 	if err != nil {
+		if dropped := droppedProgress.Load(); dropped > 0 {
+			appendDetailLog(&rec, err.Error())
+			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+		}
 		status := domain.RunStatusFailed
 		if domain.ErrorCode(err) == domain.ErrCodeCanceled || errors.Is(err, context.Canceled) {
 			status = domain.RunStatusCanceled
@@ -299,9 +310,14 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.BytesProcessed = backupRes.BytesProcessed
 	rec.SkippedCount += backupRes.SkippedCount
 	rec.DetailLog = backupRes.DetailLog
+	if dropped := droppedProgress.Load(); dropped > 0 {
+		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+	}
 
+	var forgetRes domain.ForgetResult
 	forgetErr := u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
-		_, callErr := u.engine.Forget(attemptCtx, spec, domain.ForgetRequest{
+		var callErr error
+		forgetRes, callErr = u.engine.Forget(attemptCtx, spec, domain.ForgetRequest{
 			PasswordCmd: passwordCmd,
 			Tags:        tags,
 			Retention:   target.Retention,
@@ -314,10 +330,26 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	}
 
 	finalStatus := domain.RunStatusSuccess
+	if forgetRes.GuardTriggered {
+		finalStatus = domain.RunStatusWarning
+		rec.ErrorCode = domain.ErrCodeMinKeepGuard
+		appendDetailLog(&rec, "min_keep_guard triggered: retention forget skipped to preserve minimum snapshots")
+	}
 	if rec.SkippedCount > 0 {
 		finalStatus = domain.RunStatusWarning
 	}
 	return u.finishRun(ctx, cfg, rec, finalStatus, nil)
+}
+
+func appendDetailLog(rec *domain.RunRecord, msg string) {
+	if msg == "" {
+		return
+	}
+	if rec.DetailLog == "" {
+		rec.DetailLog = msg
+		return
+	}
+	rec.DetailLog += "\n" + msg
 }
 
 // DryRunScan evaluates file selection rules for a target without invoking restic.
@@ -353,7 +385,7 @@ func (u *BackupUseCase) DryRunForget(ctx context.Context, profileID, targetID st
 	}
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.ForgetResult{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return domain.ForgetResult{}, domain.ProviderNotFoundError(target.Type)
 	}
 	spec, err := provider.ResolveRepo(ctx, target)
 	if err != nil {
@@ -383,7 +415,7 @@ func (u *BackupUseCase) ManualUnlock(ctx context.Context, profileID, targetID st
 	}
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return domain.ProviderNotFoundError(target.Type)
 	}
 	spec, err := provider.ResolveRepo(ctx, target)
 	if err != nil {
@@ -421,6 +453,9 @@ func (u *BackupUseCase) executeWithRecovery(
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
+	if maxAttempts > domain.MaxRetryMaxAttempts {
+		maxAttempts = domain.MaxRetryMaxAttempts
+	}
 	baseDelay := time.Duration(recCfg.RetryInitialDelaySec) * time.Second
 	if baseDelay <= 0 {
 		baseDelay = 5 * time.Second
@@ -430,6 +465,9 @@ func (u *BackupUseCase) executeWithRecovery(
 	deadline := u.nowFn().Add(u.maxRetryTime)
 	unlockedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return domain.WrapCodedError(domain.ErrCodeCanceled, err, nil)
+		}
 		if u.maxRetryTime > 0 && u.nowFn().After(deadline) {
 			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
 		}
@@ -599,10 +637,29 @@ func (u *BackupUseCase) passwordCommand(keyringKey string) []string {
 }
 
 func computeBackoff(base time.Duration, attempt int) time.Duration {
-	const maxBackoff = 5 * time.Minute
-	mult := math.Pow(2, float64(attempt))
-	d := time.Duration(float64(base) * mult)
-	if d > maxBackoff {
+	const (
+		maxBackoff       = 5 * time.Minute
+		maxBackoffExp    = 20
+		defaultBaseDelay = time.Second
+	)
+	if base <= 0 {
+		base = defaultBaseDelay
+	}
+	if base > maxBackoff {
+		base = maxBackoff
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > maxBackoffExp {
+		attempt = maxBackoffExp
+	}
+	scaled := float64(base) * math.Pow(2, float64(attempt))
+	d := maxBackoff
+	if !math.IsInf(scaled, 0) && !math.IsNaN(scaled) && scaled < float64(maxBackoff) {
+		d = time.Duration(scaled)
+	}
+	if d <= 0 || d > maxBackoff {
 		d = maxBackoff
 	}
 	jitter := time.Duration(rand.Float64() * float64(d) * 0.25) //nolint:gosec // non-cryptographic retry backoff jitter
@@ -650,8 +707,8 @@ func writeEmbeddedProfileSnapshot(profile domain.Profile, codec ProfileCodec) (s
 }
 
 func (u *BackupUseCase) acquireInProcessTarget(key string) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.targetMu.Lock()
+	defer u.targetMu.Unlock()
 	if _, exists := u.activeTargets[key]; exists {
 		return false
 	}
@@ -660,7 +717,7 @@ func (u *BackupUseCase) acquireInProcessTarget(key string) bool {
 }
 
 func (u *BackupUseCase) releaseInProcessTarget(key string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.targetMu.Lock()
+	defer u.targetMu.Unlock()
 	delete(u.activeTargets, key)
 }

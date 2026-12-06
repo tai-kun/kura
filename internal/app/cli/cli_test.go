@@ -4,9 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"github.com/tai-kun/kura/internal/adapter/destination"
+	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/usecase"
 )
 
 type stubSecrets map[string]string
@@ -21,18 +27,57 @@ func (s stubSecrets) Get(_ context.Context, key string) (string, error) {
 func (s stubSecrets) Set(context.Context, string, string) error { return nil }
 func (s stubSecrets) Delete(context.Context, string) error      { return nil }
 
-type stubConfigStore struct{}
+type stubConfigStore struct {
+	cfg  domain.AppConfig
+	path string
+}
 
-func (stubConfigStore) Load(context.Context) (domain.AppConfig, error) {
-	return domain.AppConfig{}, nil
+func (s stubConfigStore) Load(context.Context) (domain.AppConfig, error) {
+	return s.cfg, nil
 }
 func (stubConfigStore) Save(context.Context, domain.AppConfig) error { return nil }
-func (stubConfigStore) ConfigPath() string                           { return "" }
+func (s stubConfigStore) ConfigPath() string                         { return s.path }
 
 type stubEnvChecker struct{ healthy bool }
 
 func (c stubEnvChecker) Check(_ context.Context, _ domain.AppConfig, ver string) domain.EnvHealth {
 	return domain.EnvHealth{Healthy: c.healthy, AppVersion: ver, OS: "linux", Arch: "amd64"}
+}
+
+type stubBackupEngine struct {
+	backupCalls atomic.Int32
+}
+
+func (e *stubBackupEngine) Init(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *stubBackupEngine) Backup(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
+	e.backupCalls.Add(1)
+	return domain.BackupResult{SnapshotID: "abcdef12", FilesNew: 1}, nil
+}
+func (e *stubBackupEngine) Snapshots(context.Context, port.RepoSpec, []string, []string) ([]domain.SnapshotInfo, error) {
+	return nil, nil
+}
+func (e *stubBackupEngine) Forget(context.Context, port.RepoSpec, domain.ForgetRequest) (domain.ForgetResult, error) {
+	return domain.ForgetResult{}, nil
+}
+func (e *stubBackupEngine) Prune(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *stubBackupEngine) Check(context.Context, port.RepoSpec, domain.CheckRequest) (domain.CheckResult, error) {
+	return domain.CheckResult{Passed: true}, nil
+}
+func (e *stubBackupEngine) ListLocks(context.Context, port.RepoSpec, []string) ([]domain.LockInfo, error) {
+	return nil, nil
+}
+func (e *stubBackupEngine) Unlock(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *stubBackupEngine) ListFiles(context.Context, port.RepoSpec, []string, string) ([]domain.FileEntry, error) {
+	return nil, nil
+}
+func (e *stubBackupEngine) Diff(context.Context, port.RepoSpec, []string, string, string) ([]domain.DiffEntry, error) {
+	return nil, nil
+}
+func (e *stubBackupEngine) Restore(context.Context, port.RepoSpec, domain.RestoreRequest, func(domain.Progress)) error {
+	return nil
+}
+func (e *stubBackupEngine) Mount(context.Context, port.RepoSpec, []string, string) (func() error, error) {
+	return func() error { return nil }, nil
 }
 
 func TestCLI_PasswordHelperPrintsExactSecretWithoutLogging(t *testing.T) {
@@ -110,5 +155,58 @@ func TestCLI_PasswordHelperRejectsInvalidAndUnregisteredKeys(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("expected no secret leaked on stdout, got %q", stdout.String())
+	}
+}
+
+func TestCLI_ParsesFlagsAndEnforcesIdempotencyAndProtectedDiagDir(t *testing.T) {
+	// Arrange
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	srcDir := t.TempDir()
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	cfg := config.DefaultAppConfig("0.1.0")
+	cfg.Profiles = []domain.Profile{
+		config.NewLocalFirstProfile("work", "Work", []string{srcDir}, repoDir, "", ""),
+	}
+	cfgStore := stubConfigStore{cfg: cfg, path: filepath.Join(cfgDir, "config.toml")}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	eng := &stubBackupEngine{}
+	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
+		ConfigStore: cfgStore,
+		Registry:    reg,
+		Engine:      eng,
+	})
+	diagUC := usecase.NewDiagnosticsUseCase(cfgStore, nil, stubEnvChecker{healthy: true}, "", "0.1.0")
+
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Backup:      backupUC,
+		Diagnostics: diagUC,
+		ConfigStore: cfgStore,
+		DataDir:     dataDir,
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+	}
+
+	// Act
+	codeBadTrigger := app.Execute(context.Background(), []string{"run", "--profile", "work", "--target", "local", "--trigger", "invalid"})
+	codeBadMode := app.Execute(context.Background(), []string{"maintain", "--profile", "work", "--target", "local", "--mode", "destroy"})
+	codeProtectedDiag := app.Execute(context.Background(), []string{"diag", "--out", filepath.Join(cfgDir, "diag.zip")})
+	codeProtectedDataDiag := app.Execute(context.Background(), []string{"diag", "--out", filepath.Join(dataDir, "diag.zip")})
+	codeIdem1 := app.Execute(context.Background(), []string{"run", "--profile", "work", "--target", "local", "--trigger", "manual", "--idempotency-key", "cli-key-1"})
+	codeIdem2 := app.Execute(context.Background(), []string{"run", "--profile", "work", "--target", "local", "--trigger", "manual", "--idempotency-key", "cli-key-1"})
+
+	// Assert
+	if codeBadTrigger != 2 {
+		t.Fatalf("expected exit 2 for invalid --trigger, got %d", codeBadTrigger)
+	}
+	if codeBadMode != 2 {
+		t.Fatalf("expected exit 2 for invalid --mode, got %d", codeBadMode)
+	}
+	if codeProtectedDiag != 2 || codeProtectedDataDiag != 2 {
+		t.Fatalf("expected exit 2 for diag --out in protected dirs, got cfg=%d data=%d", codeProtectedDiag, codeProtectedDataDiag)
+	}
+	if codeIdem1 != 0 || codeIdem2 != 0 || eng.backupCalls.Load() != 1 {
+		t.Fatalf("expected CLI --idempotency-key deduplication, codes=%d/%d calls=%d", codeIdem1, codeIdem2, eng.backupCalls.Load())
 	}
 }

@@ -15,20 +15,27 @@ type cursorAdvancer interface {
 	AdvanceCursor(ctx context.Context, key string, computeNext func(prev string) string) (string, error)
 }
 
+// RunMaintenanceWithKey guarantees idempotency for maintenance runs sharing the same non-empty key.
+func (u *BackupUseCase) RunMaintenanceWithKey(ctx context.Context, profileID, targetID, mode string, trigger domain.TriggerSource, idempotencyKey string) (domain.RunRecord, error) {
+	if idempotencyKey == "" {
+		return u.RunMaintenance(ctx, profileID, targetID, mode, trigger)
+	}
+	key, err := domain.ParseIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	return u.maintIdem.Do(ctx, key.String(), func(callCtx context.Context) (domain.RunRecord, error) {
+		return u.RunMaintenance(callCtx, profileID, targetID, mode, trigger)
+	})
+}
+
 // RunMaintenance executes decoupled prune or rotating-subset check operations.
 func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID, mode string, trigger domain.TriggerSource) (domain.RunRecord, error) {
-	var op domain.RunOperation
-	switch mode {
-	case "prune":
-		op = domain.RunOpPrune
-	case "check":
-		op = domain.RunOpCheck
-	default:
-		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "mode",
-			"reason": "must be prune or check",
-		})
+	parsedMode, err := domain.ParseMaintenanceMode(mode)
+	if err != nil {
+		return domain.RunRecord{}, err
 	}
+	op := parsedMode.Operation()
 
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
@@ -38,9 +45,15 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
+	if !profile.Enabled {
+		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeProfileDisabled, map[string]any{"profile_id": profileID})
+	}
 	target, err := config.ResolveTarget(profile, targetID)
 	if err != nil {
 		return domain.RunRecord{}, err
+	}
+	if !target.Enabled {
+		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeTargetDisabled, map[string]any{"target_id": targetID})
 	}
 	if op == domain.RunOpPrune {
 		if err := config.EnsureWritable(target); err != nil {
@@ -50,11 +63,11 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 
 	provider, ok := u.registry.Get(target.Type)
 	if !ok {
-		return domain.RunRecord{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": target.Type})
+		return domain.RunRecord{}, domain.ProviderNotFoundError(target.Type)
 	}
 
 	startedAt := u.nowFn()
-	runID := fmt.Sprintf("%s-%s-%s-%d", mode, profileID, targetID, startedAt.UnixNano())
+	runID := fmt.Sprintf("%s-%s-%s-%d", parsedMode.String(), profileID, targetID, startedAt.UnixNano())
 	rec := domain.RunRecord{
 		ID:            runID,
 		ProfileID:     profileID,

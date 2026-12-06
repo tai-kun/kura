@@ -2,10 +2,9 @@ package wailsapp
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/adapter/engine"
@@ -16,6 +15,15 @@ import (
 	"github.com/tai-kun/kura/internal/core/port"
 	"github.com/tai-kun/kura/internal/core/resilience"
 	"github.com/tai-kun/kura/internal/core/usecase"
+)
+
+const (
+	snapshotSWRTTL       = 30 * time.Second
+	snapshotSWRStaleTTL  = 2 * time.Minute
+	immutableCacheTTL    = 24 * time.Hour
+	healthSWRTTL         = 5 * time.Minute
+	healthSWRStaleTTL    = 15 * time.Minute
+	defaultCacheCapacity = 256
 )
 
 // Services bundles the 5 Wails v3 services exposed to the React frontend.
@@ -29,14 +37,17 @@ type Services struct {
 
 // ProfileService exposes profile CRUD, dry-run previews, TOML import/export, and existing repo attachment.
 type ProfileService struct {
-	configStore port.ConfigStore
-	registry    port.DestinationRegistry
-	scheduler   port.Scheduler
-	backup      *usecase.BackupUseCase
-	migration   *usecase.MigrationUseCase
-	secrets     port.SecretStore
-	engine      port.SnapshotEngine
-	binaryPath  string
+	configStore        port.ConfigStore
+	registry           port.DestinationRegistry
+	scheduler          port.Scheduler
+	backup             *usecase.BackupUseCase
+	migration          *usecase.MigrationUseCase
+	secrets            port.SecretStore
+	engine             port.SnapshotEngine
+	binaryPath         string
+	dryRunScanFlight   resilience.FlightGroup[*domain.DryRunScanResult]
+	dryRunForgetFlight resilience.FlightGroup[domain.ForgetResult]
+	onProfileMutated   func(profileID string)
 }
 
 // NewProfileService creates a ProfileService.
@@ -62,6 +73,11 @@ func NewProfileService(
 	}
 }
 
+// SetOnProfileMutated registers a callback invoked after profile mutations to invalidate dependent caches.
+func (s *ProfileService) SetOnProfileMutated(fn func(profileID string)) {
+	s.onProfileMutated = fn
+}
+
 func (s *ProfileService) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
@@ -77,39 +93,34 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	if initialPassword != "" {
 		pwLen := utf8.RuneCountInString(initialPassword)
 		if len(initialPassword) > config.MaxPasswordLength || (initRepo && pwLen < config.MinPasswordLength) {
-			return domain.Profile{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "password",
-				"reason": "password must be at least 12 characters for new repositories and within maximum length",
-			})
+			return domain.Profile{}, domain.InvalidField("password", "password must be at least 12 characters for new repositories and within maximum length")
 		}
 	}
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
 		return domain.Profile{}, err
 	}
-	existingProfile := false
-	for i := range cfg.Profiles {
-		if cfg.Profiles[i].ID == profile.ID {
-			existingProfile = true
-			break
-		}
-	}
-
+	rollbackSecret := func() {}
 	if initialPassword != "" {
 		if primary, ok := config.FindPrimaryTarget(profile); ok && primary.PasswordKeyringKey != "" {
-			if err := s.secrets.Set(ctx, primary.PasswordKeyringKey, initialPassword); err != nil {
+			keyToRollback := primary.PasswordKeyringKey
+			prevSecret, prevErr := s.secrets.Get(ctx, keyToRollback)
+			hadPrevSecret := prevErr == nil && prevSecret != ""
+			if err := s.secrets.Set(ctx, keyToRollback, initialPassword); err != nil {
 				return domain.Profile{}, err
 			}
-			rollbackSecret := func() {
-				if !existingProfile {
-					_ = s.secrets.Delete(ctx, primary.PasswordKeyringKey)
+			rollbackSecret = func() {
+				if hadPrevSecret {
+					_ = s.secrets.Set(ctx, keyToRollback, prevSecret)
+					return
 				}
+				_ = s.secrets.Delete(ctx, keyToRollback)
 			}
 			if initRepo {
 				provider, ok := s.registry.Get(primary.Type)
 				if !ok {
 					rollbackSecret()
-					return domain.Profile{}, domain.NewCodedError(domain.ErrCodeProviderNotFound, map[string]any{"type": primary.Type})
+					return domain.Profile{}, domain.ProviderNotFoundError(primary.Type)
 				}
 				spec, err := provider.ResolveRepo(ctx, primary)
 				if err != nil {
@@ -142,7 +153,11 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 		cfg.Profiles = append(cfg.Profiles, profile)
 	}
 	if err := s.configStore.Save(ctx, cfg); err != nil {
+		rollbackSecret()
 		return domain.Profile{}, err
+	}
+	if s.onProfileMutated != nil {
+		s.onProfileMutated(profile.ID)
 	}
 	if s.scheduler != nil {
 		_ = s.scheduler.Sync(ctx, config.BuildScheduleJobs(cfg, s.binaryPath))
@@ -151,6 +166,10 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 }
 
 func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) error {
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return err
+	}
 	cfg, err := s.configStore.Load(ctx)
 	if err != nil {
 		return err
@@ -158,7 +177,7 @@ func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) er
 	var removedTargets []domain.TargetConfig
 	next := make([]domain.Profile, 0, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
-		if p.ID != profileID {
+		if p.ID != pID.String() {
 			next = append(next, p)
 		} else {
 			removedTargets = append(removedTargets, p.Targets...)
@@ -167,6 +186,9 @@ func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) er
 	cfg.Profiles = next
 	if err := s.configStore.Save(ctx, cfg); err != nil {
 		return err
+	}
+	if s.onProfileMutated != nil {
+		s.onProfileMutated(pID.String())
 	}
 	if s.secrets != nil {
 		for _, t := range removedTargets {
@@ -182,15 +204,41 @@ func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) er
 }
 
 func (s *ProfileService) DryRunScan(ctx context.Context, profileID, targetID string) (*domain.DryRunScanResult, error) {
-	return s.backup.DryRunScan(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return nil, err
+	}
+	key := pID.String() + ":" + tID.String()
+	return s.dryRunScanFlight.Do(ctx, key, func(callCtx context.Context) (*domain.DryRunScanResult, error) {
+		return s.backup.DryRunScan(callCtx, pID.String(), tID.String())
+	})
 }
 
 func (s *ProfileService) DryRunForget(ctx context.Context, profileID, targetID string) (domain.ForgetResult, error) {
-	return s.backup.DryRunForget(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.ForgetResult{}, err
+	}
+	key := pID.String() + ":" + tID.String()
+	return s.dryRunForgetFlight.Do(ctx, key, func(callCtx context.Context) (domain.ForgetResult, error) {
+		return s.backup.DryRunForget(callCtx, pID.String(), tID.String())
+	})
 }
 
 func (s *ProfileService) ExportProfileTOML(ctx context.Context, profileID string) (string, error) {
-	return s.migration.ExportProfileTOML(ctx, profileID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return "", err
+	}
+	return s.migration.ExportProfileTOML(ctx, pID.String())
 }
 
 func (s *ProfileService) PreviewImportTOML(tomlText string) (domain.ImportPreview, error) {
@@ -202,13 +250,18 @@ func (s *ProfileService) ImportProfileTOML(ctx context.Context, tomlText string,
 }
 
 func (s *ProfileService) ConnectExistingRepo(ctx context.Context, profileID, profileName string, target domain.TargetConfig, password string) (domain.Profile, error) {
-	return s.migration.ConnectExistingRepo(ctx, profileID, profileName, target, password)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.Profile{}, err
+	}
+	return s.migration.ConnectExistingRepo(ctx, pID.String(), profileName, target, password)
 }
 
 // BackupService exposes manual backup execution, cancellation, maintenance, manual unlock, and history queries.
 type BackupService struct {
-	backup  *usecase.BackupUseCase
-	history port.HistoryStore
+	backup             *usecase.BackupUseCase
+	history            port.HistoryStore
+	onSnapshotsChanged func(profileID, targetID string)
 }
 
 // NewBackupService creates a BackupService.
@@ -216,8 +269,42 @@ func NewBackupService(backup *usecase.BackupUseCase, history port.HistoryStore) 
 	return &BackupService{backup: backup, history: history}
 }
 
+// SetOnSnapshotsChanged registers a callback invoked after backup or maintenance mutations.
+func (s *BackupService) SetOnSnapshotsChanged(fn func(profileID, targetID string)) {
+	s.onSnapshotsChanged = fn
+}
+
 func (s *BackupService) RunNow(ctx context.Context, profileID, targetID string) (domain.RunRecord, error) {
-	return s.backup.RunBackup(ctx, profileID, targetID, domain.TriggerManual)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	rec, err := s.backup.RunBackup(ctx, pID.String(), tID.String(), domain.TriggerManual)
+	if s.onSnapshotsChanged != nil {
+		s.onSnapshotsChanged(pID.String(), tID.String())
+	}
+	return rec, err
+}
+
+// RunNowWithKey triggers a manual backup with client-supplied idempotency key deduplication.
+func (s *BackupService) RunNowWithKey(ctx context.Context, profileID, targetID, idempotencyKey string) (domain.RunRecord, error) {
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	rec, err := s.backup.RunBackupWithKey(ctx, pID.String(), tID.String(), domain.TriggerManual, idempotencyKey)
+	if s.onSnapshotsChanged != nil {
+		s.onSnapshotsChanged(pID.String(), tID.String())
+	}
+	return rec, err
 }
 
 func (s *BackupService) CancelRun(runID string) bool {
@@ -225,11 +312,56 @@ func (s *BackupService) CancelRun(runID string) bool {
 }
 
 func (s *BackupService) RunMaintenance(ctx context.Context, profileID, targetID, mode string) (domain.RunRecord, error) {
-	return s.backup.RunMaintenance(ctx, profileID, targetID, mode, domain.TriggerManual)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	parsedMode, err := domain.ParseMaintenanceMode(mode)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	rec, err := s.backup.RunMaintenance(ctx, pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual)
+	if s.onSnapshotsChanged != nil {
+		s.onSnapshotsChanged(pID.String(), tID.String())
+	}
+	return rec, err
+}
+
+// RunMaintenanceWithKey executes a maintenance job with client-supplied idempotency key deduplication.
+func (s *BackupService) RunMaintenanceWithKey(ctx context.Context, profileID, targetID, mode, idempotencyKey string) (domain.RunRecord, error) {
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	parsedMode, err := domain.ParseMaintenanceMode(mode)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	rec, err := s.backup.RunMaintenanceWithKey(ctx, pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual, idempotencyKey)
+	if s.onSnapshotsChanged != nil {
+		s.onSnapshotsChanged(pID.String(), tID.String())
+	}
+	return rec, err
 }
 
 func (s *BackupService) UnlockManual(ctx context.Context, profileID, targetID string) error {
-	return s.backup.ManualUnlock(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return err
+	}
+	return s.backup.ManualUnlock(ctx, pID.String(), tID.String())
 }
 
 func (s *BackupService) ListRuns(ctx context.Context, filter domain.RunFilter) ([]domain.RunRecord, error) {
@@ -238,35 +370,143 @@ func (s *BackupService) ListRuns(ctx context.Context, filter domain.RunFilter) (
 
 // RestoreService exposes snapshot listing, file browsing, diffing, restore, and FUSE mounting.
 type RestoreService struct {
-	restore        *usecase.RestoreUseCase
-	snapshotFlight resilience.FlightGroup[[]domain.SnapshotInfo]
+	restore       *usecase.RestoreUseCase
+	snapshotCache *resilience.SWRCache[[]domain.SnapshotInfo]
+	filesCache    *resilience.SWRCache[[]domain.FileEntry]
+	diffCache     *resilience.SWRCache[[]domain.DiffEntry]
 }
 
 // NewRestoreService creates a RestoreService.
 func NewRestoreService(restore *usecase.RestoreUseCase) *RestoreService {
-	return &RestoreService{restore: restore}
+	return &RestoreService{
+		restore:       restore,
+		snapshotCache: resilience.NewSWRCache[[]domain.SnapshotInfo](snapshotSWRTTL, snapshotSWRStaleTTL, defaultCacheCapacity),
+		filesCache:    resilience.NewSWRCache[[]domain.FileEntry](immutableCacheTTL, 0, defaultCacheCapacity),
+		diffCache:     resilience.NewSWRCache[[]domain.DiffEntry](immutableCacheTTL, 0, defaultCacheCapacity),
+	}
+}
+
+// InvalidateSnapshots invalidates cached snapshot listings for a profile target (or entire profile when targetID is empty).
+func (s *RestoreService) InvalidateSnapshots(profileID, targetID string) {
+	if s.snapshotCache == nil {
+		return
+	}
+	if targetID == "" {
+		s.snapshotCache.InvalidatePrefix(profileID + ":")
+		return
+	}
+	s.snapshotCache.Invalidate(profileID + ":" + targetID)
 }
 
 func (s *RestoreService) ListSnapshots(ctx context.Context, profileID, targetID string) ([]domain.SnapshotInfo, error) {
-	return s.snapshotFlight.Do(ctx, profileID+":"+targetID, func(callCtx context.Context) ([]domain.SnapshotInfo, error) {
-		return s.restore.ListSnapshots(callCtx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return nil, err
+	}
+	key := pID.String() + ":" + tID.String()
+	if s.snapshotCache == nil {
+		return s.restore.ListSnapshots(ctx, pID.String(), tID.String())
+	}
+	return s.snapshotCache.Get(ctx, key, func(callCtx context.Context) ([]domain.SnapshotInfo, error) {
+		return s.restore.ListSnapshots(callCtx, pID.String(), tID.String())
 	})
 }
 
 func (s *RestoreService) ListFiles(ctx context.Context, profileID, targetID, snapshotID string) ([]domain.FileEntry, error) {
-	return s.restore.ListFiles(ctx, profileID, targetID, snapshotID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return nil, err
+	}
+	sID, err := domain.ParseSnapshotID(snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	if s.filesCache == nil || sID.String() == "latest" {
+		return s.restore.ListFiles(ctx, pID.String(), tID.String(), sID.String())
+	}
+	key := pID.String() + ":" + tID.String() + ":" + sID.String()
+	return s.filesCache.Get(ctx, key, func(callCtx context.Context) ([]domain.FileEntry, error) {
+		return s.restore.ListFiles(callCtx, pID.String(), tID.String(), sID.String())
+	})
 }
 
 func (s *RestoreService) DiffSnapshots(ctx context.Context, profileID, targetID, fromID, toID string) ([]domain.DiffEntry, error) {
-	return s.restore.DiffSnapshots(ctx, profileID, targetID, fromID, toID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return nil, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return nil, err
+	}
+	fID, err := domain.ParseSnapshotID(fromID)
+	if err != nil {
+		return nil, err
+	}
+	toSnapID, err := domain.ParseSnapshotID(toID)
+	if err != nil {
+		return nil, err
+	}
+	if s.diffCache == nil || fID.String() == "latest" || toSnapID.String() == "latest" {
+		return s.restore.DiffSnapshots(ctx, pID.String(), tID.String(), fID.String(), toSnapID.String())
+	}
+	key := pID.String() + ":" + tID.String() + ":" + fID.String() + ".." + toSnapID.String()
+	return s.diffCache.Get(ctx, key, func(callCtx context.Context) ([]domain.DiffEntry, error) {
+		return s.restore.DiffSnapshots(callCtx, pID.String(), tID.String(), fID.String(), toSnapID.String())
+	})
 }
 
 func (s *RestoreService) RestoreFiles(ctx context.Context, profileID, targetID, snapshotID, destDir string, includePaths []string, overwrite bool) (string, error) {
-	return s.restore.RestoreFiles(ctx, profileID, targetID, snapshotID, destDir, includePaths, overwrite)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return "", err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return "", err
+	}
+	sID, err := domain.ParseSnapshotID(snapshotID)
+	if err != nil {
+		return "", err
+	}
+	return s.restore.RestoreFiles(ctx, pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite)
+}
+
+// RestoreFilesWithKey executes a restore operation with client-supplied idempotency key deduplication.
+func (s *RestoreService) RestoreFilesWithKey(ctx context.Context, profileID, targetID, snapshotID, destDir string, includePaths []string, overwrite bool, idempotencyKey string) (string, error) {
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return "", err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return "", err
+	}
+	sID, err := domain.ParseSnapshotID(snapshotID)
+	if err != nil {
+		return "", err
+	}
+	return s.restore.RestoreFilesWithKey(ctx, pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite, idempotencyKey)
 }
 
 func (s *RestoreService) MountSnapshot(ctx context.Context, profileID, targetID string) (domain.ActiveMount, error) {
-	return s.restore.MountSnapshot(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.ActiveMount{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.ActiveMount{}, err
+	}
+	return s.restore.MountSnapshot(ctx, pID.String(), tID.String())
 }
 
 func (s *RestoreService) UnmountSnapshot(mountID string) error {
@@ -293,7 +533,7 @@ type SystemService struct {
 	rcloneConfigPath string
 	dataDir          string
 	appVersion       string
-	healthFlight     resilience.FlightGroup[domain.EnvHealth]
+	healthCache      *resilience.SWRCache[domain.EnvHealth]
 }
 
 // SetDataDir configures the application data directory protected from diagnostic archive overwrites.
@@ -323,17 +563,22 @@ func NewSystemService(
 		locale:           locale,
 		rcloneConfigPath: rcloneConfigPath,
 		appVersion:       appVersion,
+		healthCache:      resilience.NewSWRCache[domain.EnvHealth](healthSWRTTL, healthSWRStaleTTL, 4),
 	}
 }
 
 func (s *SystemService) HealthCheck(ctx context.Context) (domain.EnvHealth, error) {
-	return s.healthFlight.Do(ctx, "health", func(callCtx context.Context) (domain.EnvHealth, error) {
+	fetch := func(callCtx context.Context) (domain.EnvHealth, error) {
 		cfg, err := s.configStore.Load(callCtx)
 		if err != nil {
 			return domain.EnvHealth{}, err
 		}
 		return s.envChecker.Check(callCtx, cfg, s.appVersion), nil
-	})
+	}
+	if s.healthCache == nil {
+		return fetch(ctx)
+	}
+	return s.healthCache.Get(ctx, "health", fetch)
 }
 
 func (s *SystemService) GetSettings(ctx context.Context) (domain.AppConfig, error) {
@@ -347,21 +592,32 @@ func (s *SystemService) SaveSettings(ctx context.Context, cfg domain.AppConfig) 
 	}
 	if (cfg.Binaries.ResticPath != "" && cfg.Binaries.ResticPath != current.Binaries.ResticPath) ||
 		(cfg.Binaries.RclonePath != "" && cfg.Binaries.RclonePath != current.Binaries.RclonePath) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "binaries",
-			"reason": "modifying executable binary paths via IPC is not permitted",
-		})
+		return domain.InvalidField("binaries", "modifying executable binary paths via IPC is not permitted")
 	}
 	cfg.Binaries = current.Binaries
 	cfg.Profiles = current.Profiles
 	if err := config.ValidateConfig(cfg, s.registry); err != nil {
 		return err
 	}
-	return s.configStore.Save(ctx, cfg)
+	if err := s.configStore.Save(ctx, cfg); err != nil {
+		return err
+	}
+	if s.healthCache != nil {
+		s.healthCache.Invalidate("health")
+	}
+	return nil
 }
 
 func (s *SystemService) GetRecoverySheet(ctx context.Context, profileID, targetID string) (domain.RecoverySheet, error) {
-	return s.migration.BuildRecoverySheet(ctx, profileID, targetID)
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return domain.RecoverySheet{}, err
+	}
+	tID, err := domain.ParseTargetID(targetID)
+	if err != nil {
+		return domain.RecoverySheet{}, err
+	}
+	return s.migration.BuildRecoverySheet(ctx, pID.String(), tID.String())
 }
 
 func (s *SystemService) ExportDiagnosticZip(ctx context.Context, outPath string, anonymizePaths bool) error {
@@ -373,67 +629,11 @@ func (s *SystemService) ExportDiagnosticZip(ctx context.Context, outPath string,
 }
 
 func validateDiagnosticZipPath(rawPath, configPath, dataDir string) (string, error) {
-	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" {
-		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "out_path",
-			"reason": "diagnostic output path must be an absolute .zip path",
-		})
+	safePath, err := domain.ParseSafeDiagnosticZipPath(rawPath, dirIfNonEmpty(configPath), dataDir)
+	if err != nil {
+		return "", err
 	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "out_path",
-				"reason": "diagnostic output path contains control characters",
-			})
-		}
-	}
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "out_path",
-				"reason": "failed to resolve home directory",
-			})
-		}
-		if trimmed == "~" {
-			trimmed = home
-		} else {
-			trimmed = filepath.Join(home, trimmed[2:])
-		}
-	}
-	if !filepath.IsAbs(trimmed) {
-		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "out_path",
-			"reason": "diagnostic output path must be an absolute .zip path",
-		})
-	}
-	cleaned := filepath.Clean(trimmed)
-	if !strings.EqualFold(filepath.Ext(cleaned), ".zip") {
-		return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "out_path",
-			"reason": "diagnostic output file must have .zip extension",
-		})
-	}
-	if info, err := os.Lstat(cleaned); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", domain.NewCodedError(domain.ErrCodeIO, map[string]any{
-			"detail": "refusing to overwrite symbolic link",
-		})
-	}
-	resolvedOut := resolveDiagPathPrefix(cleaned)
-	for _, protected := range []string{dirIfNonEmpty(configPath), dataDir} {
-		if protected == "" {
-			continue
-		}
-		resolvedProtected := resolveDiagPathPrefix(protected)
-		if isWithinDir(resolvedProtected, resolvedOut) {
-			return "", domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "out_path",
-				"reason": "refusing to write diagnostic archive inside application config or data directory",
-			})
-		}
-	}
-	return resolvedOut, nil
+	return safePath.String(), nil
 }
 
 func dirIfNonEmpty(filePath string) string {
@@ -441,38 +641,6 @@ func dirIfNonEmpty(filePath string) string {
 		return ""
 	}
 	return filepath.Dir(filePath)
-}
-
-func resolveDiagPathPrefix(p string) string {
-	cleaned := filepath.Clean(p)
-	cur := cleaned
-	suffix := make([]string, 0)
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(suffix) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, suffix[i])
-			}
-			return filepath.Clean(resolved)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned
-		}
-		suffix = append(suffix, filepath.Base(cur))
-		cur = parent
-	}
-}
-
-func isWithinDir(dir, candidate string) bool {
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		dir = strings.ToLower(dir)
-		candidate = strings.ToLower(candidate)
-	}
-	rel, err := filepath.Rel(dir, candidate)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func (s *SystemService) GetPresetFolders(_ context.Context) []domain.PresetFolder {
@@ -493,14 +661,18 @@ func (s *SystemService) StartGDriveOAuth(ctx context.Context, remoteName, client
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(remoteName) == "" {
+		remoteName = "kura-gdrive"
+	}
+	parsedRemote, err := domain.ParseRcloneRemoteName(remoteName)
+	if err != nil {
+		return err
+	}
 	token, err := engine.StartGDriveOAuth(ctx, cfg.Binaries.RclonePath, s.rcloneConfigPath, clientID, clientSecret)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(remoteName) == "" {
-		remoteName = "kura-gdrive"
-	}
-	return engine.WriteGDriveRemote(s.rcloneConfigPath, remoteName, token, clientID, clientSecret)
+	return engine.WriteGDriveRemote(s.rcloneConfigPath, parsedRemote.String(), token, clientID, clientSecret)
 }
 
 // UpdateService exposes update status, manual check, version skipping, and verified self-upgrade.
