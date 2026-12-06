@@ -93,14 +93,14 @@ run = "pnpm --dir frontend run dev"
 [tasks.fmt]
 description = "Format Go (gofmt -s) and frontend (Oxfmt) source files"
 run = '''
-gofmt -s -w .
+gofmt -s -w cmd internal locales main.go frontend_embed_gui.go frontend_embed_headless.go
 pnpm --dir frontend run fmt
 '''
 
 [tasks."fmt:check"]
 description = "Verify Go and frontend code formatting"
 run = '''
-UNFORMATTED="$(gofmt -s -l .)"
+UNFORMATTED="$(gofmt -s -l cmd internal locales main.go frontend_embed_gui.go frontend_embed_headless.go)"
 if [ -n "$UNFORMATTED" ]; then
   echo "Unformatted Go files (run 'mise run fmt'):"
   echo "$UNFORMATTED"

@@ -1,10 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { createDefaultProfile, kuraApi } from "./api/kura";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { VirtualList } from "./components/VirtualList";
-import { resetKuraStoreForTest } from "./state/kuraStore";
+import {
+  refreshKuraData,
+  resetKuraStoreForTest,
+  setStoreProfiles,
+  setStoreUpdateStatus,
+} from "./state/kuraStore";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   resetKuraStoreForTest();
 });
@@ -47,7 +55,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     await act(async () => {
       fireEvent.change(themeSelect, { target: { value: "system" } });
     });
-    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(["light", "dark"]).toContain(document.documentElement.dataset.theme);
 
     // Act: switch language via select
     const langSelect = screen.getByLabelText("言語");
@@ -71,7 +79,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     fireEvent.click(screen.getByRole("button", { name: "設定の名前のヘルプ" }));
     expect(screen.getByText("設定の名前とは")).toBeTruthy();
 
-    // Act: Move to Step 2 (Target folders, exclusions, .gitignore, priority disclosure)
+    // Act: Move to Step 2
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     expect(screen.getByText("よく使われるフォルダーから選択")).toBeTruthy();
     expect(screen.getByText("ドキュメント")).toBeTruthy();
@@ -81,24 +89,48 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText(/除外パターンを入力/)).toBeTruthy();
     expect(screen.getByText(".gitignore のルールに従う")).toBeTruthy();
 
-    // Act: Move to Step 3 (Destination + optional mount check)
+    // Act: Move to Step 3
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     expect(screen.getByText("バックアップの保存先フォルダーパスを入力")).toBeTruthy();
     expect(screen.getByText(/接続確認パス/)).toBeTruthy();
   });
 
-  it("supports progressive disclosure in History & Diagnostics filters", async () => {
+  it("supports progressive disclosure in History & Diagnostics filters and expandable run rows", async () => {
     // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "run-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "failed",
+        startedAt: "2026-12-06T01:00:00Z",
+        filesNew: 3,
+        filesChanged: 2,
+        filesUnmodified: 10,
+        bytesAdded: 2048,
+        bytesProcessed: 4096,
+        skippedCount: 1,
+        errorCode: "error.engine.failed",
+        detailLog: "disk full on /mnt/backup",
+      },
+    ]);
     await renderApp();
-    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
 
     // Act
-    const filterTrigger = screen.getByRole("button", { name: /絞り込み/ });
-    fireEvent.click(filterTrigger);
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    fireEvent.click(screen.getByRole("button", { name: /絞り込み/ }));
 
-    // Assert
+    // Assert filter controls + resolved profile/provider label + expandable detail log
     expect(screen.getByLabelText("Filter status")).toBeTruthy();
     expect(screen.getByLabelText("Filter operation")).toBeTruthy();
+    const rowBtn = screen.getByRole("button", { name: /仕事用 \/ パソコン・外付けドライブ/ });
+    fireEvent.click(rowBtn);
+    expect(screen.getByText("error.engine.failed")).toBeTruthy();
+    expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
   });
 
   it("displays app version and opens GitHub repository link via Wails Browser.OpenURL", async () => {
@@ -122,13 +154,238 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
   });
 });
 
-describe("VirtualList (virtualization & layout thrashing prevention)", () => {
-  it("renders only visible window DOM nodes for 5,000 log rows", () => {
+function Explode(): never {
+  throw new Error("Simulated render crash");
+}
+
+describe("Graceful Degradation & ErrorBoundary", () => {
+  it("shows error with Retry instead of onboarding when profile.list fails on empty state", async () => {
     // Arrange
-    const items = Array.from({ length: 5000 }, (_, i) => ({ id: `row-${i}`, label: `Log #${i}` }));
+    vi.spyOn(kuraApi.profile, "list").mockRejectedValueOnce(new Error("RPC unreachable"));
+
+    // Act
+    await renderApp();
+
+    // Assert
+    expect(screen.getByRole("alert").textContent).toContain(
+      "バックアップ設定を読み込めませんでした",
+    );
+    expect(screen.queryByText("まだバックアップ設定がありません")).toBeNull();
+    expect(screen.getByRole("button", { name: "再試行" })).toBeTruthy();
+  });
+
+  it("renders ErrorBoundary fallback with offline emergency recovery guide on crash", () => {
+    // Arrange
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     // Act
     render(
+      <ErrorBoundary onReset={() => {}}>
+        <Explode />
+      </ErrorBoundary>,
+    );
+
+    // Assert
+    expect(screen.getByRole("alert").textContent).toContain("Simulated render crash");
+    expect(screen.getByText("オフライン緊急復元ガイド")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "再読み込み" })).toBeTruthy();
+    consoleSpy.mockRestore();
+  });
+});
+
+describe("Optimistic UI rollback & Restore SWR cache", () => {
+  it("preserves draftProfile edits when saving a profile fails", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.profile, "save").mockRejectedValueOnce(new Error("save failed"));
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
+    const editTriggers = screen.getAllByRole("button", { name: /詳細設定を編集/ });
+    const firstTrigger = editTriggers[0];
+    if (!firstTrigger) {
+      throw new Error("Expected edit settings trigger");
+    }
+    fireEvent.click(firstTrigger);
+    const repoInput = screen.getByDisplayValue("~/Backups/work");
+    fireEvent.change(repoInput, { target: { value: "~/Backups/work-edited" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "この保存先の設定を保存" }));
+    });
+
+    // Assert: draft is preserved and error alert is shown
+    expect(screen.getByRole("alert").textContent).toContain("save failed");
+    expect(screen.getByDisplayValue("~/Backups/work-edited")).toBeTruthy();
+  });
+
+  it("hides update badge optimistically on SkipVersion and rolls back on failure", async () => {
+    // Arrange
+    await renderApp();
+    await act(async () => {
+      setStoreUpdateStatus({
+        currentVersion: "0.1.0",
+        available: true,
+        skipped: false,
+        checkEnabled: true,
+        canSelfUpgrade: true,
+        installMode: "user_binary",
+        release: {
+          version: "v0.9.0",
+          releaseUrl: "https://github.com/tai-kun/kura/releases/tag/v0.9.0",
+          releaseNotes: "notes",
+          publishedAt: "2026-12-06T00:00:00Z",
+        },
+      });
+    });
+    vi.spyOn(kuraApi.update, "skipVersion").mockRejectedValueOnce(new Error("skip failed"));
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: /v0.9.0/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "このバージョンをスキップ" }));
+    });
+
+    // Assert: error shown and badge rolled back
+    expect(screen.getByRole("alert").textContent).toContain("skip failed");
+    expect(screen.getByRole("button", { name: /v0.9.0/ })).toBeTruthy();
+  });
+
+  it("rolls back optimistic profile deletion when profile.remove fails", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.profile, "remove").mockRejectedValueOnce(new Error("delete failed"));
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
+    fireEvent.click(screen.getByRole("button", { name: "設定を削除" }));
+    const dialog = screen.getByRole("alertdialog");
+    const confirmBtn = Array.from(dialog.querySelectorAll("button")).at(-1);
+    if (!confirmBtn) {
+      throw new Error("Expected confirm delete button");
+    }
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+    });
+
+    // Assert: error shown and deleted profile restored
+    expect(screen.getByRole("alert").textContent).toContain("delete failed");
+    expect(screen.getAllByText("仕事用").length).toBeGreaterThan(0);
+  });
+
+  it("rolls back optimistic destination toggle when profile.save fails", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.profile, "save").mockRejectedValueOnce(new Error("toggle failed"));
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
+    const switches = screen.getAllByRole("switch");
+    const enableSwitch = switches[0];
+    if (!enableSwitch) {
+      throw new Error("Expected destination enable switch");
+    }
+    expect(enableSwitch.getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      fireEvent.click(enableSwitch);
+    });
+
+    // Assert: error shown and switch rolled back to false
+    expect(screen.getByRole("alert").textContent).toContain("toggle failed");
+    expect(screen.getAllByRole("switch")[0]?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("passes an idempotency key when starting a manual backup", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    const runSpy = vi.spyOn(kuraApi.backup, "runNow").mockResolvedValueOnce({
+      id: "run-idem-1",
+      profileId: "work",
+      targetId: "local",
+      operation: "backup",
+      triggerSource: "manual",
+      status: "success",
+      startedAt: "2026-12-06T01:00:00Z",
+      filesNew: 1,
+      filesChanged: 0,
+      filesUnmodified: 0,
+      bytesAdded: 128,
+      bytesProcessed: 128,
+      skippedCount: 0,
+    });
+    await renderApp();
+
+    // Act
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /今すぐバックアップ/ }));
+    });
+
+    // Assert
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    const [profileId, targetId, idempotencyKey] = runSpy.mock.calls[0] ?? [];
+    expect(profileId).toBe("work");
+    expect(targetId).toBe("local");
+    expect(typeof idempotencyKey).toBe("string");
+    expect(idempotencyKey?.startsWith("backup:work:local:")).toBe(true);
+  });
+
+  it("caches snapshots in memory and reveals Restore diff and overwrite options via progressive disclosure", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([prof]);
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    const listSnaps = vi.spyOn(kuraApi.restore, "listSnapshots").mockResolvedValue([
+      {
+        id: "snap-1",
+        shortId: "aaaa1111",
+        time: "2026-12-06T00:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 1024,
+      },
+    ]);
+    await renderApp();
+    await act(async () => {
+      await refreshKuraData();
+    });
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /復元・比較/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /過去の履歴を読み込む/ }));
+    });
+
+    // Assert
+    expect(listSnaps).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("aaaa1111")).toBeTruthy();
+    const diffTrigger = screen.getByRole("button", { name: /2つの履歴の違いを見る/ });
+    expect(diffTrigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(diffTrigger);
+    expect(screen.getByLabelText("Compare snapshot")).toBeTruthy();
+    const advTrigger = screen.getByRole("button", { name: /高度な復元オプション/ });
+    expect(advTrigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(advTrigger);
+    expect(screen.getByText("元の場所へ上書き復元")).toBeTruthy();
+  });
+});
+
+describe("VirtualList (virtualization & layout thrashing prevention)", () => {
+  it("renders only visible window DOM nodes for 5,000 log rows and cancels rAF on unmount", () => {
+    // Arrange
+    const cancelSpy = vi.spyOn(globalThis, "cancelAnimationFrame");
+    const rafSpy = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(42);
+    const items = Array.from({ length: 5000 }, (_, i) => ({ id: `row-${i}`, label: `Log #${i}` }));
+
+    // Act
+    const { unmount } = render(
       <VirtualList
         items={items}
         itemHeight={32}
@@ -140,9 +397,48 @@ describe("VirtualList (virtualization & layout thrashing prevention)", () => {
       />,
     );
     const rendered = screen.getAllByRole("listitem");
+    fireEvent.scroll(screen.getByRole("list", { name: "Large log list" }));
+    unmount();
 
-    // Assert (guard against vacuously true empty list)
+    // Assert
     expect(rendered.length).toBeGreaterThan(0);
     expect(rendered.length).toBeLessThan(25);
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(cancelSpy).toHaveBeenCalledWith(42);
+  });
+
+  it("keeps ref callback stable across re-renders without canceling pending rAF until unmount", () => {
+    // Arrange
+    const cancelSpy = vi.spyOn(globalThis, "cancelAnimationFrame");
+    vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(77);
+    const items = Array.from({ length: 100 }, (_, i) => ({ id: `r-${i}`, label: `Row ${i}` }));
+
+    // Act
+    const { rerender, unmount } = render(
+      <VirtualList
+        items={items}
+        itemHeight={32}
+        viewportHeight={160}
+        ariaLabel="Stable ref list"
+        getKey={(item) => item.id}
+        renderItem={(item) => <span>{item.label}</span>}
+      />,
+    );
+    fireEvent.scroll(screen.getByRole("list", { name: "Stable ref list" }));
+    rerender(
+      <VirtualList
+        items={items.slice(0, 80)}
+        itemHeight={32}
+        viewportHeight={160}
+        ariaLabel="Stable ref list"
+        getKey={(item) => item.id}
+        renderItem={(item) => <span>{item.label}</span>}
+      />,
+    );
+
+    // Assert: re-render does not cancel rAF; unmount does
+    expect(cancelSpy).not.toHaveBeenCalled();
+    unmount();
+    expect(cancelSpy).toHaveBeenCalledWith(77);
   });
 });

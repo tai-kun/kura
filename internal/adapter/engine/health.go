@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -36,8 +37,22 @@ func (c *DefaultEnvChecker) Check(ctx context.Context, cfg domain.AppConfig, app
 		rclonePath = "rclone"
 	}
 
-	resticStatus := checkBinary(ctx, resticPath, "version")
-	rcloneBin := checkBinary(ctx, rclonePath, "version")
+	var (
+		resticStatus domain.BinaryStatus
+		rcloneBin    domain.BinaryStatus
+		wg           sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		resticStatus = checkBinary(ctx, resticPath, "version")
+	}()
+	go func() {
+		defer wg.Done()
+		rcloneBin = checkBinary(ctx, rclonePath, "version")
+	}()
+	wg.Wait()
+
 	rcloneVer, goVer, pqReady := ParseRcloneVersion(rcloneBin.Version, os.Getenv("GODEBUG"))
 	if rcloneVer != "" {
 		rcloneBin.Version = rcloneVer

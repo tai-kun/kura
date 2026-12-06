@@ -3,6 +3,8 @@ package scanner_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -391,5 +393,103 @@ func TestScanner_ExpandsLeadingTildePath(t *testing.T) {
 	}
 	if len(res.IncludedFiles) != 1 || res.IncludedFiles[0] != filePath {
 		t.Fatalf("expected [%q], got %v", filePath, res.IncludedFiles)
+	}
+}
+
+func TestScan_MaxDepthLimit(t *testing.T) {
+	// Arrange
+	root := t.TempDir()
+	cur := root
+	for i := range 260 {
+		cur = filepath.Join(cur, fmt.Sprintf("d%d", i%10))
+	}
+	if err := os.MkdirAll(cur, 0o755); err != nil {
+		t.Fatalf("mkdir deep tree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cur, "deep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write deep.txt: %v", err)
+	}
+	sc := scanner.New()
+
+	// Act
+	res, err := sc.Scan(context.Background(), domain.SelectionConfig{
+		Paths:         []string{root},
+		IncludeGitDir: true,
+	})
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.SkippedPaths) == 0 {
+		t.Fatalf("expected paths beyond maxScanDepth to be recorded in SkippedPaths")
+	}
+	if len(res.IncludedFiles) != 0 {
+		t.Fatalf("expected deep.txt beyond maxScanDepth to be skipped, got %v", res.IncludedFiles)
+	}
+}
+
+func TestScan_PropertyBasedPatternInvariants(t *testing.T) {
+	// Arrange
+	rng := rand.New(rand.NewPCG(7, 99))
+	patterns := []string{
+		"*.log", "!keep.log", "*.tmp", "build/", "/root.txt",
+		"docs/*.md", "a/**/z.txt", "cache/**", "item?.txt",
+		"char_[ab].txt", "neg_[!0-9].txt", "*.min.js",
+	}
+	files := []string{
+		"app.log", "keep.log", "temp.tmp", "build/out.bin", "root.txt",
+		"sub/root.txt", "docs/a.md", "docs/sub/b.md", "a/x/z.txt",
+		"cache/item.dat", "item1.txt", "char_a.txt", "neg_x.txt",
+		"bundle.min.js", "sub/.env", "main.go",
+	}
+
+	sc := scanner.New()
+	var trialsChecked, includeOverrides int
+
+	// Act & Assert
+	for trial := range 30 {
+		root := t.TempDir()
+		nRules := 3 + rng.IntN(7)
+		chosen := make([]string, nRules)
+		for i := range nRules {
+			chosen[i] = patterns[rng.IntN(len(patterns))]
+		}
+		writeFile(t, root, ".gitignore", strings.Join(chosen, "\n"))
+		for _, f := range files {
+			writeFile(t, root, f, "payload")
+		}
+
+		res, err := sc.Scan(context.Background(), domain.SelectionConfig{
+			Paths:            []string{root},
+			RespectGitignore: true,
+			IncludeGitDir:    true,
+			Include:          []string{"**/.env"},
+			Exclude:          []string{"*.tmp"},
+		})
+		if err != nil {
+			t.Fatalf("trial %d Scan failed: %v", trial, err)
+		}
+		trialsChecked++
+
+		got := relPaths(t, root, res.IncludedFiles)
+		seen := make(map[string]bool, len(got))
+		for _, p := range got {
+			if seen[p] {
+				t.Fatalf("trial %d duplicate included file %q", trial, p)
+			}
+			seen[p] = true
+			if strings.HasSuffix(p, ".tmp") {
+				t.Fatalf("trial %d excluded .tmp file was included: %q", trial, p)
+			}
+		}
+		if !seen["sub/.env"] {
+			t.Fatalf("trial %d Tier 1 include **/.env must always be included", trial)
+		}
+		includeOverrides++
+	}
+
+	if trialsChecked != 30 || includeOverrides != 30 {
+		t.Fatalf("unexpected trial counts: checked=%d overrides=%d", trialsChecked, includeOverrides)
 	}
 }

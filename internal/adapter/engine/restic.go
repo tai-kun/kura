@@ -60,11 +60,7 @@ func (e *ResticEngine) SetRuntimeDir(dir string) {
 
 // Init initializes a new restic repository.
 func (e *ResticEngine) Init(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
-	args, err := e.commandArgs(spec, passwordCmd, "init", "--json")
-	if err != nil {
-		return err
-	}
-	_, _, err = e.run(ctx, spec, args)
+	_, _, err := e.runSubcommand(ctx, spec, passwordCmd, "init", "--json")
 	return err
 }
 
@@ -75,19 +71,13 @@ func (e *ResticEngine) Backup(
 	req domain.BackupRequest,
 	onProgress func(domain.Progress),
 ) (domain.BackupResult, error) {
-	// Use a 0600 temp file with --files-from-raw (NUL-delimited) to prevent newline injection and ARG_MAX limits.
 	filesPath, cleanup, err := writeFilesList(e.runtimeDir, req.Files)
 	if err != nil {
 		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
 	}
 	defer cleanup()
 
-	subArgs := []string{"backup", "--json", "--files-from-raw=" + filesPath}
-	for _, tag := range req.Tags {
-		if tag != "" {
-			subArgs = append(subArgs, "--tag="+tag)
-		}
-	}
+	subArgs := appendTagArgs([]string{"backup", "--json", "--files-from-raw=" + filesPath}, req.Tags)
 	if req.UploadLimitKiB > 0 {
 		subArgs = append(subArgs, "--limit-upload="+strconv.Itoa(req.UploadLimitKiB))
 	}
@@ -101,7 +91,6 @@ func (e *ResticEngine) Backup(
 
 	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
 	cmd.Env = buildResticEnv(spec)
-
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
@@ -117,15 +106,14 @@ func (e *ResticEngine) Backup(
 		res       domain.BackupResult
 		detailLog strings.Builder
 	)
-
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		ev, parseErr := parseBackupNDJSONLine(line)
+		ev, parseErr := parseBackupNDJSONBytes(line)
 		if parseErr != nil {
 			continue
 		}
@@ -156,9 +144,8 @@ func (e *ResticEngine) Backup(
 		if detailLog.Len() > 0 {
 			detailLog.WriteByte('\n')
 		}
-		rem := maxDetailLogBytes - detailLog.Len()
 		s := strings.TrimSpace(stderrBuf.String())
-		if len(s) > rem {
+		if rem := maxDetailLogBytes - detailLog.Len(); len(s) > rem {
 			s = s[:rem]
 		}
 		detailLog.WriteString(s)
@@ -186,18 +173,7 @@ func (e *ResticEngine) Snapshots(
 	passwordCmd []string,
 	tags []string,
 ) ([]domain.SnapshotInfo, error) {
-	subArgs := []string{"snapshots", "--json"}
-	for _, tag := range tags {
-		if tag != "" {
-			subArgs = append(subArgs, "--tag="+tag)
-		}
-	}
-	args, err := e.commandArgs(spec, passwordCmd, subArgs...)
-	if err != nil {
-		return nil, err
-	}
-
-	stdout, _, err := e.run(ctx, spec, args)
+	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, appendTagArgs([]string{"snapshots", "--json"}, tags)...)
 	if err != nil {
 		return nil, err
 	}
@@ -211,49 +187,39 @@ func (e *ResticEngine) Forget(
 	req domain.ForgetRequest,
 ) (domain.ForgetResult, error) {
 	if req.Retention.GroupBy != "" && !isValidGroupBy(req.Retention.GroupBy) {
-		return domain.ForgetResult{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field": "retention.group_by",
-		})
+		return domain.ForgetResult{}, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "retention.group_by"})
 	}
-	buildForgetArgs := func(dryRun bool) ([]string, error) {
+	runForget := func(dryRun bool) (domain.ForgetResult, error) {
 		subArgs := []string{"forget", "--json"}
 		if req.Retention.GroupBy != "" {
 			subArgs = append(subArgs, "--group-by="+req.Retention.GroupBy)
 		}
-		if req.Retention.KeepLast > 0 {
-			subArgs = append(subArgs, "--keep-last="+strconv.Itoa(req.Retention.KeepLast))
-		}
-		if req.Retention.KeepDaily > 0 {
-			subArgs = append(subArgs, "--keep-daily="+strconv.Itoa(req.Retention.KeepDaily))
-		}
-		if req.Retention.KeepWeekly > 0 {
-			subArgs = append(subArgs, "--keep-weekly="+strconv.Itoa(req.Retention.KeepWeekly))
-		}
-		if req.Retention.KeepMonthly > 0 {
-			subArgs = append(subArgs, "--keep-monthly="+strconv.Itoa(req.Retention.KeepMonthly))
-		}
-		for _, tag := range req.Tags {
-			if tag != "" {
-				subArgs = append(subArgs, "--tag="+tag)
+		for _, kv := range []struct {
+			flag string
+			val  int
+		}{
+			{"--keep-last=", req.Retention.KeepLast},
+			{"--keep-daily=", req.Retention.KeepDaily},
+			{"--keep-weekly=", req.Retention.KeepWeekly},
+			{"--keep-monthly=", req.Retention.KeepMonthly},
+		} {
+			if kv.val > 0 {
+				subArgs = append(subArgs, kv.flag+strconv.Itoa(kv.val))
 			}
 		}
+		subArgs = appendTagArgs(subArgs, req.Tags)
 		if dryRun {
 			subArgs = append(subArgs, "--dry-run")
 		}
-		return e.commandArgs(spec, req.PasswordCmd, subArgs...)
+		stdout, _, err := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
+		if err != nil {
+			return domain.ForgetResult{}, err
+		}
+		return parseForgetJSON(stdout)
 	}
 
-	// Pre-flight dry-run enforces min_keep_guard so a misconfigured policy cannot wipe all snapshots.
 	if req.Retention.MinKeepGuard >= 1 {
-		dryArgs, err := buildForgetArgs(true)
-		if err != nil {
-			return domain.ForgetResult{}, err
-		}
-		dryOut, _, err := e.run(ctx, spec, dryArgs)
-		if err != nil {
-			return domain.ForgetResult{}, err
-		}
-		preview, err := parseForgetJSON(dryOut)
+		preview, err := runForget(true)
 		if err != nil {
 			return domain.ForgetResult{}, err
 		}
@@ -265,25 +231,12 @@ func (e *ResticEngine) Forget(
 			return preview, nil
 		}
 	}
-
-	args, err := buildForgetArgs(req.DryRun)
-	if err != nil {
-		return domain.ForgetResult{}, err
-	}
-	stdout, _, err := e.run(ctx, spec, args)
-	if err != nil {
-		return domain.ForgetResult{}, err
-	}
-	return parseForgetJSON(stdout)
+	return runForget(req.DryRun)
 }
 
 // Prune removes unreferenced pack data from the repository.
 func (e *ResticEngine) Prune(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
-	args, err := e.commandArgs(spec, passwordCmd, "prune")
-	if err != nil {
-		return err
-	}
-	_, _, err = e.run(ctx, spec, args)
+	_, _, err := e.runSubcommand(ctx, spec, passwordCmd, "prune")
 	return err
 }
 
@@ -301,25 +254,12 @@ func (e *ResticEngine) Check(
 		}
 		subArgs = append(subArgs, "--read-data-subset="+subset.String())
 	}
-	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
-	if err != nil {
-		return domain.CheckResult{}, err
-	}
-
-	stdout, stderr, runErr := e.run(ctx, spec, args)
-	detail := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(string(stdout)), strings.TrimSpace(stderr)}, "\n"))
+	stdout, stderr, runErr := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
+	detail := strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(stderr))
 	if len(detail) > maxDetailLogBytes {
 		detail = detail[:maxDetailLogBytes]
 	}
-	res := domain.CheckResult{
-		Passed:    runErr == nil,
-		Subset:    req.ReadDataSubset,
-		DetailLog: detail,
-	}
-	if runErr != nil {
-		return res, runErr
-	}
-	return res, nil
+	return domain.CheckResult{Passed: runErr == nil, Subset: req.ReadDataSubset, DetailLog: detail}, runErr
 }
 
 // ListLocks returns all lock objects currently present in the repository without acquiring a lock.
@@ -328,68 +268,82 @@ func (e *ResticEngine) ListLocks(
 	spec port.RepoSpec,
 	passwordCmd []string,
 ) ([]domain.LockInfo, error) {
-	listArgs, err := e.commandArgs(spec, passwordCmd, "list", "locks", "--no-lock", "-q")
-	if err != nil {
-		return nil, err
-	}
-	stdout, _, err := e.run(ctx, spec, listArgs)
+	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, "list", "locks", "--no-lock", "-q")
 	if err != nil {
 		return nil, err
 	}
 
-	var locks []domain.LockInfo
-	sc := bufio.NewScanner(bytes.NewReader(stdout))
-	for sc.Scan() {
-		id := strings.TrimSpace(sc.Text())
-		if id == "" {
-			continue
-		}
+	var ids []string
+	var idErr error
+	forEachTrimmedLine(stdout, func(line []byte) bool {
+		id := string(line)
 		if !lockIDRe.MatchString(id) {
-			return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
-				"detail": "invalid lock identifier returned by repository",
-			})
+			idErr = domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{"detail": "invalid lock identifier returned by repository"})
+			return false
 		}
-		catArgs, err := e.commandArgs(spec, passwordCmd, "cat", "lock", "--no-lock", "--json", "--", id)
-		if err != nil {
-			return nil, err
-		}
-		lockOut, _, err := e.run(ctx, spec, catArgs)
-		if err != nil {
-			return nil, err
-		}
-		var raw struct {
-			Time      time.Time `json:"time"`
-			Exclusive bool      `json:"exclusive"`
-			Hostname  string    `json:"hostname"`
-			PID       int       `json:"pid"`
-		}
-		if err := json.Unmarshal(bytes.TrimSpace(lockOut), &raw); err != nil {
-			return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{
-				"detail": fmt.Sprintf("parse lock %s: %v", id, err),
-			})
-		}
-		locks = append(locks, domain.LockInfo{
-			ID:        id,
-			Hostname:  raw.Hostname,
-			PID:       raw.PID,
-			CreatedAt: raw.Time,
-			Exclusive: raw.Exclusive,
-		})
+		ids = append(ids, id)
+		return true
+	})
+	if idErr != nil || len(ids) == 0 {
+		return nil, idErr
 	}
-	if err := sc.Err(); err != nil {
-		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
+
+	const maxLockInspectConcurrency = 8
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	locks := make([]domain.LockInfo, len(ids))
+	sem := make(chan struct{}, min(maxLockInspectConcurrency, len(ids)))
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	setErr := func(err error) {
+		errOnce.Do(func() { firstErr = err; cancel() })
+	}
+	for i, id := range ids {
+		wg.Add(1)
+		go func(idx int, lockID string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-workerCtx.Done():
+				return
+			}
+			lockOut, _, runErr := e.runSubcommand(workerCtx, spec, passwordCmd, "cat", "lock", "--no-lock", "--json", "--", lockID)
+			if runErr != nil {
+				setErr(runErr)
+				return
+			}
+			var raw struct {
+				Time      time.Time `json:"time"`
+				Exclusive bool      `json:"exclusive"`
+				Hostname  string    `json:"hostname"`
+				PID       int       `json:"pid"`
+			}
+			if uErr := json.Unmarshal(bytes.TrimSpace(lockOut), &raw); uErr != nil {
+				setErr(domain.WrapCodedError(domain.ErrCodeEngineFailed, uErr, map[string]any{
+					"detail": fmt.Sprintf("parse lock %s: %v", lockID, uErr),
+				}))
+				return
+			}
+			locks[idx] = domain.LockInfo{
+				ID: lockID, Hostname: raw.Hostname, PID: raw.PID, CreatedAt: raw.Time, Exclusive: raw.Exclusive,
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return locks, nil
 }
 
 // Unlock removes stale locks from the repository without using --remove-all.
 func (e *ResticEngine) Unlock(ctx context.Context, spec port.RepoSpec, passwordCmd []string) error {
-	// Never pass --remove-all so active locks held by other processes are preserved.
-	args, err := e.commandArgs(spec, passwordCmd, "unlock")
-	if err != nil {
-		return err
-	}
-	_, _, err = e.run(ctx, spec, args)
+	_, _, err := e.runSubcommand(ctx, spec, passwordCmd, "unlock")
 	return err
 }
 
@@ -403,52 +357,11 @@ func (e *ResticEngine) ListFiles(
 	if !snapshotIDRe.MatchString(snapshotID) {
 		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "snapshot_id"})
 	}
-	args, err := e.commandArgs(spec, passwordCmd, "ls", "--json", "--", snapshotID)
+	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, "ls", "--json", "--", snapshotID)
 	if err != nil {
 		return nil, err
 	}
-	stdout, _, err := e.run(ctx, spec, args)
-	if err != nil {
-		return nil, err
-	}
-
-	var entries []domain.FileEntry
-	sc := bufio.NewScanner(bytes.NewReader(stdout))
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var raw struct {
-			StructType  string    `json:"struct_type"`
-			MessageType string    `json:"message_type"`
-			Name        string    `json:"name"`
-			Type        string    `json:"type"`
-			Path        string    `json:"path"`
-			Size        int64     `json:"size"`
-			MTime       time.Time `json:"mtime"`
-			Mode        uint32    `json:"mode"`
-		}
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			continue
-		}
-		if raw.StructType != "node" && raw.MessageType != "node" {
-			continue
-		}
-		entries = append(entries, domain.FileEntry{
-			Name:  raw.Name,
-			Type:  raw.Type,
-			Path:  raw.Path,
-			Size:  raw.Size,
-			MTime: raw.MTime,
-			Mode:  raw.Mode,
-		})
-	}
-	if err := sc.Err(); err != nil {
-		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
-	}
-	return entries, nil
+	return parseListFilesNDJSON(stdout), nil
 }
 
 // Diff compares two snapshots, falling back to plain-text parsing on older restic versions without --json.
@@ -464,31 +377,18 @@ func (e *ResticEngine) Diff(
 	if !snapshotIDRe.MatchString(toID) {
 		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "to_snapshot_id"})
 	}
-	jsonArgs, err := e.commandArgs(spec, passwordCmd, "diff", "--json", "--", fromID, toID)
-	if err != nil {
-		return nil, err
-	}
-	stdout, stderr, runErr := e.run(ctx, spec, jsonArgs)
+	stdout, stderr, runErr := e.runSubcommand(ctx, spec, passwordCmd, "diff", "--json", "--", fromID, toID)
 	if runErr == nil {
-		entries, parseErr := parseDiffJSON(stdout)
-		if parseErr == nil && len(entries) > 0 {
-			return entries, nil
-		}
-		if parseErr == nil && !bytes.Contains(stdout, []byte(`"message_type"`)) && len(bytes.TrimSpace(stdout)) > 0 {
+		entries := parseDiffJSON(stdout)
+		if len(entries) == 0 && !bytes.Contains(stdout, []byte(`"message_type"`)) && len(bytes.TrimSpace(stdout)) > 0 {
 			return parseDiffText(string(stdout)), nil
 		}
-		return entries, parseErr
+		return entries, nil
 	}
-
 	if !isUnknownFlagError(stderr) {
 		return nil, runErr
 	}
-
-	textArgs, err := e.commandArgs(spec, passwordCmd, "diff", "--", fromID, toID)
-	if err != nil {
-		return nil, err
-	}
-	stdout, _, err = e.run(ctx, spec, textArgs)
+	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, "diff", "--", fromID, toID)
 	if err != nil {
 		return nil, err
 	}
@@ -519,11 +419,7 @@ func (e *ResticEngine) Restore(
 		}
 	}
 	subArgs = append(subArgs, "--", req.SnapshotID)
-	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
-	if err != nil {
-		return err
-	}
-	_, _, err = e.run(ctx, spec, args)
+	_, _, err := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
 	return err
 }
 
@@ -542,7 +438,6 @@ func (e *ResticEngine) Mount(
 	}
 
 	preDev, hasPreDev := pathDeviceID(mountDir)
-
 	args, err := e.commandArgs(spec, passwordCmd, "mount", "--", mountDir)
 	if err != nil {
 		return nil, err
@@ -552,23 +447,19 @@ func (e *ResticEngine) Mount(
 	cmd.Env = buildResticEnv(spec)
 	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
 	cmd.Stderr = stderrBuf
-
 	if err := cmd.Start(); err != nil {
 		return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
 	}
 
 	doneCh := make(chan error, 1)
-	go func() {
-		doneCh <- cmd.Wait()
-	}()
+	go func() { doneCh <- cmd.Wait() }()
 
 	readyDeadline := time.NewTimer(8 * time.Second)
 	defer readyDeadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
-	mounted := false
-	for !mounted {
+	for !isMountReady(mountDir, preDev, hasPreDev) {
 		select {
 		case <-ctx.Done():
 			_ = stopMountProcess(cmd, mountDir, doneCh)
@@ -581,20 +472,32 @@ func (e *ResticEngine) Mount(
 				"detail": "timed out waiting for FUSE mount readiness",
 			})
 		case <-ticker.C:
-			if isMountReady(mountDir, preDev, hasPreDev) {
-				mounted = true
-			}
 		}
 	}
 
 	var once sync.Once
 	var unmountErr error
 	return func() error {
-		once.Do(func() {
-			unmountErr = stopMountProcess(cmd, mountDir, doneCh)
-		})
+		once.Do(func() { unmountErr = stopMountProcess(cmd, mountDir, doneCh) })
 		return unmountErr
 	}, nil
+}
+
+func appendTagArgs(dst, tags []string) []string {
+	for _, tag := range tags {
+		if tag != "" {
+			dst = append(dst, "--tag="+tag)
+		}
+	}
+	return dst
+}
+
+func (e *ResticEngine) runSubcommand(ctx context.Context, spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]byte, string, error) {
+	args, err := e.commandArgs(spec, passwordCmd, subArgs...)
+	if err != nil {
+		return nil, "", err
+	}
+	return e.run(ctx, spec, args)
 }
 
 func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]string, error) {
@@ -609,8 +512,7 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
 		args = append(args, "-o", "rclone.program="+e.rclonePath)
 	}
-	args = append(args, subArgs...)
-	return args, nil
+	return append(args, subArgs...), nil
 }
 
 func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []string) ([]byte, string, error) {
@@ -622,14 +524,8 @@ func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []strin
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	err := cmd.Run()
-	if err != nil {
-		return stdoutBuf.Bytes(), stderrBuf.String(), classifyResticError(
-			ctx.Err(),
-			extractExitCode(err),
-			stderrBuf.String(),
-			err,
-		)
+	if err := cmd.Run(); err != nil {
+		return stdoutBuf.Bytes(), stderrBuf.String(), classifyResticError(ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
 	}
 	return stdoutBuf.Bytes(), stderrBuf.String(), nil
 }
@@ -639,15 +535,12 @@ type limitedBuffer struct {
 	limit int
 }
 
-func newLimitedBuffer(limit int) *limitedBuffer {
-	return &limitedBuffer{limit: limit}
-}
+func newLimitedBuffer(limit int) *limitedBuffer { return &limitedBuffer{limit: limit} }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	total := len(p)
 	if l.buf.Len() < l.limit {
-		rem := l.limit - l.buf.Len()
-		if len(p) > rem {
+		if rem := l.limit - l.buf.Len(); len(p) > rem {
 			p = p[:rem]
 		}
 		_, _ = l.buf.Write(p)
@@ -660,11 +553,10 @@ func (l *limitedBuffer) String() string { return l.buf.String() }
 func (l *limitedBuffer) Len() int       { return l.buf.Len() }
 
 func isValidGroupBy(groupBy string) bool {
-	parts := strings.Split(groupBy, ",")
-	if len(parts) == 0 {
+	if groupBy == "" {
 		return false
 	}
-	for _, p := range parts {
+	for p := range strings.SplitSeq(groupBy, ",") {
 		switch strings.TrimSpace(p) {
 		case "host", "paths", "tags", "none":
 		default:
@@ -686,17 +578,14 @@ var allowedParentEnvKeys = map[string]bool{
 func buildSanitizedParentEnvMap() map[string]string {
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			if allowedParentEnvKeys[strings.ToUpper(k)] || allowedParentEnvKeys[k] {
-				envMap[k] = v
-			}
+		if k, v, ok := strings.Cut(kv, "="); ok && (allowedParentEnvKeys[strings.ToUpper(k)] || allowedParentEnvKeys[k]) {
+			envMap[k] = v
 		}
 	}
 	return envMap
 }
 
 func buildResticEnv(spec port.RepoSpec) []string {
-	// Minimize blast radius by forwarding only essential OS runtime env vars plus explicit spec.Env.
 	envMap := buildSanitizedParentEnvMap()
 	for k, v := range spec.Env {
 		envMap[k] = v
@@ -713,22 +602,19 @@ func buildResticEnv(spec port.RepoSpec) []string {
 	return out
 }
 
-func shellQuoteJoin(parts []string) string {
-	return shellQuoteJoinForOS(parts, runtime.GOOS)
-}
+func shellQuoteJoin(parts []string) string { return shellQuoteJoinForOS(parts, runtime.GOOS) }
 
 func shellQuoteJoinForOS(parts []string, goos string) string {
 	quoted := make([]string, len(parts))
 	for i, p := range parts {
-		if isShellSafeToken(p) {
+		switch {
+		case isShellSafeToken(p):
 			quoted[i] = p
-			continue
-		}
-		if goos == "windows" {
+		case goos == "windows":
 			quoted[i] = escapeWindowsCommandArg(p)
-			continue
+		default:
+			quoted[i] = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 		}
-		quoted[i] = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 	}
 	return strings.Join(quoted, " ")
 }
@@ -745,20 +631,20 @@ func escapeWindowsCommandArg(s string) string {
 		case '\\':
 			backslashes++
 		case '"':
-			for j := 0; j < backslashes*2+1; j++ {
+			for range backslashes*2 + 1 {
 				b.WriteByte('\\')
 			}
 			b.WriteByte('"')
 			backslashes = 0
 		default:
-			for j := 0; j < backslashes; j++ {
+			for range backslashes {
 				b.WriteByte('\\')
 			}
 			backslashes = 0
 			b.WriteByte(s[i])
 		}
 	}
-	for j := 0; j < backslashes*2; j++ {
+	for range backslashes * 2 {
 		b.WriteByte('\\')
 	}
 	b.WriteByte('"')
@@ -793,272 +679,37 @@ func writeFilesList(runtimeDir string, files []string) (string, func(), error) {
 	}
 	path := f.Name()
 	cleanup := func() { _ = os.Remove(path) }
+	ok := false
+	defer func() {
+		if !ok {
+			_ = f.Close()
+			cleanup()
+		}
+	}()
 
 	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		cleanup()
 		return "", nil, err
 	}
 	w := bufio.NewWriter(f)
 	for _, p := range files {
 		if strings.IndexByte(p, 0) >= 0 {
-			_ = f.Close()
-			cleanup()
 			return "", nil, fmt.Errorf("file path contains NUL byte")
 		}
 		if _, err := w.WriteString(p); err != nil {
-			_ = f.Close()
-			cleanup()
 			return "", nil, err
 		}
 		if err := w.WriteByte(0); err != nil {
-			_ = f.Close()
-			cleanup()
 			return "", nil, err
 		}
 	}
 	if err := w.Flush(); err != nil {
-		_ = f.Close()
-		cleanup()
 		return "", nil, err
 	}
 	if err := f.Close(); err != nil {
-		cleanup()
 		return "", nil, err
 	}
+	ok = true
 	return path, cleanup, nil
-}
-
-type backupEventKind int
-
-const (
-	backupEventUnknown backupEventKind = iota
-	backupEventStatus
-	backupEventSummary
-	backupEventError
-)
-
-type backupEvent struct {
-	kind     backupEventKind
-	progress domain.Progress
-	summary  domain.BackupResult
-	errorMsg string
-}
-
-func parseBackupNDJSONLine(line string) (backupEvent, error) {
-	var raw struct {
-		MessageType         string   `json:"message_type"`
-		PercentDone         float64  `json:"percent_done"`
-		TotalBytes          int64    `json:"total_bytes"`
-		BytesDone           int64    `json:"bytes_done"`
-		SecondsElapsed      int64    `json:"seconds_elapsed"`
-		CurrentFiles        []string `json:"current_files"`
-		SnapshotID          string   `json:"snapshot_id"`
-		FilesNew            int64    `json:"files_new"`
-		FilesChanged        int64    `json:"files_changed"`
-		FilesUnmodified     int64    `json:"files_unmodified"`
-		DataAdded           int64    `json:"data_added"`
-		TotalBytesProcessed int64    `json:"total_bytes_processed"`
-		Item                string   `json:"item"`
-		Error               struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(line), &raw); err != nil {
-		return backupEvent{}, err
-	}
-
-	switch raw.MessageType {
-	case "status":
-		var current string
-		if len(raw.CurrentFiles) > 0 {
-			current = raw.CurrentFiles[0]
-		}
-		var speed int64
-		if raw.SecondsElapsed > 0 {
-			speed = raw.BytesDone / raw.SecondsElapsed
-		}
-		return backupEvent{
-			kind: backupEventStatus,
-			progress: domain.Progress{
-				Percent:     raw.PercentDone * 100,
-				BytesDone:   raw.BytesDone,
-				BytesTotal:  raw.TotalBytes,
-				CurrentFile: current,
-				SpeedBps:    speed,
-			},
-		}, nil
-	case "summary":
-		return backupEvent{
-			kind: backupEventSummary,
-			summary: domain.BackupResult{
-				SnapshotID:      raw.SnapshotID,
-				FilesNew:        raw.FilesNew,
-				FilesChanged:    raw.FilesChanged,
-				FilesUnmodified: raw.FilesUnmodified,
-				BytesAdded:      raw.DataAdded,
-				BytesProcessed:  raw.TotalBytesProcessed,
-			},
-		}, nil
-	case "error":
-		msg := raw.Error.Message
-		if raw.Item != "" {
-			msg = fmt.Sprintf("%s: %s", raw.Item, msg)
-		}
-		return backupEvent{
-			kind:     backupEventError,
-			errorMsg: msg,
-		}, nil
-	default:
-		return backupEvent{kind: backupEventUnknown}, nil
-	}
-}
-
-type rawSnapshot struct {
-	ID       string    `json:"id"`
-	ShortID  string    `json:"short_id"`
-	Time     time.Time `json:"time"`
-	Hostname string    `json:"hostname"`
-	Username string    `json:"username"`
-	Paths    []string  `json:"paths"`
-	Tags     []string  `json:"tags"`
-	Summary  *struct {
-		TotalBytesProcessed int64 `json:"total_bytes_processed"`
-	} `json:"summary"`
-}
-
-func (r rawSnapshot) toDomain() domain.SnapshotInfo {
-	var size int64
-	if r.Summary != nil {
-		size = r.Summary.TotalBytesProcessed
-	}
-	shortID := r.ShortID
-	if shortID == "" && len(r.ID) >= 8 {
-		shortID = r.ID[:8]
-	}
-	return domain.SnapshotInfo{
-		ID:       r.ID,
-		ShortID:  shortID,
-		Time:     r.Time,
-		Hostname: r.Hostname,
-		Username: r.Username,
-		Paths:    r.Paths,
-		Tags:     r.Tags,
-		Size:     size,
-	}
-}
-
-func parseSnapshotsJSON(data []byte) ([]domain.SnapshotInfo, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
-	}
-	var raw []rawSnapshot
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
-	}
-	out := make([]domain.SnapshotInfo, 0, len(raw))
-	for _, item := range raw {
-		out = append(out, item.toDomain())
-	}
-	return out, nil
-}
-
-func parseForgetJSON(data []byte) (domain.ForgetResult, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return domain.ForgetResult{}, nil
-	}
-	var groups []struct {
-		Keep   []rawSnapshot `json:"keep"`
-		Remove []rawSnapshot `json:"remove"`
-	}
-	if err := json.Unmarshal(trimmed, &groups); err != nil {
-		return domain.ForgetResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
-	}
-
-	var res domain.ForgetResult
-	for _, g := range groups {
-		for _, s := range g.Keep {
-			res.KeptSnapshots = append(res.KeptSnapshots, s.toDomain())
-		}
-		for _, s := range g.Remove {
-			res.RemovedSnapshots = append(res.RemovedSnapshots, s.toDomain())
-		}
-	}
-	return res, nil
-}
-
-func parseDiffJSON(data []byte) ([]domain.DiffEntry, error) {
-	var entries []domain.DiffEntry
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var raw struct {
-			MessageType string `json:"message_type"`
-			Path        string `json:"path"`
-			Modifier    string `json:"modifier"`
-			SizeDiff    int64  `json:"size_diff"`
-		}
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			continue
-		}
-		if raw.MessageType != "change" {
-			continue
-		}
-		entries = append(entries, domain.DiffEntry{
-			Path:     raw.Path,
-			Modifier: raw.Modifier,
-			SizeDiff: raw.SizeDiff,
-		})
-	}
-	if err := sc.Err(); err != nil {
-		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
-	}
-	return entries, nil
-}
-
-func parseDiffText(text string) []domain.DiffEntry {
-	var entries []domain.DiffEntry
-	sc := bufio.NewScanner(strings.NewReader(text))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, " ", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		mod := strings.TrimSpace(parts[0])
-		p := strings.TrimSpace(parts[1])
-		if p == "" || !isDiffModifier(mod) {
-			continue
-		}
-		entries = append(entries, domain.DiffEntry{
-			Path:     p,
-			Modifier: mod,
-		})
-	}
-	return entries
-}
-
-func isDiffModifier(s string) bool {
-	if s == "" || len(s) > 4 {
-		return false
-	}
-	for _, r := range s {
-		switch r {
-		case '+', '-', 'M', 'U', 'T', '?':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func classifyResticError(ctxErr error, exitCode int, stderr string, cause error) error {
@@ -1066,24 +717,22 @@ func classifyResticError(ctxErr error, exitCode int, stderr string, cause error)
 		return domain.WrapCodedError(domain.ErrCodeCanceled, cause, nil)
 	}
 	lower := strings.ToLower(stderr)
+	trimmed := strings.TrimSpace(stderr)
 	if exitCode == 11 || strings.Contains(lower, "already locked") || strings.Contains(lower, "unable to create lock") {
-		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": strings.TrimSpace(stderr)})
+		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": trimmed})
 	}
-	transientNeedles := []string{
-		"429", "502", "503", "504",
-		"timeout", "timed out", "connection reset", "no such host",
-		"tls handshake", "temporary failure", "eof",
-	}
-	for _, needle := range transientNeedles {
+	for _, needle := range []string{
+		"429", "502", "503", "504", "timeout", "timed out",
+		"connection reset", "no such host", "tls handshake", "temporary failure", "eof",
+	} {
 		if strings.Contains(lower, needle) {
-			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": strings.TrimSpace(stderr)})
+			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": trimmed})
 		}
 	}
-	detail := strings.TrimSpace(stderr)
-	if detail == "" && cause != nil {
-		detail = cause.Error()
+	if trimmed == "" && cause != nil {
+		trimmed = cause.Error()
 	}
-	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": detail})
+	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": trimmed})
 }
 
 func extractExitCode(err error) int {

@@ -20,13 +20,12 @@ func TestCircuitBreaker_OpensAfterThresholdAndRecoversViaHalfOpen(t *testing.T) 
 	cb.nowFn = func() time.Time { return now }
 	boom := errors.New("upstream 503")
 
-	// Act: 3 consecutive failures trip the circuit open
+	// Act
 	for range 3 {
 		_ = cb.Execute(func() error { return boom })
 	}
 	blockedErr := cb.Execute(func() error { return nil })
 
-	// Advance past cooldown -> half-open probe succeeds -> closed
 	now = now.Add(31 * time.Second)
 	stateAfterCooldown := cb.State()
 	probeErr := cb.Execute(func() error { return nil })
@@ -43,36 +42,56 @@ func TestCircuitBreaker_OpensAfterThresholdAndRecoversViaHalfOpen(t *testing.T) 
 	}
 }
 
-func TestOrderedLockManager_DeadlockFreedomUnderOppositeKeyOrders(t *testing.T) {
+func TestProductionOrderedMutex_StrictRankHierarchyAndDeadlockFreedom(t *testing.T) {
 	// Arrange
-	mgr := NewOrderedLockManager()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	idem := NewIdempotencyGuard[int](16)
+	cache := NewSWRCache[int](time.Minute, time.Minute, 16)
+	kb := NewKeyedBreakers(3, time.Minute)
+	cb := kb.Get("repo-a")
 
-	// Act: concurrent goroutines request the same keys in opposite orders
+	locks := []*OrderedMutex{
+		idem.OrderedLock(),
+		cache.OrderedLock(),
+		kb.OrderedLock(),
+		cb.OrderedLock(),
+	}
+
+	// Act
+	scope := NewLockScope()
+	releases := make([]func(), 0, len(locks))
+	for _, l := range locks {
+		rel, err := scope.Acquire(l)
+		if err != nil {
+			t.Fatalf("expected ascending production lock acquisition for %s(rank=%d), got %v", l.Name(), l.Rank(), err)
+		}
+		releases = append(releases, rel)
+	}
+	_, invErr := scope.Acquire(idem.OrderedLock())
+	for i := len(releases) - 1; i >= 0; i-- {
+		releases[i]()
+	}
+
 	var wg sync.WaitGroup
-	for range 20 {
-		wg.Add(2)
-		go func() {
+	for g := range 16 {
+		wg.Add(1)
+		go func(id int) {
 			defer wg.Done()
-			rel, err := mgr.Acquire(ctx, "profile:b", "profile:a")
-			if err == nil {
+			for range 50 {
+				var rel func()
+				if id%2 == 0 {
+					rel = AcquireOrdered(locks[3], locks[2], locks[1], locks[0])
+				} else {
+					rel = AcquireOrdered(locks[0], locks[1], locks[2], locks[3])
+				}
 				rel()
 			}
-		}()
-		go func() {
-			defer wg.Done()
-			rel, err := mgr.Acquire(ctx, "profile:a", "profile:b")
-			if err == nil {
-				rel()
-			}
-		}()
+		}(g)
 	}
 	wg.Wait()
 
 	// Assert
-	if ctx.Err() != nil {
-		t.Fatalf("deadlock detected: %v", ctx.Err())
+	if !errors.Is(invErr, ErrLockOrderViolation) {
+		t.Fatalf("expected ErrLockOrderViolation when acquiring lower rank lock, got %v", invErr)
 	}
 }
 
@@ -108,7 +127,7 @@ func TestFlightGroup_CoalescesConcurrentRequests(t *testing.T) {
 	var execCount atomic.Int32
 	gate := make(chan struct{})
 
-	// Act: 15 concurrent callers request the same key
+	// Act
 	var wg sync.WaitGroup
 	results := make([]string, 15)
 	for i := range 15 {
