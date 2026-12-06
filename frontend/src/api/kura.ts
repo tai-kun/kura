@@ -18,6 +18,7 @@ import type {
   RunRecord,
   SnapshotInfo,
   TargetConfig,
+  UpdateProgress,
   UpdateStatus,
 } from "../types/kura";
 
@@ -132,6 +133,7 @@ let fallbackUpdate: UpdateStatus = {
   available: false,
   skipped: false,
   checkEnabled: true,
+  canSelfUpgrade: true,
   installMode: "user_binary",
 };
 
@@ -401,6 +403,8 @@ export const kuraApi = {
       onEvent<Array<ActiveMount>>("mount:changed", cb),
     onUpdateAvailable: (cb: (info: ReleaseInfo) => void) =>
       onEvent<ReleaseInfo>("update:available", cb),
+    onUpdateProgress: (cb: (p: UpdateProgress) => void) =>
+      onEvent<UpdateProgress>("update:progress", cb),
   },
 };
 

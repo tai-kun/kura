@@ -39,6 +39,7 @@ type UpdateStatus struct {
 	Available      bool         `json:"available"`
 	Skipped        bool         `json:"skipped"`
 	CheckEnabled   bool         `json:"checkEnabled"`
+	CanSelfUpgrade bool         `json:"canSelfUpgrade"`
 	InstallMode    InstallMode  `json:"installMode"`
 	Release        *ReleaseInfo `json:"release,omitempty"`
 	CheckedAt      *time.Time   `json:"checkedAt,omitempty"`

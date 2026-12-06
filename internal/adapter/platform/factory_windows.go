@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -321,12 +322,20 @@ func (i *winAppInstaller) Mode() domain.InstallMode {
 	return domain.InstallModeWinPortable
 }
 
-func (i *winAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePath string) error {
+const (
+	winCreateNewProcessGroup = 0x00000200
+	winDetachedProcess       = 0x00000008
+)
+
+func (i *winAppInstaller) ApplyAndRestart(_ context.Context, verifiedPackagePath string) error {
 	if !filepath.IsAbs(verifiedPackagePath) {
 		return fmt.Errorf("package path must be absolute")
 	}
-	if i.Mode() == domain.InstallModeWinInstaller {
-		return exec.CommandContext(ctx, verifiedPackagePath, "/SILENT").Start()
+	lowerBase := strings.ToLower(filepath.Base(verifiedPackagePath))
+	if i.Mode() == domain.InstallModeWinInstaller && (strings.Contains(lowerBase, "setup") || strings.Contains(lowerBase, "installer") || strings.HasSuffix(lowerBase, ".msi")) {
+		cmd := exec.Command(verifiedPackagePath, "/SILENT") //nolint:gosec // ML-DSA-87+SHA256 verified Windows installer
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: winCreateNewProcessGroup | winDetachedProcess}
+		return cmd.Start()
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -350,7 +359,9 @@ func (i *winAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePa
 		_ = os.Rename(oldPath, exe)
 		return err
 	}
-	return exec.Command(exe).Start() //nolint:gosec // restarting verified self-executable
+	cmd := exec.Command(exe) //nolint:gosec // restarting verified self-executable
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: winCreateNewProcessGroup | winDetachedProcess}
+	return cmd.Start()
 }
 
 func copyToSameVolume(dstDir, srcPath string) (string, error) {
@@ -384,6 +395,9 @@ func copyToSameVolume(dstDir, srcPath string) (string, error) {
 
 func cleanupOldExecutable() {
 	if exe, err := os.Executable(); err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+			exe = resolved
+		}
 		_ = os.Remove(exe + ".old")
 	}
 }

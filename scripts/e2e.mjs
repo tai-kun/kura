@@ -194,6 +194,22 @@ async function main() {
 
   const savedProfiles = [];
   const openedUrls = [];
+  let applyUpgradeCalls = 0;
+  let skippedVersion = "";
+  let updateState = {
+    currentVersion: E2E_VERSION,
+    available: true,
+    skipped: false,
+    checkEnabled: true,
+    canSelfUpgrade: true,
+    installMode: "user_binary",
+    release: {
+      version: "v0.3.0",
+      releaseUrl: "https://github.com/tai-kun/kura/releases/tag/v0.3.0",
+      releaseNotes: "ML-DSA-87 verified updater fixes",
+      publishedAt: new Date().toISOString(),
+    },
+  };
   const invokedMethods = [];
   const pageErrors = [];
   const consoleErrors = [];
@@ -263,14 +279,18 @@ async function main() {
         case `${SERVICE_PKG}.UpdateService.GetUpdateStatus`:
           return {
             status: 200,
-            json: {
-              currentVersion: E2E_VERSION,
-              available: false,
-              skipped: false,
-              checkEnabled: true,
-              installMode: "user_binary",
-            },
+            json: { ...updateState },
           };
+        case `${SERVICE_PKG}.UpdateService.ApplyUpgrade`:
+          applyUpgradeCalls += 1;
+          return { status: 200, json: null };
+        case `${SERVICE_PKG}.UpdateService.SkipVersion`:
+          skippedVersion = args[0] || "";
+          updateState = { ...updateState, skipped: true, available: false };
+          return { status: 200, json: null };
+        case `${SERVICE_PKG}.UpdateService.DisableChecks`:
+          updateState = { ...updateState, checkEnabled: false, available: false };
+          return { status: 200, json: null };
         default:
           return {
             status: 500,
@@ -433,7 +453,7 @@ async function main() {
     assert.equal(runtimeCheck.hasEventsOn, true, "window.wails.Events.On must be loaded from /wails/runtime.js");
     assert.equal(runtimeCheck.alertText, "", `Unexpected error banner on startup: ${runtimeCheck.alertText}`);
     assert.equal(runtimeCheck.versionText, `v${E2E_VERSION}`, "Status bar must display release version");
-    console.log("PASS [1/4] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
+    console.log("PASS [1/6] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
 
     // 2. Verify clicking GitHub link invokes Wails Browser.OpenURL without navigating away
     await evalJS(`document.querySelector('.status-repo-link')?.click()`);
@@ -441,7 +461,7 @@ async function main() {
     const currentHref = await evalJS(`window.location.href`);
     assert.equal(currentHref, `${ORIGIN}/`, "Clicking GitHub link must not navigate the WebView away");
     assert.deepEqual(openedUrls, ["https://github.com/tai-kun/kura"], "Clicking GitHub link must call Wails Browser.OpenURL");
-    console.log("PASS [2/4] GitHub link invoked Wails Browser.OpenURL:", openedUrls[0]);
+    console.log("PASS [2/6] GitHub link invoked Wails Browser.OpenURL:", openedUrls[0]);
 
     // 3. Verify OS-detected preset folders appear in FirstRunWizardDialog
     await evalJS(`[...document.querySelectorAll('button')].find((b) => b.textContent?.includes('バックアップの設定'))?.click()`);
@@ -450,7 +470,7 @@ async function main() {
     await sleep(250);
     const hasOneDrivePreset = await evalJS(`document.querySelector('[role="dialog"]')?.textContent?.includes('~/OneDrive/Documents') ?? false`);
     assert.equal(hasOneDrivePreset, true, "Wizard must render OS-detected preset folder ~/OneDrive/Documents");
-    console.log("PASS [3/4] OS-detected preset folder rendered in wizard");
+    console.log("PASS [3/6] OS-detected preset folder rendered in wizard");
 
     // 4. Verify saving a backup profile succeeds end-to-end over real /wails/runtime
     await evalJS(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.includes('次へ'))?.click()`);
@@ -486,7 +506,45 @@ async function main() {
     assert.ok(postSave.bodyText.includes("大切なファイル"), "Dashboard must render newly saved profile");
     assert.deepEqual(pageErrors, [], `Unexpected page exceptions: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join("; ")}`);
-    console.log("PASS [4/4] ProfileService.SaveProfile succeeded end-to-end via real /wails/runtime");
+    console.log("PASS [4/6] ProfileService.SaveProfile succeeded end-to-end via real /wails/runtime");
+
+    // 5. Verify update badge, popover, ApplyUpgrade, and SkipVersion flow
+    const updateBadgeText = await evalJS(`
+      [...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.textContent?.trim() ?? ""
+    `);
+    assert.ok(updateBadgeText.includes("v0.3.0"), `Expected update badge for v0.3.0, got: ${updateBadgeText}`);
+    await evalJS(`[...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.click()`);
+    await sleep(200);
+    const popoverNotes = await evalJS(`document.querySelector('.update-popover')?.textContent ?? ""`);
+    assert.ok(popoverNotes.includes("ML-DSA-87 verified updater fixes"), "Update popover must show release notes");
+    await evalJS(`[...document.querySelectorAll('.update-popover button')].find((b) => b.textContent?.includes('今すぐ更新'))?.click()`);
+    await sleep(250);
+    assert.equal(applyUpgradeCalls, 1, "Clicking upgrade button must invoke UpdateService.ApplyUpgrade");
+    await evalJS(`[...document.querySelectorAll('.update-popover button')].find((b) => b.textContent?.includes('スキップ'))?.click()`);
+    await sleep(300);
+    assert.equal(skippedVersion, "v0.3.0", "Clicking skip must invoke UpdateService.SkipVersion('v0.3.0')");
+    const badgeAfterSkip = await evalJS(`
+      [...document.querySelectorAll('footer button')].some((b) => b.textContent?.includes('v0.3.0'))
+    `);
+    assert.equal(badgeAfterSkip, false, "Update badge must hide after skipping version");
+    console.log("PASS [5/6] Updater badge, ApplyUpgrade, and SkipVersion flow verified");
+
+    // 6. Verify unsigned local build (canSelfUpgrade=false) opens release page via Browser.OpenURL
+    updateState = { ...updateState, available: true, skipped: false, canSelfUpgrade: false };
+    await send("Page.reload", { ignoreCache: true });
+    await sleep(800);
+    await evalJS(`[...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.click()`);
+    await sleep(200);
+    await evalJS(`[...document.querySelectorAll('.update-popover button')].find((b) => b.textContent?.includes('リリースページを開く'))?.click()`);
+    await sleep(250);
+    assert.equal(applyUpgradeCalls, 1, "Unsigned build must not call ApplyUpgrade");
+    assert.ok(
+      openedUrls.includes("https://github.com/tai-kun/kura/releases/tag/v0.3.0"),
+      `Expected release URL to be opened via Browser.OpenURL, got: ${JSON.stringify(openedUrls)}`,
+    );
+    assert.deepEqual(pageErrors, [], `Unexpected page exceptions: ${pageErrors.join("; ")}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join("; ")}`);
+    console.log("PASS [6/6] Unsigned build falls back to opening GitHub release URL via Browser.OpenURL");
 
     ws.close();
   } finally {

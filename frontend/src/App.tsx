@@ -64,6 +64,7 @@ import {
   changeStoreTheme,
   getInitialLoadPromise,
   getKuraSnapshot,
+  clearUpdateProgress,
   refreshKuraData,
   saveStoreDefaultExcludePatterns,
   setStoreBanner,
@@ -134,6 +135,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot, getKuraSnapshot);
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   const [optimisticProfiles, applyOptimisticProfiles] = useOptimistic(
@@ -1720,13 +1722,48 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     {store.updateStatus.release.releaseNotes}
                   </div>
                 )}
+                {store.updateProgress && (
+                  <div className="muted" data-testid="update-progress" style={{ margin: "8px 0" }}>
+                    {store.updateProgress.stage === "installing"
+                      ? ui("インストールして再起動中...", "Installing and restarting...")
+                      : ui(
+                          `ダウンロード中... ${Math.round(store.updateProgress.percent)}%`,
+                          `Downloading... ${Math.round(store.updateProgress.percent)}%`,
+                        )}
+                  </div>
+                )}
                 <div className="row">
-                  <Button
-                    data-variant="solid"
-                    onClick={() => void runSafe(() => kuraApi.update.applyUpgrade())}
-                  >
-                    {t("update.upgrade_now")}
-                  </Button>
+                  {store.updateStatus.canSelfUpgrade === false &&
+                  store.updateStatus.release.releaseUrl ? (
+                    <Button
+                      data-variant="solid"
+                      onClick={() => {
+                        const releaseUrl = store.updateStatus?.release?.releaseUrl;
+                        if (releaseUrl) {
+                          void openExternalUrl(releaseUrl);
+                        }
+                      }}
+                    >
+                      {ui("リリースページを開く", "Open Release Page")}
+                    </Button>
+                  ) : (
+                    <Button
+                      data-variant="solid"
+                      disabled={upgrading}
+                      onClick={() => {
+                        if (upgrading) {
+                          return;
+                        }
+                        setUpgrading(true);
+                        void runSafe(() => kuraApi.update.applyUpgrade()).finally(() => {
+                          setUpgrading(false);
+                          clearUpdateProgress();
+                        });
+                      }}
+                    >
+                      {upgrading ? ui("更新中...", "Updating...") : t("update.upgrade_now")}
+                    </Button>
+                  )}
                   <PopoverClose
                     onClick={() =>
                       void runSafe(async () => {
