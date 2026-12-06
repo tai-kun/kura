@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/tai-kun/kura/locales"
@@ -16,6 +17,7 @@ const FallbackLang = "en"
 // JSONTranslator resolves localized messages from embedded JSON catalogs.
 type JSONTranslator struct {
 	catalogs map[string]map[string]string
+	merged   map[string]map[string]string
 	langs    []string
 }
 
@@ -31,7 +33,7 @@ func NewTranslatorFromFS(fsys fs.FS) (*JSONTranslator, error) {
 		return nil, fmt.Errorf("read locale directory: %w", err)
 	}
 
-	catalogs := make(map[string]map[string]string)
+	catalogs := make(map[string]map[string]string, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -48,9 +50,19 @@ func NewTranslatorFromFS(fsys fs.FS) (*JSONTranslator, error) {
 		catalogs[lang] = dict
 	}
 
+	base := catalogs[FallbackLang]
+	merged := make(map[string]map[string]string, len(catalogs))
+	for lang, dict := range catalogs {
+		m := make(map[string]string, len(base)+len(dict))
+		maps.Copy(m, base)
+		maps.Copy(m, dict)
+		merged[lang] = m
+	}
+
 	langs := slices.Sorted(maps.Keys(catalogs))
 	return &JSONTranslator{
 		catalogs: catalogs,
+		merged:   merged,
 		langs:    langs,
 	}, nil
 }
@@ -58,23 +70,74 @@ func NewTranslatorFromFS(fsys fs.FS) (*JSONTranslator, error) {
 // T translates key into lang (falling back to English) and interpolates named {param} placeholders.
 func (t *JSONTranslator) T(lang, key string, params map[string]any) string {
 	normLang := normalizeLang(lang)
-	msg, ok := t.lookup(normLang, key)
-	if !ok && normLang != FallbackLang {
-		msg, ok = t.lookup(FallbackLang, key)
-	}
+	dict, ok := t.merged[normLang]
 	if !ok {
+		dict = t.merged[FallbackLang]
+	}
+	msg, exists := dict[key]
+	if !exists {
 		return key
 	}
 
-	if len(params) == 0 {
+	if len(params) == 0 || strings.IndexByte(msg, '{') < 0 {
 		return msg
 	}
+	return interpolateParams(msg, params)
+}
 
-	args := make([]string, 0, len(params)*2)
-	for k, v := range params {
-		args = append(args, "{"+k+"}", fmt.Sprint(v))
+func interpolateParams(msg string, params map[string]any) string {
+	var b strings.Builder
+	b.Grow(len(msg) + len(params)*16)
+
+	for i := 0; i < len(msg); {
+		openIdx := strings.IndexByte(msg[i:], '{')
+		if openIdx < 0 {
+			b.WriteString(msg[i:])
+			break
+		}
+		b.WriteString(msg[i : i+openIdx])
+		start := i + openIdx + 1
+		end := -1
+		for j := start; j < len(msg); j++ {
+			if msg[j] == '}' {
+				end = j
+				break
+			}
+			if msg[j] == '{' {
+				break
+			}
+		}
+		if end < 0 {
+			b.WriteByte('{')
+			i = start
+			continue
+		}
+		if val, ok := params[msg[start:end]]; ok {
+			writeParamValue(&b, val)
+		} else {
+			b.WriteString(msg[i+openIdx : end+1])
+		}
+		i = end + 1
 	}
-	return strings.NewReplacer(args...).Replace(msg)
+	return b.String()
+}
+
+func writeParamValue(b *strings.Builder, v any) {
+	switch x := v.(type) {
+	case string:
+		b.WriteString(x)
+	case int:
+		var buf [20]byte
+		b.Write(strconv.AppendInt(buf[:0], int64(x), 10))
+	case int64:
+		var buf [20]byte
+		b.Write(strconv.AppendInt(buf[:0], x, 10))
+	case float64:
+		var buf [32]byte
+		b.Write(strconv.AppendFloat(buf[:0], x, 'g', -1, 64))
+	default:
+		_, _ = fmt.Fprint(b, v)
+	}
 }
 
 // AvailableLanguages returns all loaded language codes in sorted order.
@@ -84,33 +147,27 @@ func (t *JSONTranslator) AvailableLanguages() []string {
 
 // Catalog returns a copy of the resolved catalog for lang merged over the English fallback.
 func (t *JSONTranslator) Catalog(lang string) map[string]string {
-	out := make(map[string]string)
-	if base, ok := t.catalogs[FallbackLang]; ok {
-		maps.Copy(out, base)
-	}
 	normLang := normalizeLang(lang)
-	if dict, ok := t.catalogs[normLang]; ok {
-		maps.Copy(out, dict)
-	}
-	return out
-}
-
-func (t *JSONTranslator) lookup(lang, key string) (string, bool) {
-	dict, ok := t.catalogs[lang]
+	src, ok := t.merged[normLang]
 	if !ok {
-		return "", false
+		src = t.merged[FallbackLang]
 	}
-	val, exists := dict[key]
-	return val, exists
+	if src == nil {
+		return map[string]string{}
+	}
+	return maps.Clone(src)
 }
 
 func normalizeLang(lang string) string {
-	lang = strings.ToLower(strings.TrimSpace(lang))
+	lang = strings.TrimSpace(lang)
 	if lang == "" {
 		return FallbackLang
 	}
 	if idx := strings.IndexAny(lang, "-_."); idx > 0 {
 		lang = lang[:idx]
 	}
-	return lang
+	if lang == "en" || lang == "ja" {
+		return lang
+	}
+	return strings.ToLower(lang)
 }

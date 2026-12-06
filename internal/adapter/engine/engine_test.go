@@ -4,9 +4,13 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -328,5 +332,234 @@ func TestResticEngine_AllowsDirectResticPasswordWithoutPasswordCmd(t *testing.T)
 		if a == "--password-command=" {
 			t.Fatalf("unexpected empty --password-command flag: %v", args)
 		}
+	}
+}
+
+func TestParseRcloneVersion_PropertyBasedGoDebugLastWinsAndTLS13(t *testing.T) {
+	// Arrange
+	rng := rand.New(rand.NewPCG(12, 2026))
+	keys := []string{"tls13", "tlsmlkem", "tlssecpmlkem", "http2debug", "x509sha1"}
+	vals := []string{"0", "1"}
+	var totalChecked, tls13OffCases, reenableCases int
+
+	// Act & Assert
+	for range 500 {
+		minor := 20 + rng.IntN(8)
+		out := fmt.Sprintf("rclone v1.73.0\n- os/type: linux\n- go/version: go1.%d.1\n", minor)
+
+		nEntries := 1 + rng.IntN(8)
+		parts := make([]string, 0, nEntries)
+		last := make(map[string]string)
+		hadDisabled := make(map[string]bool)
+
+		for range nEntries {
+			k := keys[rng.IntN(len(keys))]
+			v := vals[rng.IntN(len(vals))]
+			if v == "0" {
+				hadDisabled[k] = true
+			}
+			last[k] = v
+			if rng.IntN(3) == 0 {
+				parts = append(parts, " "+k+" = "+v+" ")
+			} else {
+				parts = append(parts, k+"="+v)
+			}
+		}
+		godebug := strings.Join(parts, ",")
+
+		_, _, gotPQ := ParseRcloneVersion(out, godebug)
+		wantDisabled := last["tls13"] == "0" || last["tlsmlkem"] == "0" || last["tlssecpmlkem"] == "0"
+		wantPQ := minor >= 24 && !wantDisabled
+
+		totalChecked++
+		if last["tls13"] == "0" {
+			tls13OffCases++
+		}
+		if minor >= 24 && !wantDisabled && (hadDisabled["tls13"] || hadDisabled["tlsmlkem"] || hadDisabled["tlssecpmlkem"]) {
+			reenableCases++
+		}
+		if gotPQ != wantPQ {
+			t.Fatalf("minor=%d godebug=%q: got pq=%v, want %v", minor, godebug, gotPQ, wantPQ)
+		}
+	}
+
+	if totalChecked < 300 || tls13OffCases < 30 || reenableCases < 20 {
+		t.Fatalf("insufficient PBT coverage: total=%d tls13Off=%d reenable=%d", totalChecked, tls13OffCases, reenableCases)
+	}
+}
+
+func parsePOSIXSingleQuoted(cmd string) ([]string, error) {
+	var args []string
+	i := 0
+	for i < len(cmd) {
+		for i < len(cmd) && cmd[i] == ' ' {
+			i++
+		}
+		if i >= len(cmd) {
+			break
+		}
+		var b strings.Builder
+		for i < len(cmd) && cmd[i] != ' ' {
+			switch cmd[i] {
+			case '\'':
+				i++
+				for i < len(cmd) && cmd[i] != '\'' {
+					b.WriteByte(cmd[i])
+					i++
+				}
+				if i >= len(cmd) {
+					return nil, fmt.Errorf("unterminated single quote")
+				}
+				i++
+			case '\\':
+				if i+1 >= len(cmd) {
+					return nil, fmt.Errorf("dangling backslash")
+				}
+				b.WriteByte(cmd[i+1])
+				i += 2
+			default:
+				b.WriteByte(cmd[i])
+				i++
+			}
+		}
+		args = append(args, b.String())
+	}
+	return args, nil
+}
+
+func parseWindowsCommandLine(cmd string) []string {
+	var args []string
+	i := 0
+	n := len(cmd)
+	for i < n {
+		for i < n && (cmd[i] == ' ' || cmd[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		var b strings.Builder
+		inQuotes := false
+		for i < n {
+			if !inQuotes && (cmd[i] == ' ' || cmd[i] == '\t') {
+				break
+			}
+			if cmd[i] == '\\' {
+				bs := 0
+				for i < n && cmd[i] == '\\' {
+					bs++
+					i++
+				}
+				if i < n && cmd[i] == '"' {
+					for range bs / 2 {
+						b.WriteByte('\\')
+					}
+					if bs%2 == 1 {
+						b.WriteByte('"')
+						i++
+					} else {
+						inQuotes = !inQuotes
+						i++
+					}
+				} else {
+					for range bs {
+						b.WriteByte('\\')
+					}
+				}
+				continue
+			}
+			if cmd[i] == '"' {
+				inQuotes = !inQuotes
+				i++
+				continue
+			}
+			b.WriteByte(cmd[i])
+			i++
+		}
+		args = append(args, b.String())
+	}
+	return args
+}
+
+func TestShellQuoteJoinForOS_PropertyBasedRoundTrip(t *testing.T) {
+	// Arrange
+	rng := rand.New(rand.NewPCG(12, 777))
+	frags := []string{
+		"", "plain", "a b", "it's", `say "hi"`, `C:\Program Files\Kura\`,
+		`\\server\share\`, `foo\"bar`, `trail\`, `a\\b\"c`, "$(whoami)",
+		"`id`", "semi;colon", "pipe|cmd", "日本語 パス", "--flag=val",
+	}
+	var unixChecked, winChecked, backslashQuoteCases int
+
+	// Act & Assert
+	for range 200 {
+		nParts := 1 + rng.IntN(5)
+		parts := make([]string, nParts)
+		for i := range nParts {
+			nFrags := 1 + rng.IntN(3)
+			var b strings.Builder
+			for range nFrags {
+				b.WriteString(frags[rng.IntN(len(frags))])
+			}
+			parts[i] = b.String()
+			if strings.Contains(parts[i], `\`) && strings.Contains(parts[i], `"`) {
+				backslashQuoteCases++
+			}
+		}
+
+		unixCmd := shellQuoteJoinForOS(parts, "linux")
+		gotUnix, err := parsePOSIXSingleQuoted(unixCmd)
+		if err != nil {
+			t.Fatalf("parsePOSIXSingleQuoted(%q) failed: %v (orig=%q)", unixCmd, err, parts)
+		}
+		if !slices.Equal(gotUnix, parts) {
+			t.Fatalf("unix round-trip mismatch: got=%q want=%q (cmd=%q)", gotUnix, parts, unixCmd)
+		}
+		unixChecked++
+
+		winCmd := shellQuoteJoinForOS(parts, "windows")
+		gotWin := parseWindowsCommandLine(winCmd)
+		if !slices.Equal(gotWin, parts) {
+			t.Fatalf("windows round-trip mismatch: got=%q want=%q (cmd=%q)", gotWin, parts, winCmd)
+		}
+		winChecked++
+	}
+
+	if unixChecked < 200 || winChecked < 200 || backslashQuoteCases < 30 {
+		t.Fatalf("insufficient PBT coverage: unix=%d win=%d bsQuote=%d", unixChecked, winChecked, backslashQuoteCases)
+	}
+}
+
+func TestParseNDJSON_FastPathAndFallbackEquivalence(t *testing.T) {
+	// Arrange
+	lsData := []byte(strings.Join([]string{
+		`{"struct_type":"snapshot","id":"0123456789abcdef"}`,
+		`{"struct_type":"node","name":"plain.txt","type":"file","path":"/a/plain.txt","size":42,"mtime":"2026-01-15T10:20:30Z","mode":420}`,
+		`{"message_type":"node","name":"esc\"quote.txt","type":"file","path":"/a/esc\"quote.txt","size":99,"mtime":"2026-01-15T10:20:30.123456+09:00","mode":420}`,
+		`{"struct_type":"node","name":"dir1","type":"dir","path":"/a/dir1","size":0,"mtime":"2026-01-15T10:20:30Z","mode":493}`,
+		`not valid json`,
+	}, "\n"))
+	diffData := []byte(strings.Join([]string{
+		`{"message_type":"change","path":"/a/added.txt","modifier":"+","size_diff":128}`,
+		`{"message_type":"change","path":"/a/esc\"mod.txt","modifier":"M","size_diff":-64}`,
+		`{"message_type":"statistics","source_snapshot":"aaa","target_snapshot":"bbb"}`,
+	}, "\n"))
+
+	// Act
+	files := parseListFilesNDJSON(lsData)
+	diffs := parseDiffJSON(diffData)
+
+	// Assert
+	if len(files) != 3 {
+		t.Fatalf("parseListFilesNDJSON: len=%d", len(files))
+	}
+	if files[0].Name != "plain.txt" || files[0].Size != 42 || files[1].Name != `esc"quote.txt` || files[2].Type != "dir" {
+		t.Fatalf("unexpected files: %+v", files)
+	}
+	if len(diffs) != 2 {
+		t.Fatalf("parseDiffJSON: len=%d", len(diffs))
+	}
+	if diffs[0].Modifier != "+" || diffs[0].SizeDiff != 128 || diffs[1].Path != `/a/esc"mod.txt` || diffs[1].SizeDiff != -64 {
+		t.Fatalf("unexpected diffs: %+v", diffs)
 	}
 }
