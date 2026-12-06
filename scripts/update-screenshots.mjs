@@ -55,7 +55,7 @@ function findChromiumBinary() {
   );
 }
 
-function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
+function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady = true } = {}) {
   const assetsDir = path.join(distDir, "assets");
   if (!fs.existsSync(assetsDir)) {
     throw new Error("frontend/dist/assets not found. Run 'mise run build:frontend' first.");
@@ -83,6 +83,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
       window.localStorage.setItem("kura:theme:v1", ${JSON.stringify(theme)});
     } catch {}
     const DEMO_EMPTY = ${JSON.stringify(empty)};
+    const DEMO_PQ_TLS = ${JSON.stringify(pqTlsReady)};
     const DEMO_VERSION = ${JSON.stringify(appVersion)};
     const DEMO_JA = ${JSON.stringify(jaLocale)};
     const DEMO_EN = ${JSON.stringify(enLocale)};
@@ -251,7 +252,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
               return {
                 healthy: true, os: "linux", arch: "amd64", appVersion: DEMO_VERSION,
                 restic: { available: true, path: "/usr/bin/restic", version: "restic 0.17.3 compiled with go1.25.0" },
-                rclone: { available: true, path: "/usr/bin/rclone", version: "rclone v1.69.1", goVersion: "go1.25.0", pqTlsReady: true, configPath: "~/.config/kura/rclone.conf" },
+                rclone: { available: true, path: "/usr/bin/rclone", version: DEMO_PQ_TLS ? "rclone v1.69.1" : "rclone v1.68.1", goVersion: DEMO_PQ_TLS ? "go1.25.0" : "go1.23.2", pqTlsReady: DEMO_PQ_TLS, configPath: "~/.config/kura/rclone.conf" },
                 fuse: { supported: true, available: true, binary: "fusermount3" },
                 schedulerOk: true, schedulerNote: "systemd --user (active)", checkedAt: "2026-12-04T09:00:00+09:00",
               };
@@ -745,6 +746,13 @@ async function main() {
     await run(`document.querySelector('[data-testid="notification-center-trigger"]')?.click()`);
     await sleep(450);
     await captureTo(auditDir, "24_notifications_popover_open.png");
+
+    // 25: Diagnostics PQ-TLS not-ready red status & remediation help popover
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", pqTlsReady: false }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelector('[aria-label*="PQ-TLS"]')?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "25_diagnostics_pq_tls_not_ready.png");
 
     // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
     const websiteHtml = buildWebsiteHtml();
