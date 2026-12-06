@@ -22,6 +22,9 @@ import type {
 } from "../types/kura";
 
 interface WailsRuntime {
+  Browser?: {
+    OpenURL?: (url: string) => Promise<void>;
+  };
   Call?: {
     ByName?: <T>(method: string, ...args: Array<unknown>) => Promise<T>;
   };
@@ -76,6 +79,20 @@ async function callGo<T>(
 
 function isWrappedEvent<T>(ev: { data?: T } | T): ev is { data?: T } {
   return typeof ev === "object" && ev !== null && "data" in ev;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) {
+    return;
+  }
+  const rt = runtime();
+  if (rt?.Browser?.OpenURL) {
+    await rt.Browser.OpenURL(url);
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }
 
 export function onEvent<T>(eventName: string, handler: (payload: T) => void): () => void {

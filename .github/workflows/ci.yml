@@ -99,6 +99,14 @@ jobs:
         run: pnpm run test
       - name: Build frontend
         run: pnpm run build
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run production E2E tests (Wails v3 runtime + Chromium)
+        working-directory: .
+        run: |
+          go mod download github.com/wailsapp/wails/v3
+          node scripts/e2e.mjs
 
   workflow-lint:
     name: Workflow and Secret Security Checks

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { VirtualList } from "./components/VirtualList";
 import { resetKuraStoreForTest } from "./state/kuraStore";
@@ -101,15 +101,24 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByLabelText("Filter operation")).toBeTruthy();
   });
 
-  it("displays app version and GitHub repository link in the bottom status bar", async () => {
-    await renderApp();
-    expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
-    const versionEl = screen.getByTestId("status-app-version");
-    expect(versionEl.textContent).toMatch(/^v/);
-    const repoLink = screen.getByRole("link", { name: /GitHub/i });
-    expect(repoLink.getAttribute("href")).toBe("https://github.com/tai-kun/kura");
-    expect(repoLink.getAttribute("target")).toBe("_blank");
-    expect(repoLink.getAttribute("rel")).toContain("noopener");
+  it("displays app version and opens GitHub repository link via Wails Browser.OpenURL", async () => {
+    const openUrl = vi.fn().mockResolvedValue(undefined);
+    const prevWails = window.wails;
+    window.wails = { ...prevWails, Browser: { OpenURL: openUrl } };
+    try {
+      await renderApp();
+      expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
+      const versionEl = screen.getByTestId("status-app-version");
+      expect(versionEl.textContent).toMatch(/^v/);
+      const repoLink = screen.getByRole("link", { name: /GitHub/i });
+      expect(repoLink.getAttribute("href")).toBe("https://github.com/tai-kun/kura");
+      expect(repoLink.getAttribute("target")).toBe("_blank");
+      expect(repoLink.getAttribute("rel")).toContain("noopener");
+      fireEvent.click(repoLink);
+      expect(openUrl).toHaveBeenCalledWith("https://github.com/tai-kun/kura");
+    } finally {
+      window.wails = prevWails;
+    }
   });
 });
 

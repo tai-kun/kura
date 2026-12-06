@@ -237,7 +237,7 @@ export function refreshKuraData(): Promise<void> {
     return revalidateInFlight;
   }
   updateSnapshot((prev) => ({ ...prev, revalidating: true }));
-  revalidateInFlight = Promise.all([
+  revalidateInFlight = Promise.allSettled([
     kuraApi.profile.list(),
     kuraApi.backup.listRuns({ limit: 1000 }),
     kuraApi.system.healthCheck(),
@@ -245,21 +245,30 @@ export function refreshKuraData(): Promise<void> {
     kuraApi.restore.listMounts(),
     kuraApi.update.getStatus(),
   ])
-    .then(([profiles, runs, health, presetFolders, mounts, updateStatus]) => {
+    .then(([profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]) => {
+      const firstError = [profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes].find(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      );
+      const errorMessage = firstError
+        ? firstError.reason instanceof Error
+          ? firstError.reason.message
+          : String(firstError.reason)
+        : "";
       updateSnapshot((prev) => ({
         ...prev,
         initialized: true,
         revalidating: false,
-        profiles,
-        runs,
-        health,
-        presetFolders: presetFolders.length > 0 ? presetFolders : [...DEFAULT_PRESET_FOLDERS],
-        mounts,
-        updateStatus,
+        profiles: profilesRes.status === "fulfilled" ? profilesRes.value : prev.profiles,
+        runs: runsRes.status === "fulfilled" ? runsRes.value : prev.runs,
+        health: healthRes.status === "fulfilled" ? healthRes.value : prev.health,
+        presetFolders:
+          presetsRes.status === "fulfilled" && presetsRes.value.length > 0
+            ? presetsRes.value
+            : prev.presetFolders,
+        mounts: mountsRes.status === "fulfilled" ? mountsRes.value : prev.mounts,
+        updateStatus: updateRes.status === "fulfilled" ? updateRes.value : prev.updateStatus,
+        banner: prev.banner || errorMessage,
       }));
-    })
-    .catch(() => {
-      updateSnapshot((prev) => ({ ...prev, revalidating: false }));
     })
     .finally(() => {
       revalidateInFlight = null;

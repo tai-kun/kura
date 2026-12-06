@@ -2,8 +2,21 @@ import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite-plus";
 
+const wailsRuntimeHtmlPlugin = {
+  name: "kura-wails-runtime-script",
+  transformIndexHtml: {
+    order: "post" as const,
+    handler(html: string) {
+      return html.replace(
+        '<script src="/theme-init.js"></script>',
+        '<script src="/theme-init.js"></script>\n    <script type="module" src="/wails/runtime.js"></script>',
+      );
+    },
+  },
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), wailsRuntimeHtmlPlugin],
   build: {
     outDir: "dist",
     emptyOutDir: true,
