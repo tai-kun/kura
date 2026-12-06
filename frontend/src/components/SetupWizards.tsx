@@ -716,8 +716,8 @@ export function FirstRunWizardDialog(props: {
             onToggleShow={() => setShowPassword((prev) => !prev)}
             autoComplete="new-password"
             placeholder={ui(
-              "例：12文字以上の強力なパスフレーズを入力",
-              "e.g. a strong passphrase (12+ characters)",
+              "例：強力なパスフレーズや複数行の暗号鍵を入力・貼り付け",
+              "e.g. a strong passphrase or multiline key (12+ characters)",
             )}
             error={
               passwordTooShort

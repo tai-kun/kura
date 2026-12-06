@@ -592,9 +592,9 @@ export function PasswordField(props: {
 
   return (
     <LabeledField label={props.label} help={props.help}>
-      <input
-        type={props.showPassword ? "text" : "password"}
-        className="password-input"
+      <Textarea
+        rows={3}
+        className={props.showPassword ? "password-textarea" : "password-textarea masked"}
         aria-label={ui("暗号化パスワード", "Encryption password")}
         aria-invalid={Boolean(props.error) || undefined}
         maxLength={INPUT_LIMITS.passwordMaxLen}

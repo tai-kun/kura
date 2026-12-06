@@ -64,8 +64,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /強力なパスワードを生成/ }));
     const pwInput = screen.getByLabelText("暗号化パスワード");
-    expect(pwInput.tagName).toBe("INPUT");
-    expect(pwInput.getAttribute("type")).toBe("password");
+    expect(pwInput.tagName).toBe("TEXTAREA");
+    expect(pwInput.classList.contains("masked")).toBe(true);
     expect(pwInput.getAttribute("autocomplete")).toBe("new-password");
 
     fireEvent.click(screen.getByRole("button", { name: "パスワード生成設定" }));
@@ -127,7 +127,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     const pwInput = screen.getByLabelText<HTMLInputElement>("暗号化パスワード");
     fireEvent.change(pwInput, { target: { value: "VerySecretPassphrase123!" } });
     fireEvent.click(screen.getByRole("button", { name: "パスワードを表示" }));
-    expect(pwInput.type).toBe("text");
+    expect(pwInput.classList.contains("masked")).toBe(false);
     expect(pwInput.value).toBe("VerySecretPassphrase123!");
 
     // Act
@@ -148,7 +148,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Assert
     const reopenedInput = screen.getByLabelText<HTMLInputElement>("暗号化パスワード");
     expect(reopenedInput.value).toBe("");
-    expect(reopenedInput.type).toBe("password");
+    expect(reopenedInput.tagName).toBe("TEXTAREA");
+    expect(reopenedInput.classList.contains("masked")).toBe(true);
   });
 
   it("auto-clears copied password after 45s even after dialog unmount, preserves overwritten text, and replaces timer on re-copy", async () => {
@@ -376,8 +377,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     const pwInput = screen.getByLabelText("暗号化パスワード");
-    expect(pwInput.tagName).toBe("INPUT");
-    expect(pwInput.getAttribute("type")).toBe("password");
+    expect(pwInput.tagName).toBe("TEXTAREA");
+    expect(pwInput.classList.contains("masked")).toBe(true);
     expect(pwInput.getAttribute("autocomplete")).toBe("current-password");
     fireEvent.change(pwInput, {
       target: { value: "existing-secret-passphrase" },
@@ -392,6 +393,37 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(id).toBe("migrated");
     expect(target.options).toEqual({ repo_path: "~/Backups/kura/old" });
     expect(submittedPassword).toBe("existing-secret-passphrase");
+  });
+
+  it("preserves multiline encryption passwords including newlines", () => {
+    // Arrange
+    const onComplete = vi.fn();
+    render(
+      <FirstRunWizardDialog
+        open
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        onComplete={onComplete}
+      />,
+    );
+
+    // Act
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    }
+    const pwArea = screen.getByLabelText<HTMLTextAreaElement>("暗号化パスワード");
+    const multilineSecret = "line-one-secret\nline-two-secret\nline-three";
+    fireEvent.change(pwArea, { target: { value: multilineSecret } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
+
+    // Assert
+    expect(pwArea.tagName).toBe("TEXTAREA");
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    const [, submittedPassword] = onComplete.mock.calls[0];
+    expect(submittedPassword).toBe(multilineSecret);
   });
 });
 

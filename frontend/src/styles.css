@@ -1118,28 +1118,20 @@ th {
   accent-color: var(--accent);
 }
 
-.password-input {
-  width: 100%;
-  height: var(--control-height);
-  min-height: var(--control-height);
-  padding: 0 12px;
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
+.password-textarea {
   font-family: var(--font-password);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.7;
   letter-spacing: 0.05em;
   font-variant-ligatures: none;
-  transition: 120ms ease;
+  resize: vertical;
+  min-height: 76px;
 }
-.password-input:focus-visible {
-  outline: none;
-  border-color: var(--ui-ring-border);
-  box-shadow: 0 0 0 3px var(--ui-ring);
+.password-textarea.masked {
+  -webkit-text-security: disc;
+  letter-spacing: 0.12em;
 }
-.password-input[aria-invalid="true"],
+.password-textarea[aria-invalid="true"],
 [data-slot="input"][aria-invalid="true"] {
   border-color: var(--err);
 }
