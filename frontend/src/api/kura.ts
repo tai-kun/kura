@@ -5,17 +5,18 @@ import type {
   DiffEntry,
   DryRunScanResult,
   EnvHealth,
-  PresetFolder,
   FileEntry,
   ForgetResult,
   ImportPreview,
   Language,
+  PresetFolder,
   Profile,
   Progress,
   RecoverySheet,
   ReleaseInfo,
   RetentionConfig,
   RunRecord,
+  SelectionConfig,
   SnapshotInfo,
   TargetConfig,
   UpdateProgress,
@@ -23,15 +24,9 @@ import type {
 } from "../types/kura";
 
 interface WailsRuntime {
-  Browser?: {
-    OpenURL?: (url: string) => Promise<void>;
-  };
-  Call?: {
-    ByName?: <T>(method: string, ...args: Array<unknown>) => Promise<T>;
-  };
-  Events?: {
-    On?: <T>(eventName: string, cb: (ev: { data?: T } | T) => void) => () => void;
-  };
+  Browser?: { OpenURL?: (url: string) => Promise<void> };
+  Call?: { ByName?: <T>(method: string, ...args: Array<unknown>) => Promise<T> };
+  Events?: { On?: <T>(eventName: string, cb: (ev: { data?: T } | T) => void) => () => void };
 }
 
 declare global {
@@ -40,24 +35,38 @@ declare global {
     _wails?: WailsRuntime;
   }
   interface ImportMeta {
-    readonly env: {
-      readonly DEV: boolean;
-      readonly MODE: string;
-    };
+    readonly env: { readonly DEV: boolean; readonly MODE: string };
   }
 }
 
 const SERVICE_PKG = "github.com/tai-kun/kura/internal/app/wails";
+export const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
-function runtime(): WailsRuntime | undefined {
-  if (typeof window === "undefined") {
-    return undefined;
+const runtime = (): WailsRuntime | undefined =>
+  typeof window === "undefined" ? undefined : (window.wails ?? window._wails);
+
+const allowMockFallback = (): boolean => import.meta.env.DEV || import.meta.env.MODE === "test";
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0) {
+    return promise;
   }
-  return window.wails ?? window._wails;
-}
-
-function allowMockFallback(): boolean {
-  return import.meta.env.DEV || import.meta.env.MODE === "test";
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(
+      () => reject(new Error(`RPC timeout (${timeoutMs}ms): ${label}`)),
+      timeoutMs,
+    );
+    promise.then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        globalThis.clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
 }
 
 async function callGo<T>(
@@ -65,10 +74,15 @@ async function callGo<T>(
   method: string,
   args: Array<unknown>,
   fallback: () => T,
+  timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
 ): Promise<T> {
   const rt = runtime();
   if (rt?.Call?.ByName) {
-    return rt.Call.ByName<T>(`${SERVICE_PKG}.${service}.${method}`, ...args);
+    return withTimeout(
+      rt.Call.ByName<T>(`${SERVICE_PKG}.${service}.${method}`, ...args),
+      timeoutMs,
+      `${service}.${method}`,
+    );
   }
   if (allowMockFallback()) {
     return fallback();
@@ -78,10 +92,6 @@ async function callGo<T>(
   );
 }
 
-function isWrappedEvent<T>(ev: { data?: T } | T): ev is { data?: T } {
-  return typeof ev === "object" && ev !== null && "data" in ev;
-}
-
 export async function openExternalUrl(url: string): Promise<void> {
   if (!/^https?:\/\//i.test(url)) {
     return;
@@ -89,27 +99,27 @@ export async function openExternalUrl(url: string): Promise<void> {
   const rt = runtime();
   if (rt?.Browser?.OpenURL) {
     await rt.Browser.OpenURL(url);
-    return;
-  }
-  if (typeof window !== "undefined") {
+  } else if (typeof window !== "undefined") {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 }
 
 export function onEvent<T>(eventName: string, handler: (payload: T) => void): () => void {
   const rt = runtime();
-  if (rt?.Events?.On) {
-    return rt.Events.On<T>(eventName, (ev) => {
-      if (isWrappedEvent(ev)) {
-        if (ev.data !== undefined) {
-          handler(ev.data);
-        }
-        return;
-      }
-      handler(ev);
-    });
+  if (!rt?.Events?.On) {
+    return () => {};
   }
-  return () => {};
+  const isWrapped = (ev: { data?: T } | T): ev is { data?: T } =>
+    typeof ev === "object" && ev !== null && "data" in ev;
+  return rt.Events.On<T>(eventName, (ev) => {
+    if (isWrapped(ev)) {
+      if (ev.data !== undefined) {
+        handler(ev.data);
+      }
+      return;
+    }
+    handler(ev);
+  });
 }
 
 export const embeddedCatalogs: Record<Language, Record<string, string>> = {
@@ -117,8 +127,6 @@ export const embeddedCatalogs: Record<Language, Record<string, string>> = {
   ja: jaCatalog,
 };
 
-let fallbackProfiles: Array<Profile> = [];
-let fallbackRuns: Array<RunRecord> = [];
 export const DEFAULT_PRESET_FOLDERS: Array<PresetFolder> = [
   { id: "docs", path: "~/Documents" },
   { id: "pics", path: "~/Pictures" },
@@ -127,8 +135,7 @@ export const DEFAULT_PRESET_FOLDERS: Array<PresetFolder> = [
   { id: "proj", path: "~/Projects" },
 ];
 
-let fallbackMounts: Array<ActiveMount> = [];
-let fallbackUpdate: UpdateStatus = {
+const INITIAL_UPDATE: UpdateStatus = {
   currentVersion: "0.1.0",
   available: false,
   skipped: false,
@@ -137,38 +144,75 @@ let fallbackUpdate: UpdateStatus = {
   installMode: "user_binary",
 };
 
+let fallbackProfiles: Array<Profile> = [];
+let fallbackRuns: Array<RunRecord> = [];
+let fallbackMounts: Array<ActiveMount> = [];
+let fallbackUpdate: UpdateStatus = { ...INITIAL_UPDATE };
+
+function makeFallbackRun(
+  prefix: string,
+  profileId: string,
+  targetId: string,
+  operation: RunRecord["operation"],
+): RunRecord {
+  const now = new Date().toISOString();
+  return {
+    id: `${prefix}-${Date.now()}`,
+    profileId,
+    targetId,
+    operation,
+    triggerSource: "manual",
+    status: "success",
+    startedAt: now,
+    finishedAt: now,
+    filesNew: 0,
+    filesChanged: 0,
+    filesUnmodified: 0,
+    bytesAdded: 0,
+    bytesProcessed: 0,
+    skippedCount: 0,
+  };
+}
+
 export const kuraApi = {
   profile: {
     list: () =>
       callGo<Array<Profile>>("ProfileService", "ListProfiles", [], () => [...fallbackProfiles]),
     save: (profile: Profile, initialPassword: string, initRepo: boolean) =>
-      callGo<Profile>("ProfileService", "SaveProfile", [profile, initialPassword, initRepo], () => {
-        const idx = fallbackProfiles.findIndex((p) => p.id === profile.id);
-        if (idx >= 0) {
-          fallbackProfiles[idx] = profile;
-        } else {
-          fallbackProfiles = [...fallbackProfiles, profile];
-        }
-        return profile;
-      }),
+      callGo<Profile>(
+        "ProfileService",
+        "SaveProfile",
+        [profile, initialPassword, initRepo],
+        () => {
+          const idx = fallbackProfiles.findIndex((p) => p.id === profile.id);
+          fallbackProfiles =
+            idx >= 0
+              ? fallbackProfiles.map((p, i) => (i === idx ? profile : p))
+              : [...fallbackProfiles, profile];
+          return profile;
+        },
+        initRepo ? 0 : DEFAULT_RPC_TIMEOUT_MS,
+      ),
     remove: (profileId: string) =>
       callGo<void>("ProfileService", "DeleteProfile", [profileId], () => {
         fallbackProfiles = fallbackProfiles.filter((p) => p.id !== profileId);
       }),
     dryRunScan: (profileId: string, targetId: string) =>
-      callGo<DryRunScanResult>("ProfileService", "DryRunScan", [profileId, targetId], () => ({
-        includedFiles: [],
-        excludedCount: 0,
-        skippedPaths: [],
-        totalBytes: 0,
-        tree: [],
-      })),
+      callGo<DryRunScanResult>(
+        "ProfileService",
+        "DryRunScan",
+        [profileId, targetId],
+        () => ({ includedFiles: [], excludedCount: 0, skippedPaths: [], totalBytes: 0, tree: [] }),
+        0,
+      ),
     dryRunForget: (profileId: string, targetId: string) =>
-      callGo<ForgetResult>("ProfileService", "DryRunForget", [profileId, targetId], () => ({
-        keptSnapshots: [],
-        removedSnapshots: [],
-        guardTriggered: false,
-      })),
+      callGo<ForgetResult>(
+        "ProfileService",
+        "DryRunForget",
+        [profileId, targetId],
+        () => ({ keptSnapshots: [], removedSnapshots: [], guardTriggered: false }),
+        0,
+      ),
     exportToml: (profileId: string) =>
       callGo<string>(
         "ProfileService",
@@ -215,49 +259,37 @@ export const kuraApi = {
           fallbackProfiles = [...fallbackProfiles, p];
           return p;
         },
+        0,
       ),
   },
 
   backup: {
-    runNow: (profileId: string, targetId: string) =>
-      callGo<RunRecord>("BackupService", "RunNow", [profileId, targetId], () => {
-        const now = new Date().toISOString();
-        const rec: RunRecord = {
-          id: `run-${Date.now()}`,
-          profileId,
-          targetId,
-          operation: "backup",
-          triggerSource: "manual",
-          status: "success",
-          startedAt: now,
-          finishedAt: now,
-          filesNew: 0,
-          filesChanged: 0,
-          filesUnmodified: 0,
-          bytesAdded: 0,
-          bytesProcessed: 0,
-          skippedCount: 0,
-        };
-        fallbackRuns = [rec, ...fallbackRuns];
-        return rec;
-      }),
+    runNow: (profileId: string, targetId: string, idempotencyKey?: string) =>
+      callGo<RunRecord>(
+        "BackupService",
+        idempotencyKey ? "RunNowWithKey" : "RunNow",
+        idempotencyKey ? [profileId, targetId, idempotencyKey] : [profileId, targetId],
+        () => {
+          const rec = makeFallbackRun("run", profileId, targetId, "backup");
+          fallbackRuns = [rec, ...fallbackRuns];
+          return rec;
+        },
+        0,
+      ),
     cancel: (runId: string) => callGo<boolean>("BackupService", "CancelRun", [runId], () => true),
-    runMaintenance: (profileId: string, targetId: string, mode: "prune" | "check") =>
-      callGo<RunRecord>("BackupService", "RunMaintenance", [profileId, targetId, mode], () => ({
-        id: `maint-${Date.now()}`,
-        profileId,
-        targetId,
-        operation: mode,
-        triggerSource: "manual",
-        status: "success",
-        startedAt: new Date().toISOString(),
-        filesNew: 0,
-        filesChanged: 0,
-        filesUnmodified: 0,
-        bytesAdded: 0,
-        bytesProcessed: 0,
-        skippedCount: 0,
-      })),
+    runMaintenance: (
+      profileId: string,
+      targetId: string,
+      mode: "prune" | "check",
+      idempotencyKey?: string,
+    ) =>
+      callGo<RunRecord>(
+        "BackupService",
+        idempotencyKey ? "RunMaintenanceWithKey" : "RunMaintenance",
+        idempotencyKey ? [profileId, targetId, mode, idempotencyKey] : [profileId, targetId, mode],
+        () => makeFallbackRun("maint", profileId, targetId, mode),
+        0,
+      ),
     unlockManual: (profileId: string, targetId: string) =>
       callGo<void>("BackupService", "UnlockManual", [profileId, targetId], () => undefined),
     listRuns: (filter: {
@@ -289,6 +321,7 @@ export const kuraApi = {
         "DiffSnapshots",
         [profileId, targetId, fromId, toId],
         () => [],
+        0,
       ),
     restoreFiles: (
       profileId: string,
@@ -297,25 +330,35 @@ export const kuraApi = {
       destDir: string,
       includePaths: Array<string>,
       overwrite: boolean,
+      idempotencyKey?: string,
     ) =>
       callGo<string>(
         "RestoreService",
-        "RestoreFiles",
-        [profileId, targetId, snapshotId, destDir, includePaths, overwrite],
+        idempotencyKey ? "RestoreFilesWithKey" : "RestoreFiles",
+        idempotencyKey
+          ? [profileId, targetId, snapshotId, destDir, includePaths, overwrite, idempotencyKey]
+          : [profileId, targetId, snapshotId, destDir, includePaths, overwrite],
         () => destDir,
+        0,
       ),
     mount: (profileId: string, targetId: string) =>
-      callGo<ActiveMount>("RestoreService", "MountSnapshot", [profileId, targetId], () => {
-        const m: ActiveMount = {
-          id: `mount-${Date.now()}`,
-          profileId,
-          targetId,
-          mountDir: `/tmp/kura-mount-${profileId}`,
-          mountedAt: new Date().toISOString(),
-        };
-        fallbackMounts = [...fallbackMounts, m];
-        return m;
-      }),
+      callGo<ActiveMount>(
+        "RestoreService",
+        "MountSnapshot",
+        [profileId, targetId],
+        () => {
+          const m: ActiveMount = {
+            id: `mount-${Date.now()}`,
+            profileId,
+            targetId,
+            mountDir: `/tmp/kura-mount-${profileId}`,
+            mountedAt: new Date().toISOString(),
+          };
+          fallbackMounts = [...fallbackMounts, m];
+          return m;
+        },
+        0,
+      ),
     unmount: (mountId: string) =>
       callGo<void>("RestoreService", "UnmountSnapshot", [mountId], () => {
         fallbackMounts = fallbackMounts.filter((m) => m.id !== mountId);
@@ -367,6 +410,7 @@ export const kuraApi = {
         "ExportDiagnosticZip",
         [outPath, anonymizePaths],
         () => undefined,
+        0,
       ),
     getPresetFolders: () =>
       callGo<Array<PresetFolder>>("SystemService", "GetPresetFolders", [], () => [
@@ -393,7 +437,7 @@ export const kuraApi = {
       callGo<void>("UpdateService", "DisableChecks", [], () => {
         fallbackUpdate = { ...fallbackUpdate, checkEnabled: false, available: false };
       }),
-    applyUpgrade: () => callGo<void>("UpdateService", "ApplyUpgrade", [], () => undefined),
+    applyUpgrade: () => callGo<void>("UpdateService", "ApplyUpgrade", [], () => undefined, 0),
   },
 
   events: {
@@ -408,6 +452,71 @@ export const kuraApi = {
   },
 };
 
+const EMPTY_SELECTION: SelectionConfig = {
+  paths: [],
+  respectGitignore: true,
+  includeGitDir: true,
+  useGlobalGitignore: false,
+  include: [],
+  exclude: [],
+};
+
+function buildTarget(params: {
+  profileId: string;
+  id: string;
+  type: "local" | "gdrive";
+  primary: boolean;
+  enabled?: boolean;
+  schedule?: string;
+  options: Record<string, string | number | boolean>;
+  selection?: SelectionConfig;
+  retention?: RetentionConfig;
+  uploadLimitKiB?: number;
+}): TargetConfig {
+  const isGDrive = params.type === "gdrive";
+  const target: TargetConfig = {
+    id: params.id,
+    type: params.type,
+    primary: params.primary,
+    mode: "read_write",
+    enabled: params.enabled ?? true,
+    schedule: params.schedule ?? (isGDrive ? "daily" : "hourly"),
+    passwordKeyringKey: `kura:profile:${params.profileId}:${params.id}`,
+    options: params.options,
+    selection: params.selection ?? { ...EMPTY_SELECTION, paths: [], include: [], exclude: [] },
+    retention: params.retention ?? {
+      groupBy: "tags",
+      keepLast: isGDrive ? 3 : 5,
+      keepDaily: isGDrive ? 7 : 14,
+      keepWeekly: isGDrive ? 4 : 8,
+      keepMonthly: isGDrive ? 6 : 12,
+      minKeepGuard: 1,
+    },
+    maintenance: isGDrive
+      ? {
+          pruneSchedule: "Sun *-*-* 04:00:00",
+          checkSchedule: "*-*-15 04:30:00",
+          checkReadDataSubset: "5%",
+        }
+      : {
+          pruneSchedule: "Sun *-*-* 03:00:00",
+          checkSchedule: "*-*-01 04:00:00",
+          checkReadDataSubset: "10%",
+        },
+    recovery: {
+      autoUnlockStaleMinutes: 30,
+      retryMaxAttempts: isGDrive ? 5 : 4,
+      retryInitialDelaySec: isGDrive ? 10 : 5,
+      uploadLimitKiB: params.uploadLimitKiB ?? 0,
+    },
+  };
+  if (!params.primary) {
+    target.inheritSelection = true;
+    target.inheritRetention = true;
+  }
+  return target;
+}
+
 export function createSecondaryTarget(
   profileId: string,
   type: "local" | "gdrive",
@@ -419,96 +528,25 @@ export function createSecondaryTarget(
     id = `${type}-${seq}`;
     seq += 1;
   }
-
-  if (type === "gdrive") {
-    return {
-      id,
-      type: "gdrive",
-      primary: false,
-      mode: "read_write",
-      enabled: true,
-      schedule: "daily",
-      passwordKeyringKey: `kura:profile:${profileId}:${id}`,
-      inheritSelection: true,
-      inheritRetention: true,
-      options: {
-        rclone_remote: "kura-gdrive",
-        repo_subpath: `KuraBackups/${profileId}`,
-        custom_client_id_enabled: false,
-      },
-      selection: {
-        paths: [],
-        respectGitignore: true,
-        includeGitDir: true,
-        useGlobalGitignore: false,
-        include: [],
-        exclude: [],
-      },
-      retention: {
-        groupBy: "tags",
-        keepLast: 3,
-        keepDaily: 7,
-        keepWeekly: 4,
-        keepMonthly: 6,
-        minKeepGuard: 1,
-      },
-      maintenance: {
-        pruneSchedule: "Sun *-*-* 04:00:00",
-        checkSchedule: "*-*-15 04:30:00",
-        checkReadDataSubset: "5%",
-      },
-      recovery: {
-        autoUnlockStaleMinutes: 30,
-        retryMaxAttempts: 5,
-        retryInitialDelaySec: 10,
-        uploadLimitKiB: 4096,
-      },
-    };
-  }
-
-  return {
+  return buildTarget({
+    profileId,
     id,
-    type: "local",
+    type,
     primary: false,
-    mode: "read_write",
-    enabled: true,
-    schedule: "hourly",
-    passwordKeyringKey: `kura:profile:${profileId}:${id}`,
-    inheritSelection: true,
-    inheritRetention: true,
-    options: {
-      repo_path: `~/Backups/kura/${profileId}`,
-      mount_point: "",
-      marker_file: ".kura-target",
-    },
-    selection: {
-      paths: [],
-      respectGitignore: true,
-      includeGitDir: true,
-      useGlobalGitignore: false,
-      include: [],
-      exclude: [],
-    },
-    retention: {
-      groupBy: "tags",
-      keepLast: 5,
-      keepDaily: 14,
-      keepWeekly: 8,
-      keepMonthly: 12,
-      minKeepGuard: 1,
-    },
-    maintenance: {
-      pruneSchedule: "Sun *-*-* 03:00:00",
-      checkSchedule: "*-*-01 04:00:00",
-      checkReadDataSubset: "10%",
-    },
-    recovery: {
-      autoUnlockStaleMinutes: 30,
-      retryMaxAttempts: 4,
-      retryInitialDelaySec: 5,
-      uploadLimitKiB: 0,
-    },
-  };
+    uploadLimitKiB: type === "gdrive" ? 4096 : 0,
+    options:
+      type === "gdrive"
+        ? {
+            rclone_remote: "kura-gdrive",
+            repo_subpath: `KuraBackups/${profileId}`,
+            custom_client_id_enabled: false,
+          }
+        : {
+            repo_path: `~/Backups/kura/${profileId}`,
+            mount_point: "",
+            marker_file: ".kura-target",
+          },
+  });
 }
 
 export function createDefaultProfile(
@@ -529,7 +567,7 @@ export function createDefaultProfile(
   },
 ): Profile {
   const primaryType = overrides?.primaryType ?? "local";
-  const selection = {
+  const selection: SelectionConfig = {
     paths,
     respectGitignore: overrides?.respectGitignore ?? true,
     includeGitDir: true,
@@ -553,14 +591,12 @@ export function createDefaultProfile(
       enabled: true,
       embedConfigInRepo: true,
       targets: [
-        {
+        buildTarget({
+          profileId: id,
           id: "gdrive",
           type: "gdrive",
           primary: true,
-          mode: "read_write",
-          enabled: true,
           schedule: overrides?.schedule ?? "daily",
-          passwordKeyringKey: `kura:profile:${id}:gdrive`,
           options: {
             rclone_remote: overrides?.rcloneRemote?.trim() || "kura-gdrive",
             repo_subpath: overrides?.repoSubpath?.trim() || `KuraBackups/${id}`,
@@ -568,58 +604,29 @@ export function createDefaultProfile(
           },
           selection,
           retention,
-          maintenance: {
-            pruneSchedule: "Sun *-*-* 04:00:00",
-            checkSchedule: "*-*-15 04:30:00",
-            checkReadDataSubset: "5%",
-          },
-          recovery: {
-            autoUnlockStaleMinutes: 30,
-            retryMaxAttempts: 5,
-            retryInitialDelaySec: 10,
-            uploadLimitKiB: 0,
-          },
-        },
+        }),
       ],
     };
   }
 
   const secondaryGDrive = createSecondaryTarget(id, "gdrive", ["local"]);
   secondaryGDrive.enabled = false;
-
   return {
     id,
     name,
     enabled: true,
     embedConfigInRepo: true,
     targets: [
-      {
+      buildTarget({
+        profileId: id,
         id: "local",
         type: "local",
         primary: true,
-        mode: "read_write",
-        enabled: true,
         schedule: overrides?.schedule ?? "hourly",
-        passwordKeyringKey: `kura:profile:${id}:local`,
-        options: {
-          repo_path: repoPath,
-          mount_point: mountPoint,
-          marker_file: markerFile,
-        },
+        options: { repo_path: repoPath, mount_point: mountPoint, marker_file: markerFile },
         selection,
         retention,
-        maintenance: {
-          pruneSchedule: "Sun *-*-* 03:00:00",
-          checkSchedule: "*-*-01 04:00:00",
-          checkReadDataSubset: "10%",
-        },
-        recovery: {
-          autoUnlockStaleMinutes: 30,
-          retryMaxAttempts: 4,
-          retryInitialDelaySec: 5,
-          uploadLimitKiB: 0,
-        },
-      },
+      }),
       secondaryGDrive,
     ],
   };
@@ -629,11 +636,5 @@ export function resetFallbackApiForTest(): void {
   fallbackProfiles = [];
   fallbackRuns = [];
   fallbackMounts = [];
-  fallbackUpdate = {
-    currentVersion: "0.1.0",
-    available: false,
-    skipped: false,
-    checkEnabled: true,
-    installMode: "user_binary",
-  };
+  fallbackUpdate = { ...INITIAL_UPDATE };
 }

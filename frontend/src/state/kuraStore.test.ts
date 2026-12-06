@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
-import { createDefaultProfile } from "../api/kura";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { createDefaultProfile, kuraApi } from "../api/kura";
 import {
   changeStoreTheme,
   getKuraSnapshot,
@@ -9,10 +9,11 @@ import {
 } from "./kuraStore";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   resetKuraStoreForTest();
 });
 
-describe("kuraStore localStorage isolation", () => {
+describe("kuraStore localStorage isolation & theme resolution", () => {
   it("does not persist profiles, runs, health, or mounts to localStorage and purges legacy cache", async () => {
     // Arrange
     localStorage.setItem(
@@ -32,11 +33,42 @@ describe("kuraStore localStorage isolation", () => {
     expect(localStorage.getItem("kura:swr:v1")).toBeNull();
     expect(localStorage.getItem("kura:theme:v1")).toBe("dark");
     expect(getKuraSnapshot().theme).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
       const val = key ? (localStorage.getItem(key) ?? "") : "";
       expect(val).not.toContain("/home/user/Secret");
       expect(val).not.toContain("detailLog");
     }
+  });
+
+  it("always resolves data-theme to light or dark even when system theme is selected", () => {
+    // Act
+    changeStoreTheme("system");
+
+    // Assert
+    expect(["light", "dark"]).toContain(document.documentElement.dataset.theme);
+  });
+});
+
+describe("kuraStore graceful degradation", () => {
+  it("preserves last-known profiles and records per-service errors on partial backend failure", async () => {
+    // Arrange
+    const existing = createDefaultProfile("docs", "Docs", ["~/Documents"], "~/Backups/docs");
+    setStoreProfiles([existing]);
+    vi.spyOn(kuraApi.profile, "list").mockRejectedValueOnce(new Error("profile backend down"));
+    vi.spyOn(kuraApi.backup, "listRuns").mockRejectedValueOnce(new Error("runs backend down"));
+
+    // Act
+    await refreshKuraData();
+    const snap = getKuraSnapshot();
+
+    // Assert
+    expect(snap.profiles).toHaveLength(1);
+    expect(snap.profiles[0]?.id).toBe("docs");
+    expect(snap.serviceErrors.profiles).toBe("profile backend down");
+    expect(snap.serviceErrors.runs).toBe("runs backend down");
+    expect(snap.serviceErrors.health).toBeUndefined();
+    expect(snap.lastSyncedAt).not.toBeNull();
   });
 });

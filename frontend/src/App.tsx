@@ -1,28 +1,17 @@
 import {
   Suspense,
   use,
-  useCallback,
   useMemo,
   useOptimistic,
+  useRef,
   useState,
   useSyncExternalStore,
   useTransition,
 } from "react";
-import {
-  AlertDialog,
-  AlertDialogBackdrop,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-} from "@ui-sdk/react/alert-dialog";
+import type { ReactNode } from "react";
 import { Button } from "@ui-sdk/react/button";
-import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-
-import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
-
 import {
   Popover,
   PopoverClose,
@@ -36,21 +25,24 @@ import {
   ProgressTrack,
   ProgressValue,
 } from "@ui-sdk/react/progress";
-import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
 import { createSecondaryTarget, embeddedCatalogs, kuraApi, openExternalUrl } from "./api/kura";
-import { RetentionPopover } from "./components/RetentionPopover";
-import { TargetEditor } from "./components/TargetEditor";
-import { formatDateTime, formatSchedule } from "./lib/formatters";
-import { INPUT_LIMITS } from "./lib/limits";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FieldHelp } from "./components/FieldHelp";
-import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
+import {
+  CheckRow,
+  ConfirmDialog,
+  DisclosureSection,
+  EmptyState,
+  LabeledField,
+  SelectBox,
+  SettingSwitchRow,
+} from "./components/FormControls";
 import {
   ChevronIcon,
   DashboardIcon,
   DiagnosticsIcon,
-  EmptyBoxIcon,
   KuraMarkIcon,
   LinkIcon,
   PlayIcon,
@@ -58,18 +50,25 @@ import {
   ProfilesIcon,
   RestoreIcon,
 } from "./components/Icons";
+import { RetentionPopover } from "./components/RetentionPopover";
+import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
+import { TargetEditor } from "./components/TargetEditor";
 import { VirtualList } from "./components/VirtualList";
+import { formatDateTime, formatSchedule } from "./lib/formatters";
+import { INPUT_LIMITS } from "./lib/limits";
 import {
   changeStoreLanguage,
   changeStoreTheme,
+  clearUpdateProgress,
   getInitialLoadPromise,
   getKuraSnapshot,
-  clearUpdateProgress,
   refreshKuraData,
   saveStoreDefaultExcludePatterns,
+  setOptimisticProgress,
   setStoreBanner,
   setStoreMounts,
   setStoreProfiles,
+  setStoreUpdateStatus,
   subscribeKuraStore,
 } from "./state/kuraStore";
 import type {
@@ -80,8 +79,26 @@ import type {
   NavTab,
   Profile,
   RecoverySheet,
+  RunRecord,
+  ServiceKey,
   SnapshotInfo,
+  UpdateStatus,
 } from "./types/kura";
+
+const STATUS_JA = new Map<string, string>([
+  ["success", "成功"],
+  ["warning", "警告"],
+  ["failed", "失敗"],
+  ["skipped", "スキップ"],
+  ["canceled", "キャンセル"],
+  ["running", "実行中"],
+]);
+const OP_JA = new Map<string, string>([
+  ["backup", "バックアップ"],
+  ["prune", "古い履歴の整理"],
+  ["check", "整合性チェック"],
+  ["restore", "復元"],
+]);
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) {
@@ -89,39 +106,103 @@ function formatBytes(bytes: number): string {
   }
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  return `${(bytes / 1024 ** idx).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
+
+function createIdempotencyKey(prefix: string): string {
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}:${id}`;
+}
+
+interface ConfirmSpec {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}
+
+interface RestoreState {
+  profileId: string;
+  targetId: string;
+  snapshots: Array<SnapshotInfo>;
+  selectedId: string;
+  compareId: string;
+  files: Array<FileEntry>;
+  selectedPaths: Array<string>;
+  filter: string;
+  extFilter: string;
+  destDir: string;
+  overwrite: boolean;
+  diff: Array<DiffEntry>;
+}
+
+const EMPTY_RESTORE: RestoreState = {
+  profileId: "",
+  targetId: "local",
+  snapshots: [],
+  selectedId: "",
+  compareId: "",
+  files: [],
+  selectedPaths: [],
+  filter: "",
+  extFilter: "",
+  destDir: "",
+  overwrite: false,
+  diff: [],
+};
 
 export function App() {
   return (
-    <Suspense fallback={<AppSkeleton />}>
-      <AppWorkspace initialLoad={getInitialLoadPromise()} />
-    </Suspense>
+    <ErrorBoundary>
+      <Suspense fallback={<AppSkeleton />}>
+        <AppWorkspace initialLoad={getInitialLoadPromise()} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function SkeletonLines({ title }: { title?: boolean }) {
+  return (
+    <div className="stack" aria-busy="true">
+      {title && <div className="skeleton-line skeleton-title" />}
+      <div className="skeleton-line" />
+      <div className="skeleton-line skeleton-short" />
+    </div>
   );
 }
 
 function AppSkeleton() {
   return (
     <div className="app-shell" aria-busy="true" aria-label="Loading Kura">
-      <header className="top-nav">
+      <header className="row-between top-nav">
         <div className="row">
-          <span className="brand">Kura</span>
+          <span className="row-compact brand">Kura</span>
           <div className="skeleton-line" style={{ width: 320 }} />
         </div>
         <div className="skeleton-line" style={{ width: 96 }} />
       </header>
-      <main className="main-content">
-        <div className="grid-2">
-          {[0, 1].map((idx) => (
-            <div key={idx} className="card stack">
-              <div className="skeleton-line skeleton-title" />
-              <div className="skeleton-line" />
-              <div className="skeleton-line skeleton-short" />
-            </div>
-          ))}
+      <main className="flex-col main-content">
+        <div className="flex-col page-frame">
+          <div className="vault-summary">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="stack stat-card">
+                <SkeletonLines title />
+              </div>
+            ))}
+          </div>
+          <div className="grid-2">
+            {[0, 1].map((i) => (
+              <div key={i} className="card">
+                <SkeletonLines title />
+              </div>
+            ))}
+          </div>
         </div>
       </main>
-      <footer className="status-bar">
+      <footer className="row-between status-bar">
         <div className="skeleton-line" style={{ width: 120 }} />
         <div className="skeleton-line" style={{ width: 140 }} />
       </footer>
@@ -135,122 +216,181 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot, getKuraSnapshot);
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [updateOpen, setUpdateOpen] = useState(false);
-  const [upgrading, setUpgrading] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   const [optimisticProfiles, applyOptimisticProfiles] = useOptimistic(
     store.profiles,
-    (_current: Array<Profile>, next: Array<Profile>) => next,
+    (_cur: Array<Profile>, next: Array<Profile>) => next,
   );
   const [optimisticMounts, applyOptimisticMounts] = useOptimistic(
     store.mounts,
-    (_current, next: typeof store.mounts) => next,
+    (_cur, next: typeof store.mounts) => next,
+  );
+  const [optimisticUpdateStatus, applyOptimisticUpdateStatus] = useOptimistic(
+    store.updateStatus,
+    (_cur: UpdateStatus | null, next: UpdateStatus | null) => next,
   );
 
   const [showFirstRunWizard, setShowFirstRunWizard] = useState(false);
   const [showConnectWizard, setShowConnectWizard] = useState(false);
-  const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
-  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<Profile | null>(null);
-  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
-    profile: Profile;
-    targetId: string;
-    label: string;
-  } | null>(null);
+  const [confirmSpec, setConfirmSpec] = useState<ConfirmSpec | null>(null);
 
-  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+  const [selectedProfileId, setSelectedProfileId] = useState("");
   const [draftProfile, setDraftProfile] = useState<Profile | null>(null);
+  const [dirtyTargetIds, setDirtyTargetIds] = useState<Set<string>>(() => new Set());
   const [dryRunScan, setDryRunScan] = useState<DryRunScanResult | null>(null);
   const [dryRunForget, setDryRunForget] = useState<ForgetResult | null>(null);
 
-  const [restoreProfileId, setRestoreProfileId] = useState("");
-  const [restoreTargetId, setRestoreTargetId] = useState("local");
-  const [snapshots, setSnapshots] = useState<Array<SnapshotInfo>>([]);
-  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
-  const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
-  const [compareSnapshotId, setCompareSnapshotId] = useState("");
-  const [snapshotFiles, setSnapshotFiles] = useState<Array<FileEntry>>([]);
-  const [selectedPaths, setSelectedPaths] = useState<Array<string>>([]);
-  const [fileFilter, setFileFilter] = useState("");
-  const [restoreDestDir, setRestoreDestDir] = useState("");
-  const [overwriteMode, setOverwriteMode] = useState(false);
-  const [diffEntries, setDiffEntries] = useState<Array<DiffEntry>>([]);
+  const [restore, setRestore] = useState<RestoreState>(EMPTY_RESTORE);
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [diag, setDiag] = useState<{
+    expandedRunId: string | null;
+    statusFilter: string;
+    opFilter: string;
+    recoverySheet: RecoverySheet | null;
+    outPath: string;
+    anonymizePaths: boolean;
+  }>({
+    expandedRunId: null,
+    statusFilter: "",
+    opFilter: "",
+    recoverySheet: null,
+    outPath: "",
+    anonymizePaths: true,
+  });
 
-  const [logStatusFilter, setLogStatusFilter] = useState("");
-  const [logOpFilter, setLogOpFilter] = useState("");
-  const [recoverySheet, setRecoverySheet] = useState<RecoverySheet | null>(null);
-  const [diagOutPath, setDiagOutPath] = useState("");
-  const [anonymizePaths, setAnonymizePaths] = useState(true);
+  const snapshotCacheRef = useRef<Map<string, Array<SnapshotInfo>>>(new Map());
+  const fileCacheRef = useRef<Map<string, Array<FileEntry>>>(new Map());
+  const reqIdRef = useRef({ snapshots: 0, files: 0 });
+  const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
-  const t = useCallback(
-    (key: string, params?: Record<string, string | number>) => {
-      let msg = store.dict[key] ?? embeddedCatalogs.en[key] ?? key;
-      if (params) {
-        for (const [k, v] of Object.entries(params)) {
-          msg = msg.replaceAll(`{${k}}`, String(v));
-        }
+  const isJa = store.lang === "ja";
+  const ui = (ja: string, en: string) => (isJa ? ja : en);
+  const patchRestore = (patch: Partial<RestoreState>) => setRestore((p) => ({ ...p, ...patch }));
+  const patchDiag = (patch: Partial<typeof diag>) => setDiag((p) => ({ ...p, ...patch }));
+
+  const t = (key: string, params?: Record<string, string | number>) => {
+    let msg = store.dict[key] ?? embeddedCatalogs.en[key] ?? key;
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        msg = msg.replaceAll(`{${k}}`, String(v));
       }
-      return msg;
-    },
-    [store.dict],
-  );
+    }
+    return msg;
+  };
 
-  const formatActionError = useCallback(
-    (err: unknown): string => {
-      const candidate =
-        err &&
-        typeof err === "object" &&
-        "cause" in err &&
-        err.cause &&
-        typeof err.cause === "object"
-          ? err.cause
-          : err;
-      if (
-        candidate &&
-        typeof candidate === "object" &&
-        "code" in candidate &&
-        typeof candidate.code === "string"
-      ) {
-        let params: Record<string, string | number> | undefined;
-        if ("params" in candidate && candidate.params && typeof candidate.params === "object") {
-          const collected: Record<string, string | number> = {};
-          for (const [k, v] of Object.entries(candidate.params)) {
-            if (typeof v === "string" || typeof v === "number") {
-              collected[k] = v;
-            }
+  const formatActionError = (err: unknown): string => {
+    const c =
+      err && typeof err === "object" && "cause" in err && err.cause && typeof err.cause === "object"
+        ? err.cause
+        : err;
+    if (c && typeof c === "object" && "code" in c && typeof c.code === "string") {
+      const params: Record<string, string | number> = {};
+      if ("params" in c && c.params && typeof c.params === "object") {
+        for (const [k, v] of Object.entries(c.params)) {
+          if (typeof v === "string" || typeof v === "number") {
+            params[k] = v;
           }
-          params = collected;
         }
-        return t(candidate.code, params);
       }
-      if (err instanceof Error) {
-        return err.message in store.dict ? t(err.message) : err.message;
-      }
-      return String(err);
-    },
-    [store.dict, t],
-  );
+      return t(c.code, params);
+    }
+    return err instanceof Error
+      ? err.message in store.dict
+        ? t(err.message)
+        : err.message
+      : String(err);
+  };
 
-  const runSafe = useCallback(
-    async (action: () => Promise<void>) => {
+  const runSafe = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch (error) {
+      setStoreBanner(formatActionError(error), "error");
+    }
+  };
+
+  const setBusyKey = (key: string, active: boolean) =>
+    setBusy((prev) => {
+      if (active) {
+        return { ...prev, [key]: true };
+      }
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+
+  const runBusy = (key: string, action: () => Promise<void>) => {
+    setBusyKey(key, true);
+    void runSafe(action).finally(() => setBusyKey(key, false));
+  };
+
+  const runOptimistic = (apply: () => void, task: () => Promise<void>, onError?: () => void) => {
+    startTransition(async () => {
+      apply();
       try {
-        await action();
+        await task();
       } catch (error) {
-        setStoreBanner(formatActionError(error));
+        onError?.();
+        setStoreBanner(formatActionError(error), "error");
       }
-    },
-    [formatActionError],
-  );
+    });
+  };
 
+  const acquireIdempotencyKey = (slot: string): string => {
+    const existing = idempotencyKeysRef.current.get(slot);
+    if (existing) {
+      return existing;
+    }
+    const created = createIdempotencyKey(slot);
+    idempotencyKeysRef.current.set(slot, created);
+    return created;
+  };
+
+  const profileMap = useMemo(
+    () => new Map(optimisticProfiles.map((p) => [p.id, p])),
+    [optimisticProfiles],
+  );
+  const resolveProfileName = (id: string) => profileMap.get(id)?.name || id;
+  const resolveTargetLabel = (profileId: string, targetId: string) => {
+    const tgt = profileMap.get(profileId)?.targets.find((x) => x.id === targetId);
+    return tgt ? t(`provider.${tgt.type}.name`) : targetId;
+  };
+
+  const latestRunByKey = useMemo(() => {
+    const map = new Map<string, RunRecord>();
+    for (const run of store.runs) {
+      const key = `${run.profileId}:${run.targetId}`;
+      if (!map.has(key)) {
+        map.set(key, run);
+      }
+    }
+    return map;
+  }, [store.runs]);
+
+  const runsSummary = useMemo(() => {
+    let maxBytesProcessed = 0;
+    let failedCount = 0;
+    for (const run of store.runs) {
+      if (run.bytesProcessed > maxBytesProcessed) {
+        maxBytesProcessed = run.bytesProcessed;
+      }
+      if (run.status === "failed") {
+        failedCount += 1;
+      }
+    }
+    return {
+      totalTargets: optimisticProfiles.reduce((acc, p) => acc + p.targets.length, 0),
+      maxBytesProcessed,
+      failedCount,
+    };
+  }, [store.runs, optimisticProfiles]);
+
+  const selectedPathSet = useMemo(() => new Set(restore.selectedPaths), [restore.selectedPaths]);
   const effectiveSelectedProfileId = selectedProfileId || optimisticProfiles[0]?.id || "";
-  const effectiveRestoreProfileId = restoreProfileId || optimisticProfiles[0]?.id || "";
-
-  const selectedProfile = useMemo(
-    () =>
-      optimisticProfiles.find((p) => p.id === effectiveSelectedProfileId) ??
-      optimisticProfiles[0] ??
-      null,
-    [optimisticProfiles, effectiveSelectedProfileId],
-  );
+  const effectiveRestoreProfileId = restore.profileId || optimisticProfiles[0]?.id || "";
+  const selectedProfile =
+    profileMap.get(effectiveSelectedProfileId) ?? optimisticProfiles[0] ?? null;
   const activeProfile =
     draftProfile && selectedProfile && draftProfile.id === selectedProfile.id
       ? draftProfile
@@ -260,70 +400,77 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   );
 
   const filteredFiles = useMemo(() => {
-    const q = fileFilter.trim().toLowerCase();
-    if (!q) {
-      return snapshotFiles;
+    const q = restore.filter.trim().toLowerCase();
+    const ext = restore.extFilter.trim().toLowerCase().replace(/^\./, "");
+    if (!q && !ext) {
+      return restore.files;
     }
-    return snapshotFiles.filter((f) => f.path.toLowerCase().includes(q));
-  }, [snapshotFiles, fileFilter]);
+    return restore.files.filter((f) => {
+      const p = f.path.toLowerCase();
+      return (!q || p.includes(q)) && (!ext || p.endsWith(`.${ext}`));
+    });
+  }, [restore.files, restore.filter, restore.extFilter]);
 
   const filteredRuns = useMemo(
     () =>
-      store.runs.filter((r) => {
-        if (logStatusFilter && r.status !== logStatusFilter) {
-          return false;
-        }
-        if (logOpFilter && r.operation !== logOpFilter) {
-          return false;
-        }
-        return true;
-      }),
-    [store.runs, logStatusFilter, logOpFilter],
+      store.runs.filter(
+        (r) =>
+          (!diag.statusFilter || r.status === diag.statusFilter) &&
+          (!diag.opFilter || r.operation === diag.opFilter),
+      ),
+    [store.runs, diag.statusFilter, diag.opFilter],
   );
+  const expandedRun = diag.expandedRunId
+    ? (filteredRuns.find((r) => r.id === diag.expandedRunId) ?? null)
+    : null;
+
+  const statusLabel = (st: string) => (isJa ? (STATUS_JA.get(st) ?? st) : st);
+  const opLabel = (op: string) => (isJa ? (OP_JA.get(op) ?? op) : op);
 
   const handleSaveProfileOptimistic = (
     profile: Profile,
     initialPassword: string,
     initRepo: boolean,
+    clearDraft = false,
   ) => {
     const exists = store.profiles.some((p) => p.id === profile.id);
-    const nextList = exists
+    const optimisticList = exists
       ? store.profiles.map((p) => (p.id === profile.id ? profile : p))
       : [...store.profiles, profile];
-
-    startTransition(async () => {
-      applyOptimisticProfiles(nextList);
-      try {
-        await kuraApi.profile.save(profile, initialPassword, initRepo);
-        setStoreProfiles(nextList);
-        setSelectedProfileId(profile.id);
-        setStoreBanner(`${profile.name} — ${t("profiles.save")}`);
-      } catch (error) {
-        setStoreBanner(formatActionError(error));
-      }
-    });
+    runOptimistic(
+      () => applyOptimisticProfiles(optimisticList),
+      async () => {
+        const saved = await kuraApi.profile.save(profile, initialPassword, initRepo);
+        setStoreProfiles(
+          exists
+            ? store.profiles.map((p) => (p.id === saved.id ? saved : p))
+            : [...store.profiles, saved],
+        );
+        setSelectedProfileId(saved.id);
+        if (clearDraft) {
+          setDraftProfile(null);
+          setDirtyTargetIds(new Set());
+        }
+        setStoreBanner(`${saved.name} — ${t("profiles.save")}`, "success");
+      },
+    );
   };
 
   const handleDeleteProfileOptimistic = (profileId: string) => {
     const nextList = store.profiles.filter((p) => p.id !== profileId);
-    startTransition(async () => {
-      applyOptimisticProfiles(nextList);
-      try {
+    runOptimistic(
+      () => applyOptimisticProfiles(nextList),
+      async () => {
         await kuraApi.profile.remove(profileId);
         setStoreProfiles(nextList);
-      } catch (error) {
-        setStoreBanner(formatActionError(error));
-      }
-    });
+      },
+    );
   };
 
   const handleToggleTargetOptimistic = (
     profile: Profile,
     targetId: string,
-    mutate: (
-      target: Profile["targets"][0],
-      primary?: Profile["targets"][0],
-    ) => Profile["targets"][0],
+    mutate: (t: Profile["targets"][0], p?: Profile["targets"][0]) => Profile["targets"][0],
   ) => {
     const persisted = store.profiles.find((p) => p.id === profile.id) ?? profile;
     const primary = persisted.targets.find((tgt) => tgt.primary);
@@ -331,1395 +478,1501 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       ...persisted,
       targets: persisted.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
     };
-    const nextList = store.profiles.map((p) =>
-      p.id === updatedPersisted.id ? updatedPersisted : p,
-    );
-    if (draftProfile && draftProfile.id === updatedPersisted.id) {
-      const draftPrimary = draftProfile.targets.find((tgt) => tgt.primary);
+    const prevDraft = draftProfile;
+    if (prevDraft && prevDraft.id === updatedPersisted.id) {
+      const draftPrimary = prevDraft.targets.find((tgt) => tgt.primary);
       setDraftProfile({
-        ...draftProfile,
-        targets: draftProfile.targets.map((tgt) =>
+        ...prevDraft,
+        targets: prevDraft.targets.map((tgt) =>
           tgt.id === targetId ? mutate(tgt, draftPrimary) : tgt,
         ),
       });
     }
-    startTransition(async () => {
-      applyOptimisticProfiles(nextList);
-      try {
-        await kuraApi.profile.save(updatedPersisted, "", false);
-        setStoreProfiles(nextList);
-      } catch (error) {
-        setStoreBanner(formatActionError(error));
-      }
-    });
+    runOptimistic(
+      () =>
+        applyOptimisticProfiles(
+          store.profiles.map((p) => (p.id === updatedPersisted.id ? updatedPersisted : p)),
+        ),
+      async () => {
+        const saved = await kuraApi.profile.save(updatedPersisted, "", false);
+        setStoreProfiles(store.profiles.map((p) => (p.id === saved.id ? saved : p)));
+      },
+      () => setDraftProfile(prevDraft),
+    );
   };
 
-  const handleUnmountAllOptimistic = () => {
-    startTransition(async () => {
-      applyOptimisticMounts([]);
-      try {
-        await kuraApi.restore.unmountAll();
-        setStoreMounts([]);
-      } catch (error) {
-        setStoreBanner(formatActionError(error));
-      }
+  const handleUpdateDismissOptimistic = (action: "skip" | "disable") => {
+    const current = store.updateStatus;
+    if (!current) {
+      return;
+    }
+    const next: UpdateStatus =
+      action === "skip"
+        ? { ...current, skipped: true, available: false }
+        : { ...current, checkEnabled: false, available: false };
+    runOptimistic(
+      () => applyOptimisticUpdateStatus(next),
+      async () => {
+        if (action === "skip" && current.release?.version) {
+          await kuraApi.update.skipVersion(current.release.version);
+        } else if (action === "disable") {
+          await kuraApi.update.disableChecks();
+        }
+        setStoreUpdateStatus(next);
+        await refreshKuraData();
+      },
+    );
+  };
+
+  const handleRunBackupNow = (profile: Profile, tgt: Profile["targets"][0]) => {
+    const key = `${profile.id}:${tgt.id}`;
+    const slot = `backup:${key}`;
+    const idempotencyKey = acquireIdempotencyKey(slot);
+    setOptimisticProgress(key, {
+      runId: `pending:${key}`,
+      profileId: profile.id,
+      targetId: tgt.id,
+      percent: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      currentFile: ui("準備中…", "Preparing…"),
+      speedBps: 0,
     });
+    void (async () => {
+      try {
+        const rec = await kuraApi.backup.runNow(profile.id, tgt.id, idempotencyKey);
+        setOptimisticProgress(key, null);
+        setStoreBanner(
+          `${profile.name}（${t(`provider.${tgt.type}.name`)}）: ${statusLabel(rec.status)}`,
+          rec.status === "failed" ? "error" : "success",
+        );
+        await refreshKuraData();
+      } catch (error) {
+        setOptimisticProgress(key, null);
+        setStoreBanner(formatActionError(error), "error");
+      } finally {
+        idempotencyKeysRef.current.delete(slot);
+      }
+    })();
+  };
+
+  const loadWithSwr = async <T,>(
+    kind: "snapshots" | "files",
+    cache: Map<string, T>,
+    cacheKey: string,
+    fetcher: () => Promise<T>,
+    apply: (data: T) => void,
+  ) => {
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      apply(cached);
+    }
+    const reqId = ++reqIdRef.current[kind];
+    setBusyKey(kind, true);
+    try {
+      const fresh = await fetcher();
+      if (reqIdRef.current[kind] !== reqId) {
+        return;
+      }
+      cache.set(cacheKey, fresh);
+      apply(fresh);
+    } catch (error) {
+      if (reqIdRef.current[kind] === reqId) {
+        setStoreBanner(formatActionError(error), "error");
+      }
+    } finally {
+      if (reqIdRef.current[kind] === reqId) {
+        setBusyKey(kind, false);
+      }
+    }
   };
 
   const executeRestore = async () => {
-    await runSafe(async () => {
-      const out = await kuraApi.restore.restoreFiles(
-        effectiveRestoreProfileId,
-        restoreTargetId,
-        selectedSnapshotId,
-        restoreDestDir.trim(),
-        selectedPaths,
-        overwriteMode,
-      );
-      setStoreBanner(`Restored to ${out}`);
-    });
+    if (busy.restore) {
+      return;
+    }
+    const slot = `restore:${effectiveRestoreProfileId}:${restore.targetId}:${restore.selectedId}`;
+    const idempotencyKey = acquireIdempotencyKey(slot);
+    setBusyKey("restore", true);
+    try {
+      await runSafe(async () => {
+        const out = await kuraApi.restore.restoreFiles(
+          effectiveRestoreProfileId,
+          restore.targetId,
+          restore.selectedId,
+          restore.destDir.trim(),
+          restore.selectedPaths,
+          restore.overwrite,
+          idempotencyKey,
+        );
+        setStoreBanner(ui(`${out} へ復元しました`, `Restored to ${out}`), "success");
+      });
+    } finally {
+      idempotencyKeysRef.current.delete(slot);
+      setBusyKey("restore", false);
+    }
   };
 
-  const isJa = store.lang === "ja";
-  const ui = (ja: string, en: string) => (isJa ? ja : en);
-  const statusLabel = (st: string) => {
-    if (!isJa) {
-      return st;
-    }
-    if (st === "success") {
-      return "成功";
-    }
-    if (st === "warning") {
-      return "警告";
-    }
-    if (st === "failed") {
-      return "失敗";
-    }
-    if (st === "skipped") {
-      return "スキップ";
-    }
-    return st;
+  const serviceErrorLabels: Record<ServiceKey, string> = {
+    profiles: ui("バックアップ設定", "Profiles"),
+    runs: ui("実行履歴", "Run history"),
+    health: ui("動作環境", "Environment health"),
+    presets: ui("定番フォルダー", "Preset folders"),
+    mounts: ui("マウント一覧", "Active mounts"),
+    update: ui("更新確認", "Update status"),
   };
-  const opLabel = (op: string) => {
-    if (!isJa) {
-      return op;
-    }
-    if (op === "backup") {
-      return "バックアップ";
-    }
-    if (op === "prune") {
-      return "古い履歴の整理";
-    }
-    if (op === "check") {
-      return "整合性チェック";
-    }
-    if (op === "restore") {
-      return "復元";
-    }
-    return op;
-  };
+  const activeServiceErrors = Object.entries(store.serviceErrors).filter(
+    (entry): entry is [ServiceKey, string] => Boolean(entry[1]),
+  );
+  const profilesLoadBlocked = Boolean(
+    store.serviceErrors.profiles && optimisticProfiles.length === 0,
+  );
+  const diagnosticsWarningCount =
+    (store.health && !store.health.healthy ? 1 : 0) + runsSummary.failedCount;
+
   const activeProgressList = Object.values(store.activeProgress);
-  const activeJobCount = activeProgressList.length;
-  const resolveActiveProfileName = (profileId: string) =>
-    optimisticProfiles.find((p) => p.id === profileId)?.name || profileId;
-  let activeBackupText = t("status.backups_idle");
-  let activeBackupTitle: string | undefined;
-  const firstActiveProgress = activeProgressList[0];
-  if (firstActiveProgress) {
-    const firstName = resolveActiveProfileName(firstActiveProgress.profileId);
-    if (activeProgressList.length === 1) {
-      activeBackupText = t("status.active_backup_single", {
-        name: firstName,
-        percent: Math.round(firstActiveProgress.percent),
-      });
-    } else {
-      activeBackupText = t("status.active_backup_multi", {
-        name: firstName,
-        others: activeProgressList.length - 1,
-      });
-      activeBackupTitle = activeProgressList
-        .map((p) => `${resolveActiveProfileName(p.profileId)} (${Math.round(p.percent)}%)`)
-        .join(", ");
-    }
-  }
+  const firstActive = activeProgressList[0];
+  const activeBackupText = !firstActive
+    ? t("status.backups_idle")
+    : activeProgressList.length === 1
+      ? t("status.active_backup_single", {
+          name: resolveProfileName(firstActive.profileId),
+          percent: Math.round(firstActive.percent),
+        })
+      : t("status.active_backup_multi", {
+          name: resolveProfileName(firstActive.profileId),
+          others: activeProgressList.length - 1,
+        });
+  const activeBackupTitle =
+    activeProgressList.length > 1
+      ? activeProgressList
+          .map((p) => `${resolveProfileName(p.profileId)} (${Math.round(p.percent)}%)`)
+          .join(", ")
+      : undefined;
+
+  const rawAppVersion = (
+    store.health?.appVersion ||
+    optimisticUpdateStatus?.currentVersion ||
+    ""
+  ).trim();
+  const displayVersion = rawAppVersion
+    ? rawAppVersion.startsWith("v") || rawAppVersion === "dev"
+      ? rawAppVersion
+      : `v${rawAppVersion}`
+    : "";
+
+  const navTabs: ReadonlyArray<{
+    value: NavTab;
+    icon: ReactNode;
+    label: string;
+    badge?: ReactNode;
+  }> = [
+    {
+      value: "dashboard",
+      icon: <DashboardIcon />,
+      label: t("nav.dashboard"),
+      badge: activeProgressList.length > 0 && (
+        <span className="badge ok">{activeProgressList.length}</span>
+      ),
+    },
+    {
+      value: "restore",
+      icon: <RestoreIcon />,
+      label: t("nav.restore"),
+      badge: optimisticMounts.length > 0 && (
+        <span className="badge ok">{optimisticMounts.length}</span>
+      ),
+    },
+    {
+      value: "profiles",
+      icon: <ProfilesIcon />,
+      label: t("nav.profiles"),
+      badge: <span className="badge">{optimisticProfiles.length}</span>,
+    },
+    {
+      value: "diagnostics",
+      icon: <DiagnosticsIcon />,
+      label: t("nav.diagnostics"),
+      badge: diagnosticsWarningCount > 0 && (
+        <span className="badge err">{diagnosticsWarningCount}</span>
+      ),
+    },
+  ];
+
+  const renderDashboard = () => (
+    <div className="scroll-y" style={{ paddingRight: 2 }}>
+      {profilesLoadBlocked ? (
+        <EmptyState
+          card
+          role="alert"
+          title={ui("バックアップ設定を読み込めませんでした", "Unable to load backup profiles")}
+          description={store.serviceErrors.profiles}
+        >
+          <Button
+            data-variant="solid"
+            disabled={store.revalidating}
+            onClick={() => void refreshKuraData()}
+          >
+            {store.revalidating ? ui("再試行中…", "Retrying…") : ui("再試行", "Retry")}
+          </Button>
+        </EmptyState>
+      ) : optimisticProfiles.length === 0 ? (
+        <EmptyState card title={t("dashboard.no_profiles")} description={t("app.tagline")}>
+          <div className="onboarding-steps">
+            {(
+              [
+                [
+                  "STEP 1",
+                  ui("対象のフォルダーを選ぶ", "Pick folders to back up"),
+                  ui(
+                    "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
+                    "Select Documents, Pictures, or any custom folder you want to protect.",
+                  ),
+                ],
+                [
+                  "STEP 2",
+                  ui("保存先とパスワードを決める", "Choose destination & password"),
+                  ui(
+                    "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
+                    "Pick an external drive or cloud storage and set your encryption password.",
+                  ),
+                ],
+                [
+                  "STEP 3",
+                  ui("あとは自動でおまかせ", "Automatic encrypted backups"),
+                  ui(
+                    "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
+                    "Run anytime from Home and restore individual files whenever needed.",
+                  ),
+                ],
+              ] as const
+            ).map(([num, title, desc]) => (
+              <div key={num} className="card-nested stack onboarding-step">
+                <span className="onboarding-step-num">{num}</span>
+                <strong>{title}</strong>
+                <span>{desc}</span>
+              </div>
+            ))}
+          </div>
+          <div className="row">
+            <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
+              <PlusIcon />
+              {t("dashboard.setup_wizard")}
+            </Button>
+            <Button onClick={() => setShowConnectWizard(true)}>
+              <LinkIcon />
+              {t("profiles.connect_existing")}
+            </Button>
+          </div>
+        </EmptyState>
+      ) : (
+        <>
+          <div className="vault-summary" aria-label={t("nav.dashboard")}>
+            {(
+              [
+                [
+                  t("nav.profiles"),
+                  String(optimisticProfiles.length),
+                  `${runsSummary.totalTargets} ${ui("保存先", "destinations")}`,
+                  true,
+                  false,
+                ],
+                [
+                  ui("保護データ量", "Protected data"),
+                  formatBytes(runsSummary.maxBytesProcessed),
+                  `+${formatBytes(store.runs[0]?.bytesAdded ?? 0)} ${ui("直近増分", "latest delta")}`,
+                  false,
+                  false,
+                ],
+                [
+                  ui("直近の実行", "Latest run"),
+                  store.runs[0]
+                    ? store.runs[0].status === "success"
+                      ? ui("正常", "Healthy")
+                      : statusLabel(store.runs[0].status)
+                    : t("dashboard.never"),
+                  formatDateTime(store.runs[0]?.startedAt, store.lang),
+                  false,
+                  false,
+                ],
+                [
+                  ui("耐量子 TLS", "Post-quantum TLS"),
+                  store.health?.rclone.pqTlsReady ? ui("対応", "Ready") : "—",
+                  store.health?.rclone.goVersion || "rclone",
+                  false,
+                  true,
+                ],
+              ] as const
+            ).map(([label, value, meta, accent, monoMeta]) => (
+              <div key={label} className="stack stat-card">
+                <span className="stat-label">{label}</span>
+                <span className={`stat-value${accent ? " accent" : ""}`}>{value}</span>
+                <span className={`stat-meta${monoMeta ? " mono" : ""}`}>{meta}</span>
+              </div>
+            ))}
+          </div>
+          <div className="grid-2">
+            {optimisticProfiles.map((profile) => (
+              <div key={profile.id} className="card">
+                <div className="row-between">
+                  <strong>{profile.name}</strong>
+                  <span className="badge mono">{profile.id}</span>
+                </div>
+                {profile.targets
+                  .filter((tgt) => tgt.primary || tgt.enabled)
+                  .map((tgt) => {
+                    const key = `${profile.id}:${tgt.id}`;
+                    const prog = store.activeProgress[key];
+                    const lastRun = latestRunByKey.get(key);
+                    const isCanceling = Boolean(prog && busy[`cancel:${prog.runId}`]);
+                    const dotTone =
+                      tgt.mode === "restore_only"
+                        ? "muted"
+                        : lastRun?.status === "failed"
+                          ? "err"
+                          : lastRun?.status === "warning"
+                            ? "warn"
+                            : "ok";
+                    return (
+                      <div key={tgt.id} className="target-row">
+                        <div className="target-row-header">
+                          <div className="target-row-info">
+                            <span className={`dot ${dotTone}`} />
+                            <div className="row-compact" style={{ gap: "4px 8px", minWidth: 0 }}>
+                              <span>{t(`provider.${tgt.type}.name`)}</span>
+                              <span className="badge">{t(`profiles.mode.${tgt.mode}`)}</span>
+                              {lastRun?.errorCode === "error.target.unmounted" && (
+                                <span className="badge warn">{t("dashboard.unmounted")}</span>
+                              )}
+                            </div>
+                          </div>
+                          <Button
+                            className="target-row-action"
+                            data-variant="solid"
+                            disabled={tgt.mode === "restore_only" || Boolean(prog)}
+                            onClick={() => handleRunBackupNow(profile, tgt)}
+                          >
+                            <PlayIcon />
+                            {prog ? ui("実行中…", "Running…") : t("dashboard.run_now")}
+                          </Button>
+                        </div>
+                        <div className="row target-meta">
+                          <span>
+                            {t("dashboard.last_run")}:{" "}
+                            {lastRun
+                              ? formatDateTime(lastRun.startedAt, store.lang)
+                              : t("dashboard.never")}
+                          </span>
+                          <span>
+                            {t("dashboard.next_run")}: {formatSchedule(tgt.schedule, store.lang)}
+                          </span>
+                        </div>
+                        {prog && (
+                          <div style={{ marginTop: 10 }}>
+                            <SdkProgress value={Math.min(100, Math.round(prog.percent))}>
+                              <ProgressTrack>
+                                <ProgressIndicator />
+                              </ProgressTrack>
+                              <ProgressValue />
+                            </SdkProgress>
+                            <div
+                              className="row-between"
+                              style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
+                            >
+                              <span className="truncate-text" title={prog.currentFile}>
+                                {prog.currentFile} ({formatBytes(prog.speedBps)}/s)
+                              </span>
+                              <Button
+                                disabled={isCanceling || prog.runId.startsWith("pending:")}
+                                onClick={() => {
+                                  const runId = prog.runId;
+                                  setBusyKey(`cancel:${runId}`, true);
+                                  void runSafe(async () => {
+                                    try {
+                                      await kuraApi.backup.cancel(runId);
+                                    } catch (error) {
+                                      setBusyKey(`cancel:${runId}`, false);
+                                      throw error;
+                                    }
+                                  });
+                                }}
+                              >
+                                {isCanceling
+                                  ? ui("キャンセル中…", "Canceling…")
+                                  : t("dashboard.cancel")}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const renderRestore = () => (
+    <div className="card flex-col" style={{ marginBottom: 0 }}>
+      <div className="row card-nested guide-strip">
+        {[
+          ui("設定と保存先を選ぶ", "Choose plan & destination"),
+          ui("「過去の履歴を読み込む」を押す", "Click Load Snapshots"),
+          ui("復元したいファイルを選んで実行", "Select files and restore"),
+        ].map((label, idx) => (
+          <span key={label} style={{ display: "contents" }}>
+            {idx > 0 && <span aria-hidden="true">→</span>}
+            <span className="row-compact" style={{ gap: 6 }}>
+              <span className="guide-num">{idx + 1}</span>
+              <span>{label}</span>
+            </span>
+          </span>
+        ))}
+      </div>
+      <div className="row" style={{ marginBottom: 14 }}>
+        <SelectBox
+          ariaLabel="Restore profile"
+          value={effectiveRestoreProfileId}
+          options={optimisticProfiles.map((p) => [p.id, p.name] as const)}
+          onChange={(profileId) =>
+            setRestore({
+              ...EMPTY_RESTORE,
+              profileId,
+              targetId: profileMap.get(profileId)?.targets[0]?.id ?? "local",
+              destDir: restore.destDir,
+              overwrite: restore.overwrite,
+            })
+          }
+        />
+        <SelectBox
+          ariaLabel="Restore target"
+          value={restore.targetId}
+          options={(profileMap.get(effectiveRestoreProfileId)?.targets ?? []).map(
+            (tgt) => [tgt.id, `${t(`provider.${tgt.type}.name`)} (${tgt.id})`] as const,
+          )}
+          onChange={(targetId) => patchRestore({ targetId })}
+        />
+        <Button
+          data-variant="solid"
+          disabled={!effectiveRestoreProfileId || busy.snapshots}
+          onClick={() =>
+            effectiveRestoreProfileId &&
+            void loadWithSwr(
+              "snapshots",
+              snapshotCacheRef.current,
+              `${effectiveRestoreProfileId}:${restore.targetId}`,
+              () => kuraApi.restore.listSnapshots(effectiveRestoreProfileId, restore.targetId),
+              (snapshots) => patchRestore({ snapshots }),
+            )
+          }
+        >
+          <RestoreIcon />
+          {busy.snapshots ? ui("読み込み中…", "Loading…") : t("restore.select_snapshot")}
+        </Button>
+        {store.health?.fuse.supported && (
+          <Button
+            disabled={!store.health.fuse.available || !effectiveRestoreProfileId || busy.mount}
+            onClick={() =>
+              runBusy("mount", async () => {
+                const m = await kuraApi.restore.mount(effectiveRestoreProfileId, restore.targetId);
+                setStoreBanner(`${t("restore.mount")}: ${m.mountDir}`, "success");
+                setStoreMounts(await kuraApi.restore.listMounts());
+              })
+            }
+          >
+            {busy.mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
+          </Button>
+        )}
+      </div>
+
+      <div className="scroll-y" style={{ paddingRight: 2 }}>
+        {busy.snapshots && restore.snapshots.length === 0 ? (
+          <SkeletonLines title />
+        ) : restore.snapshots.length === 0 ? (
+          <EmptyState
+            title={ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}
+            description={ui(
+              "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
+              "Choose your backup plan and destination above, then click Load Snapshots.",
+            )}
+          />
+        ) : (
+          <div className="grid-2">
+            <div className={`stack${busy.snapshots ? " is-refreshing" : ""}`}>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{ui("履歴ID", "ID")}</th>
+                      <th>{ui("日時", "Time")}</th>
+                      <th>{ui("パソコン名", "Host")}</th>
+                      <th>{ui("容量", "Size")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {restore.snapshots.map((s) => (
+                      <tr
+                        key={s.id}
+                        className="snapshot-row"
+                        tabIndex={0}
+                        aria-selected={restore.selectedId === s.id}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.currentTarget.click();
+                          }
+                        }}
+                        onClick={() => {
+                          patchRestore({ selectedId: s.id });
+                          void loadWithSwr(
+                            "files",
+                            fileCacheRef.current,
+                            `${effectiveRestoreProfileId}:${restore.targetId}:${s.id}`,
+                            () =>
+                              kuraApi.restore.listFiles(
+                                effectiveRestoreProfileId,
+                                restore.targetId,
+                                s.id,
+                              ),
+                            (files) => patchRestore({ files }),
+                          );
+                        }}
+                      >
+                        <td>
+                          <code>{s.shortId}</code>
+                        </td>
+                        <td>{formatDateTime(s.time, store.lang)}</td>
+                        <td>{s.hostname}</td>
+                        <td>{formatBytes(s.size ?? 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <DisclosureSection
+                label={t("restore.diff")}
+                badge={
+                  restore.diff.length > 0 && <span className="badge">{restore.diff.length}</span>
+                }
+              >
+                <div className="stack" style={{ marginTop: 8 }}>
+                  <div className="row">
+                    <SelectBox
+                      ariaLabel="Compare snapshot"
+                      value={restore.compareId}
+                      options={[
+                        ["", ui("比較する履歴を選択", "Select snapshot to compare")],
+                        ...restore.snapshots.map(
+                          (s) =>
+                            [s.id, `${s.shortId} (${formatDateTime(s.time, store.lang)})`] as const,
+                        ),
+                      ]}
+                      onChange={(compareId) => patchRestore({ compareId })}
+                    />
+                    <Button
+                      disabled={!restore.selectedId || !restore.compareId || busy.diff}
+                      onClick={() =>
+                        runBusy("diff", async () =>
+                          patchRestore({
+                            diff: await kuraApi.restore.diff(
+                              effectiveRestoreProfileId,
+                              restore.targetId,
+                              restore.compareId,
+                              restore.selectedId,
+                            ),
+                          }),
+                        )
+                      }
+                    >
+                      {busy.diff ? ui("比較中…", "Comparing…") : t("restore.diff")}
+                    </Button>
+                  </div>
+                  {restore.diff.length > 0 && (
+                    <div className="card-nested pre-box" style={{ maxHeight: 180 }}>
+                      {restore.diff.map((d) => `${d.modifier}  ${d.path}`).join("\n")}
+                    </div>
+                  )}
+                </div>
+              </DisclosureSection>
+            </div>
+
+            <div className={`stack${busy.files ? " is-refreshing" : ""}`}>
+              <Input
+                aria-label={ui("ファイル名で絞り込み", "Filter files")}
+                maxLength={INPUT_LIMITS.patternMaxLen}
+                placeholder={ui("ファイル名で絞り込み", "Filter files")}
+                value={restore.filter}
+                onChange={(e) => patchRestore({ filter: e.target.value })}
+              />
+              <DisclosureSection
+                label={ui("拡張子フィルタ", "Extension filter")}
+                badge={restore.extFilter && <span className="badge ok">.{restore.extFilter}</span>}
+              >
+                <div style={{ marginTop: 8 }}>
+                  <Input
+                    aria-label={ui("拡張子で絞り込み", "Filter by extension")}
+                    maxLength={24}
+                    placeholder={ui("例：pdf, jpg, md", "e.g. pdf, jpg, md")}
+                    value={restore.extFilter}
+                    onChange={(e) => patchRestore({ extFilter: e.target.value })}
+                  />
+                </div>
+              </DisclosureSection>
+
+              {busy.files && restore.files.length === 0 ? (
+                <SkeletonLines />
+              ) : filteredFiles.length === 0 ? (
+                <EmptyState
+                  icon={false}
+                  compact
+                  description={ui("表示するファイルがありません", "No files to display")}
+                >
+                  {(restore.filter || restore.extFilter) && (
+                    <Button onClick={() => patchRestore({ filter: "", extFilter: "" })}>
+                      {ui("絞り込みを解除", "Clear filter")}
+                    </Button>
+                  )}
+                </EmptyState>
+              ) : (
+                <VirtualList
+                  items={filteredFiles}
+                  itemHeight={32}
+                  viewportHeight={224}
+                  ariaLabel="Snapshot files"
+                  getKey={(f) => f.path}
+                  renderItem={(f) => (
+                    <CheckRow
+                      style={{ width: "100%", minWidth: 0, flexWrap: "nowrap" }}
+                      checked={selectedPathSet.has(f.path)}
+                      onChange={(checked) =>
+                        patchRestore({
+                          selectedPaths: checked
+                            ? [...restore.selectedPaths, f.path]
+                            : restore.selectedPaths.filter((x) => x !== f.path),
+                        })
+                      }
+                    >
+                      <span className="truncate-text" title={f.path}>
+                        {f.path} ({formatBytes(f.size)})
+                      </span>
+                    </CheckRow>
+                  )}
+                />
+              )}
+
+              <LabeledField
+                label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
+                help={{
+                  buttonLabel: ui("復元先フォルダーのヘルプ", "Help for restore folder"),
+                  title: ui("安全な別フォルダーへの復元", "Restoring to a separate folder"),
+                  body: ui(
+                    "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
+                    "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
+                  ),
+                  example: "~/kura-restore",
+                }}
+              >
+                <Input
+                  disabled={restore.overwrite}
+                  value={restore.destDir}
+                  onChange={(e) => patchRestore({ destDir: e.target.value })}
+                  placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
+                />
+              </LabeledField>
+
+              <DisclosureSection
+                label={ui("高度な復元オプション", "Advanced restore options")}
+                badge={restore.overwrite && <span className="badge warn">ON</span>}
+              >
+                <div className="row-compact" style={{ marginTop: 8 }}>
+                  <CheckRow
+                    checked={restore.overwrite}
+                    onChange={(overwrite) => patchRestore({ overwrite })}
+                  >
+                    <span>{t("restore.overwrite")}</span>
+                  </CheckRow>
+                  <FieldHelp
+                    buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
+                    title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
+                    body={ui(
+                      "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。実行前に確認画面が出ます。",
+                      "When checked, files are restored directly to their original paths after a confirmation prompt.",
+                    )}
+                  />
+                </div>
+              </DisclosureSection>
+
+              <Button
+                data-variant="solid"
+                className={restore.overwrite ? "btn-danger-solid" : undefined}
+                disabled={
+                  busy.restore ||
+                  !restore.selectedId ||
+                  (!restore.overwrite && restore.destDir.trim().length === 0)
+                }
+                onClick={() =>
+                  restore.overwrite
+                    ? setConfirmSpec({
+                        title: t("restore.overwrite"),
+                        description: t("restore.overwrite_confirm"),
+                        confirmLabel: t("restore.overwrite"),
+                        onConfirm: () => void executeRestore(),
+                      })
+                    : void executeRestore()
+                }
+              >
+                {busy.restore
+                  ? ui("復元中…", "Restoring…")
+                  : restore.overwrite
+                    ? t("restore.overwrite")
+                    : t("restore.to_folder")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderProfiles = () => {
+    const primaryTarget = activeProfile?.targets.find((tgt) => tgt.primary);
+    const hasLocal = activeProfile?.targets.some((tgt) => tgt.type === "local") ?? false;
+    const hasGDrive = activeProfile?.targets.some((tgt) => tgt.type === "gdrive") ?? false;
+    const addTarget = (type: "local" | "gdrive") => {
+      if (!activeProfile) {
+        return;
+      }
+      const next = createSecondaryTarget(
+        activeProfile.id,
+        type,
+        activeProfile.targets.map((x) => x.id),
+      );
+      handleSaveProfileOptimistic(
+        { ...activeProfile, targets: [...activeProfile.targets, next] },
+        "",
+        false,
+        true,
+      );
+    };
+
+    return (
+      <div className="split-pane">
+        <aside className="card stack scroll-y sidebar-pane" style={{ marginBottom: 0 }}>
+          <div className="stack" style={{ gap: 8 }}>
+            <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
+              <PlusIcon />
+              {t("profiles.new")}
+            </Button>
+            <Button onClick={() => setShowConnectWizard(true)}>
+              <LinkIcon />
+              {t("profiles.connect_existing")}
+            </Button>
+          </div>
+          {optimisticProfiles.length === 0 ? (
+            <EmptyState icon={false} compact description={t("dashboard.no_profiles")} />
+          ) : (
+            optimisticProfiles.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className="row-between profile-nav-item"
+                aria-current={selectedProfile?.id === p.id ? "true" : undefined}
+                onClick={() => setSelectedProfileId(p.id)}
+              >
+                <span className="truncate-text">{p.name}</span>
+                <span className="badge mono">{p.targets.length}</span>
+              </button>
+            ))
+          )}
+        </aside>
+
+        <section className="flex-col profile-detail-pane">
+          {activeProfile ? (
+            <div className="card flex-col" style={{ marginBottom: 0 }}>
+              <div className="row-between profile-detail-header">
+                <div className="row-compact">
+                  <h3 style={{ margin: 0 }}>{activeProfile.name}</h3>
+                  {hasUnsavedChanges && (
+                    <span className="badge warn">{ui("未保存の編集あり", "Unsaved edits")}</span>
+                  )}
+                </div>
+                <div className="row-compact">
+                  <Button
+                    className="btn-danger"
+                    onClick={() =>
+                      setConfirmSpec({
+                        title: t("profiles.delete"),
+                        description: ui(
+                          `設定「${activeProfile.name}」を削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
+                          `Delete backup plan "${activeProfile.name}"? Existing backup data at the destination will not be erased.`,
+                        ),
+                        confirmLabel: t("profiles.delete"),
+                        onConfirm: () => handleDeleteProfileOptimistic(activeProfile.id),
+                      })
+                    }
+                  >
+                    {t("profiles.delete")}
+                  </Button>
+                  <Button
+                    onClick={() =>
+                      void runSafe(async () =>
+                        setStoreBanner(
+                          (await kuraApi.profile.exportToml(activeProfile.id)).slice(0, 160),
+                          "info",
+                        ),
+                      )
+                    }
+                  >
+                    {t("profiles.import_export")}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="scroll-y profile-detail-scroll">
+                <div className="stack" style={{ paddingTop: 12 }}>
+                  {activeProfile.targets.map((tgt) => {
+                    const savedTarget = selectedProfile?.targets.find((x) => x.id === tgt.id);
+                    const effectiveRetention =
+                      !tgt.primary && (tgt.inheritRetention ?? true) && primaryTarget
+                        ? primaryTarget.retention
+                        : tgt.retention;
+                    const switches: ReadonlyArray<
+                      readonly [string, string, boolean, (checked: boolean) => void]
+                    > = [
+                      [
+                        ui("この予備の保存先を有効にする", "Enable this destination"),
+                        ui(
+                          "オンにすると即時反映され、自動バックアップの対象に含まれます。",
+                          "Takes effect immediately and includes this destination in scheduled backups.",
+                        ),
+                        tgt.enabled,
+                        (checked) =>
+                          handleToggleTargetOptimistic(activeProfile, tgt.id, (x) => ({
+                            ...x,
+                            enabled: checked,
+                          })),
+                      ],
+                      [
+                        t("profiles.inherit_selection"),
+                        ui(
+                          "オフにすると、この保存先だけの対象フォルダーや除外ルールを個別に編集できます。",
+                          "Turn off to edit separate folders and exclusions for this destination.",
+                        ),
+                        tgt.inheritSelection ?? true,
+                        (checked) =>
+                          handleToggleTargetOptimistic(activeProfile, tgt.id, (x, p) =>
+                            !checked && p
+                              ? {
+                                  ...x,
+                                  inheritSelection: false,
+                                  selection: {
+                                    ...p.selection,
+                                    paths: [...p.selection.paths],
+                                    include: [...p.selection.include],
+                                    exclude: [...p.selection.exclude],
+                                  },
+                                }
+                              : { ...x, inheritSelection: checked },
+                          ),
+                      ],
+                      [
+                        t("profiles.inherit_retention"),
+                        ui(
+                          "オフにすると、この保存先だけの世代数（日次・週次・月次）を個別に設定できます。",
+                          "Turn off to configure separate daily, weekly, and monthly counts.",
+                        ),
+                        tgt.inheritRetention ?? true,
+                        (checked) =>
+                          handleToggleTargetOptimistic(activeProfile, tgt.id, (x, p) =>
+                            !checked && p
+                              ? { ...x, inheritRetention: false, retention: { ...p.retention } }
+                              : { ...x, inheritRetention: checked },
+                          ),
+                      ],
+                    ];
+
+                    return (
+                      <div key={tgt.id} className="card-nested stack">
+                        <div className="row-between">
+                          <strong>
+                            {tgt.primary
+                              ? t("profiles.local_baseline")
+                              : t("profiles.additional_destinations")}{" "}
+                            — {t(`provider.${tgt.type}.name`)}
+                          </strong>
+                          <div className="row-compact">
+                            {!tgt.primary && (
+                              <Button
+                                className="btn-danger"
+                                onClick={() => {
+                                  const label = t(`provider.${tgt.type}.name`);
+                                  setConfirmSpec({
+                                    title: ui("予備の保存先を削除", "Remove destination"),
+                                    description: ui(
+                                      `保存先「${label}」をこの設定から削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
+                                      `Remove destination "${label}" from this plan? Existing backup data will not be erased.`,
+                                    ),
+                                    confirmLabel: ui("この保存先を削除", "Remove"),
+                                    onConfirm: () => {
+                                      const persisted =
+                                        store.profiles.find((p) => p.id === activeProfile.id) ??
+                                        activeProfile;
+                                      handleSaveProfileOptimistic(
+                                        {
+                                          ...persisted,
+                                          targets: persisted.targets.filter((x) => x.id !== tgt.id),
+                                        },
+                                        "",
+                                        false,
+                                        true,
+                                      );
+                                    },
+                                  });
+                                }}
+                              >
+                                {ui("この保存先を削除", "Remove")}
+                              </Button>
+                            )}
+                            <Button
+                              disabled={busy.scan}
+                              onClick={() =>
+                                runBusy("scan", async () =>
+                                  setDryRunScan(
+                                    await kuraApi.profile.dryRunScan(activeProfile.id, tgt.id),
+                                  ),
+                                )
+                              }
+                            >
+                              {busy.scan ? ui("確認中…", "Scanning…") : t("profiles.dry_run_scan")}
+                            </Button>
+                            <Button
+                              disabled={busy.forget}
+                              onClick={() =>
+                                runBusy("forget", async () =>
+                                  setDryRunForget(
+                                    await kuraApi.profile.dryRunForget(activeProfile.id, tgt.id),
+                                  ),
+                                )
+                              }
+                            >
+                              {busy.forget
+                                ? ui("確認中…", "Checking…")
+                                : t("profiles.dry_run_forget")}
+                            </Button>
+                          </div>
+                        </div>
+
+                        {!tgt.primary && (
+                          <div className="setting-list">
+                            {switches.map(([title, description, checked, onCheckedChange]) => (
+                              <SettingSwitchRow
+                                key={title}
+                                title={title}
+                                description={description}
+                                checked={checked}
+                                onCheckedChange={onCheckedChange}
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        <Collapsible>
+                          <div className="row-between disclosure-bar">
+                            <CollapsibleTrigger className="disclosure-trigger">
+                              <ChevronIcon />
+                              <span>
+                                {ui("詳細設定を編集", "Edit settings")} ·{" "}
+                                {ui("自動実行", "Schedule")}:{" "}
+                                {formatSchedule(tgt.schedule, store.lang)}
+                              </span>
+                            </CollapsibleTrigger>
+                            <span className="disclosure-retention">
+                              {ui("保存期間", "Retention")}:{" "}
+                              <RetentionPopover retention={effectiveRetention} lang={store.lang} />
+                            </span>
+                          </div>
+                          <CollapsiblePanel>
+                            <TargetEditor
+                              target={tgt}
+                              onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
+                              primary={primaryTarget}
+                              lang={store.lang}
+                              isDirty={hasUnsavedChanges && dirtyTargetIds.has(tgt.id)}
+                              onChange={(nextTarget) => {
+                                setDraftProfile({
+                                  ...activeProfile,
+                                  targets: activeProfile.targets.map((x) =>
+                                    x.id === tgt.id ? nextTarget : x,
+                                  ),
+                                });
+                                setDirtyTargetIds((prev) => new Set(prev).add(tgt.id));
+                              }}
+                              onSave={() =>
+                                handleSaveProfileOptimistic(activeProfile, "", false, true)
+                              }
+                              onReset={() => {
+                                if (!savedTarget) {
+                                  return;
+                                }
+                                setDraftProfile({
+                                  ...activeProfile,
+                                  targets: activeProfile.targets.map((x) =>
+                                    x.id === tgt.id ? savedTarget : x,
+                                  ),
+                                });
+                                setDirtyTargetIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(tgt.id);
+                                  return next;
+                                });
+                              }}
+                            />
+                          </CollapsiblePanel>
+                        </Collapsible>
+                      </div>
+                    );
+                  })}
+
+                  {(!hasLocal || !hasGDrive) && (
+                    <div className="row-compact">
+                      {!hasLocal && (
+                        <Button onClick={() => addTarget("local")}>
+                          <PlusIcon />{" "}
+                          {ui("パソコン・外付けドライブを追加", "Add Local / External Drive")}
+                        </Button>
+                      )}
+                      {!hasGDrive && (
+                        <Button onClick={() => addTarget("gdrive")}>
+                          <PlusIcon /> {ui("Google ドライブを追加", "Add Google Drive")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {dryRunScan && (
+                    <div className="card-nested pre-box">
+                      {ui(
+                        `対象: ${dryRunScan.includedFiles.length}件 (${formatBytes(dryRunScan.totalBytes)}) | 除外: ${dryRunScan.excludedCount}件 | スキップ: ${dryRunScan.skippedPaths.length}件`,
+                        `Included: ${dryRunScan.includedFiles.length} (${formatBytes(dryRunScan.totalBytes)}) | Excluded: ${dryRunScan.excludedCount} | Skipped: ${dryRunScan.skippedPaths.length}`,
+                      )}
+                    </div>
+                  )}
+                  {dryRunForget && (
+                    <div className="card-nested pre-box">
+                      {ui(
+                        `保持: ${dryRunForget.keptSnapshots.length}件 | 削除予定: ${dryRunForget.removedSnapshots.length}件 | 安全ガード: ${dryRunForget.guardTriggered ? "発動" : "待機"}`,
+                        `Keep: ${dryRunForget.keptSnapshots.length} | Remove: ${dryRunForget.removedSnapshots.length} | Guard: ${String(dryRunForget.guardTriggered)}`,
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <EmptyState card title={t("dashboard.no_profiles")}>
+              <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
+                <PlusIcon />
+                {t("dashboard.setup_wizard")}
+              </Button>
+            </EmptyState>
+          )}
+        </section>
+      </div>
+    );
+  };
+
+  const renderDiagnostics = () => {
+    const h = store.health;
+    const envRows = h
+      ? [
+          ["restic", h.restic.available ? h.restic.version : ui("未検出", "Missing")],
+          [
+            "rclone / PQ-TLS",
+            h.rclone.available
+              ? t(
+                  h.rclone.pqTlsReady ? "diagnostics.pq_tls_ready" : "diagnostics.pq_tls_not_ready",
+                  { go_version: h.rclone.goVersion || "unknown" },
+                )
+              : ui("未検出", "Missing"),
+          ],
+          [
+            "FUSE",
+            h.fuse.supported
+              ? h.fuse.available
+                ? h.fuse.binary
+                : ui("未インストール", "Not installed")
+              : ui("非対応", "Unsupported"),
+          ],
+          [
+            ui("自動実行（スケジューラー）", "Scheduler"),
+            h.schedulerOk ? h.schedulerNote : ui("利用不可", "Unavailable"),
+          ],
+        ]
+      : [];
+
+    return (
+      <div className="flex-col" style={{ gap: 16 }}>
+        <div className="grid-2" style={{ flexShrink: 0 }}>
+          <div className="card" style={{ marginBottom: 0 }}>
+            <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
+            {envRows.length > 0 && (
+              <div className="table-scroll">
+                <table className="kv-table">
+                  <tbody>
+                    {envRows.map(([k, v]) => (
+                      <tr key={k}>
+                        <td>{k}</td>
+                        <td>{v}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card stack" style={{ marginBottom: 0 }}>
+            <span className="row-compact field-label-row">
+              <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
+              <FieldHelp
+                buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
+                title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
+                body={ui(
+                  "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。",
+                  "Bundles environment info and logs into a single ZIP without any passwords.",
+                )}
+                example="~/kura-diag.zip"
+              />
+            </span>
+            <LabeledField label={ui("保存先のファイルパス", "Output ZIP path")}>
+              <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
+                value={diag.outPath}
+                onChange={(e) => patchDiag({ outPath: e.target.value })}
+                placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
+              />
+            </LabeledField>
+            <CheckRow
+              checked={diag.anonymizePaths}
+              onChange={(anonymizePaths) => patchDiag({ anonymizePaths })}
+            >
+              <span>{t("diagnostics.anonymize_paths")}</span>
+            </CheckRow>
+            <div className="row">
+              <Button
+                data-variant="solid"
+                disabled={diag.outPath.trim().length === 0 || busy.diag}
+                onClick={() =>
+                  runBusy("diag", async () => {
+                    const out = diag.outPath.trim();
+                    await kuraApi.system.exportDiagnosticZip(out, diag.anonymizePaths);
+                    setStoreBanner(ui(`${out} へ保存しました`, `Exported ${out}`), "success");
+                  })
+                }
+              >
+                {busy.diag ? ui("保存中…", "Exporting…") : t("diagnostics.export_zip")}
+              </Button>
+              {selectedProfile && (
+                <Button
+                  disabled={busy.recovery}
+                  onClick={() =>
+                    runBusy("recovery", async () =>
+                      patchDiag({
+                        recoverySheet: await kuraApi.system.getRecoverySheet(
+                          selectedProfile.id,
+                          selectedProfile.targets[0]?.id ?? "local",
+                        ),
+                      }),
+                    )
+                  }
+                >
+                  {busy.recovery ? ui("生成中…", "Loading…") : t("diagnostics.recovery_sheet")}
+                </Button>
+              )}
+            </div>
+            {diag.recoverySheet && (
+              <div className="card-nested pre-box">{diag.recoverySheet.markdown}</div>
+            )}
+          </div>
+        </div>
+
+        <div className="card flex-col stack" style={{ marginBottom: 0 }}>
+          <Collapsible>
+            <div className="row-between">
+              <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
+              <CollapsibleTrigger className="filters-trigger">
+                <span>{ui("絞り込み", "Filters")}</span>
+                {(diag.statusFilter || diag.opFilter) && (
+                  <span className="badge ok">
+                    {Number(Boolean(diag.statusFilter)) + Number(Boolean(diag.opFilter))}
+                  </span>
+                )}
+                <ChevronIcon />
+              </CollapsibleTrigger>
+            </div>
+            <CollapsiblePanel>
+              <div className="row" style={{ marginTop: 10 }}>
+                <SelectBox
+                  ariaLabel="Filter status"
+                  value={diag.statusFilter}
+                  options={[
+                    ["", ui("すべての結果", "All statuses")],
+                    ["success", ui("成功", "success")],
+                    ["warning", ui("警告", "warning")],
+                    ["failed", ui("失敗", "failed")],
+                    ["skipped", ui("スキップ", "skipped")],
+                  ]}
+                  onChange={(statusFilter) => patchDiag({ statusFilter })}
+                />
+                <SelectBox
+                  ariaLabel="Filter operation"
+                  value={diag.opFilter}
+                  options={[
+                    ["", ui("すべての作業", "All operations")],
+                    ["backup", ui("バックアップ", "backup")],
+                    ["prune", ui("古い履歴の整理", "prune")],
+                    ["check", ui("整合性チェック", "check")],
+                    ["restore", ui("復元", "restore")],
+                  ]}
+                  onChange={(opFilter) => patchDiag({ opFilter })}
+                />
+              </div>
+            </CollapsiblePanel>
+          </Collapsible>
+
+          {filteredRuns.length === 0 ? (
+            <EmptyState title={t("diagnostics.history")} description={t("dashboard.never")}>
+              {(diag.statusFilter || diag.opFilter) && (
+                <Button onClick={() => patchDiag({ statusFilter: "", opFilter: "" })}>
+                  {ui("絞り込みを解除", "Reset filters")}
+                </Button>
+              )}
+            </EmptyState>
+          ) : (
+            <>
+              <VirtualList
+                items={filteredRuns}
+                itemHeight={40}
+                viewportHeight={expandedRun ? 200 : 340}
+                ariaLabel="Run history"
+                getKey={(r) => r.id}
+                renderItem={(r) => {
+                  const profName = resolveProfileName(r.profileId);
+                  const tgtLabel = resolveTargetLabel(r.profileId, r.targetId);
+                  const isExpanded = diag.expandedRunId === r.id;
+                  return (
+                    <button
+                      type="button"
+                      className="history-row history-row-btn"
+                      aria-expanded={isExpanded}
+                      onClick={() => patchDiag({ expandedRunId: isExpanded ? null : r.id })}
+                    >
+                      <span
+                        className="truncate-text"
+                        title={formatDateTime(r.startedAt, store.lang)}
+                      >
+                        {formatDateTime(r.startedAt, store.lang)}
+                      </span>
+                      <span
+                        className="truncate-text"
+                        title={`${profName} / ${tgtLabel} (${opLabel(r.operation)})`}
+                      >
+                        {profName} / {tgtLabel}（{opLabel(r.operation)}）
+                      </span>
+                      <span
+                        className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
+                      >
+                        {statusLabel(r.status)}
+                      </span>
+                      <span style={{ whiteSpace: "nowrap" }}>
+                        {ui("スキップ", "skipped")}: {r.skippedCount}
+                      </span>
+                    </button>
+                  );
+                }}
+              />
+              {expandedRun && (
+                <div className="card-nested stack" style={{ padding: "12px 14px" }}>
+                  <div className="row-between">
+                    <strong>
+                      {resolveProfileName(expandedRun.profileId)} /{" "}
+                      {resolveTargetLabel(expandedRun.profileId, expandedRun.targetId)}
+                    </strong>
+                    <Button
+                      className="btn-compact"
+                      onClick={() => patchDiag({ expandedRunId: null })}
+                    >
+                      {ui("閉じる", "Close")}
+                    </Button>
+                  </div>
+                  <dl className="detail-grid" style={{ marginTop: 0 }}>
+                    <dt>{ui("ファイル内訳", "Files")}</dt>
+                    <dd>
+                      {ui(
+                        `新規 ${expandedRun.filesNew} / 変更 ${expandedRun.filesChanged} / 未変更 ${expandedRun.filesUnmodified}`,
+                        `new ${expandedRun.filesNew} / changed ${expandedRun.filesChanged} / unmodified ${expandedRun.filesUnmodified}`,
+                      )}
+                    </dd>
+                    <dt>{ui("データ量", "Bytes")}</dt>
+                    <dd>
+                      {ui(
+                        `増分 ${formatBytes(expandedRun.bytesAdded)} / 合計 ${formatBytes(expandedRun.bytesProcessed)}`,
+                        `added ${formatBytes(expandedRun.bytesAdded)} / processed ${formatBytes(expandedRun.bytesProcessed)}`,
+                      )}
+                    </dd>
+                    {expandedRun.errorCode && (
+                      <>
+                        <dt>{ui("エラーコード", "Error code")}</dt>
+                        <dd>{expandedRun.errorCode}</dd>
+                      </>
+                    )}
+                  </dl>
+                  {expandedRun.detailLog && (
+                    <div className="card-nested pre-box" style={{ maxHeight: 120 }}>
+                      {expandedRun.detailLog}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <Tabs
       className="app-shell"
       value={tab}
-      onValueChange={(next) => {
-        if (next) {
-          setTab(next);
-        }
-      }}
+      onValueChange={(next) => next && startTransition(() => setTab(next))}
     >
-      <header className="top-nav">
+      <header className="row-between top-nav">
         <div className="row">
-          <span className="brand">
+          <span className="row-compact brand">
             <KuraMarkIcon />
             <span>{t("app.name")}</span>
           </span>
           <TabsList aria-label={t("app.name")}>
-            <TabsTab value="dashboard">
-              <span className="tab-label">
-                <DashboardIcon />
-                <span>{t("nav.dashboard")}</span>
-                {activeJobCount > 0 && <span className="badge ok">{activeJobCount}</span>}
-              </span>
-            </TabsTab>
-            <TabsTab value="restore">
-              <span className="tab-label">
-                <RestoreIcon />
-                <span>{t("nav.restore")}</span>
-              </span>
-            </TabsTab>
-            <TabsTab value="profiles">
-              <span className="tab-label">
-                <ProfilesIcon />
-                <span>{t("nav.profiles")}</span>
-                <span className="badge">{optimisticProfiles.length}</span>
-              </span>
-            </TabsTab>
-            <TabsTab value="diagnostics">
-              <span className="tab-label">
-                <DiagnosticsIcon />
-                <span>{t("nav.diagnostics")}</span>
-              </span>
-            </TabsTab>
+            {navTabs.map((item) => (
+              <TabsTab key={item.value} value={item.value}>
+                <span className="row-compact tab-label">
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {item.badge}
+                </span>
+              </TabsTab>
+            ))}
           </TabsList>
         </div>
-
-        <div className="top-nav-controls">
-          <select
-            className="native-select"
-            aria-label={ui("テーマ", "Theme")}
+        <div className="row-compact" style={{ flexShrink: 0 }}>
+          <SelectBox
+            ariaLabel={ui("テーマ", "Theme")}
             value={store.theme}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "system" || val === "light" || val === "dark") {
-                changeStoreTheme(val);
-              }
-            }}
-          >
-            <option value="system">{ui("システム（既定）", "System (Default)")}</option>
-            <option value="light">{ui("ライト", "Light")}</option>
-            <option value="dark">{ui("ダーク", "Dark")}</option>
-          </select>
-          <select
-            className="native-select"
-            aria-label={ui("言語", "Language")}
+            options={[
+              ["system", ui("システム（既定）", "System (Default)")],
+              ["light", ui("ライト", "Light")],
+              ["dark", ui("ダーク", "Dark")],
+            ]}
+            onChange={(v) =>
+              (v === "system" || v === "light" || v === "dark") && changeStoreTheme(v)
+            }
+          />
+          <SelectBox
+            ariaLabel={ui("言語", "Language")}
             value={store.lang}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "ja" || val === "en") {
-                changeStoreLanguage(val);
-              }
-            }}
-          >
-            <option value="ja">日本語</option>
-            <option value="en">English</option>
-          </select>
+            options={[
+              ["ja", "日本語"],
+              ["en", "English"],
+            ]}
+            onChange={(v) => (v === "ja" || v === "en") && changeStoreLanguage(v)}
+          />
         </div>
       </header>
 
-      <main className="main-content" aria-busy={isPending}>
-        <div className="page-frame">
+      <main className="flex-col main-content" aria-busy={isPending}>
+        <div className="flex-col page-frame">
           {store.banner && (
-            <div className="card row-between" role="status">
+            <div
+              className={`card row-between banner banner-${store.bannerSeverity}`}
+              role={store.bannerSeverity === "error" ? "alert" : "status"}
+            >
               <span className="banner-text">{store.banner}</span>
               <Button aria-label="Dismiss" onClick={() => setStoreBanner("")}>
                 ×
               </Button>
             </div>
           )}
-
-          <TabsPanel value="dashboard">
-            <div className="dashboard-scroll">
-              {optimisticProfiles.length === 0 ? (
-                <div className="card empty-state">
-                  <EmptyBoxIcon />
-                  <h3>{t("dashboard.no_profiles")}</h3>
-                  <p>{t("app.tagline")}</p>
-                  <div className="onboarding-steps">
-                    <div className="onboarding-step">
-                      <span className="onboarding-step-num">STEP 1</span>
-                      <strong>{ui("対象のフォルダーを選ぶ", "Pick folders to back up")}</strong>
-                      <span>
-                        {ui(
-                          "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
-                          "Select Documents, Pictures, or any custom folder you want to protect.",
-                        )}
-                      </span>
-                    </div>
-                    <div className="onboarding-step">
-                      <span className="onboarding-step-num">STEP 2</span>
-                      <strong>
-                        {ui("保存先とパスワードを決める", "Choose destination & password")}
-                      </strong>
-                      <span>
-                        {ui(
-                          "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
-                          "Pick an external drive or cloud storage and set your encryption password.",
-                        )}
-                      </span>
-                    </div>
-                    <div className="onboarding-step">
-                      <span className="onboarding-step-num">STEP 3</span>
-                      <strong>{ui("あとは自動でおまかせ", "Automatic encrypted backups")}</strong>
-                      <span>
-                        {ui(
-                          "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
-                          "Run anytime from Home and restore individual files whenever needed.",
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="row">
-                    <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                      <PlusIcon />
-                      {t("dashboard.setup_wizard")}
-                    </Button>
-                    <Button onClick={() => setShowConnectWizard(true)}>
-                      <LinkIcon />
-                      {t("profiles.connect_existing")}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="vault-summary" aria-label={t("nav.dashboard")}>
-                    <div className="stat-card">
-                      <span className="stat-label">{t("nav.profiles")}</span>
-                      <span className="stat-value accent">{optimisticProfiles.length}</span>
-                      <span className="stat-meta">
-                        {optimisticProfiles.reduce((acc, p) => acc + p.targets.length, 0)}{" "}
-                        {store.lang === "ja" ? "保存先" : "destinations"}
-                      </span>
-                    </div>
-                    <div className="stat-card">
-                      <span className="stat-label">
-                        {store.lang === "ja" ? "保護データ量" : "Protected data"}
-                      </span>
-                      <span className="stat-value">
-                        {formatBytes(
-                          store.runs.reduce((max, r) => Math.max(max, r.bytesProcessed), 0),
-                        )}
-                      </span>
-                      <span className="stat-meta">
-                        +{formatBytes(store.runs[0]?.bytesAdded ?? 0)}{" "}
-                        {store.lang === "ja" ? "直近増分" : "latest delta"}
-                      </span>
-                    </div>
-                    <div className="stat-card">
-                      <span className="stat-label">
-                        {store.lang === "ja" ? "直近の実行" : "Latest run"}
-                      </span>
-                      <span className="stat-value">
-                        {store.runs[0]
-                          ? store.runs[0].status === "success"
-                            ? store.lang === "ja"
-                              ? "正常"
-                              : "Healthy"
-                            : store.runs[0].status
-                          : t("dashboard.never")}
-                      </span>
-                      <span className="stat-meta">
-                        {formatDateTime(store.runs[0]?.startedAt, store.lang)}
-                      </span>
-                    </div>
-                    <div className="stat-card">
-                      <span className="stat-label">
-                        {store.lang === "ja" ? "耐量子 TLS" : "Post-quantum TLS"}
-                      </span>
-                      <span className="stat-value">
-                        {store.health?.rclone.pqTlsReady
-                          ? store.lang === "ja"
-                            ? "対応"
-                            : "Ready"
-                          : "—"}
-                      </span>
-                      <span className="stat-meta mono">
-                        {store.health?.rclone.goVersion || "rclone"}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="grid-2">
-                    {optimisticProfiles.map((profile) => {
-                      const visibleTargets = profile.targets.filter(
-                        (tgt) => tgt.primary || tgt.enabled,
-                      );
-                      return (
-                        <div key={profile.id} className="card">
-                          <div className="row-between">
-                            <strong>{profile.name}</strong>
-                            <span className="badge mono">{profile.id}</span>
-                          </div>
-                          {visibleTargets.map((tgt) => {
-                            const key = `${profile.id}:${tgt.id}`;
-                            const prog = store.activeProgress[key];
-                            const lastRun = store.runs.find(
-                              (r) => r.profileId === profile.id && r.targetId === tgt.id,
-                            );
-                            return (
-                              <div key={tgt.id} className="target-row">
-                                <div className="target-row-header">
-                                  <div className="target-row-info">
-                                    <span
-                                      className={`dot ${
-                                        tgt.mode === "restore_only"
-                                          ? "muted"
-                                          : lastRun?.status === "failed"
-                                            ? "err"
-                                            : lastRun?.status === "warning"
-                                              ? "warn"
-                                              : "ok"
-                                      }`}
-                                    />
-                                    <div className="target-row-labels">
-                                      <span>{t(`provider.${tgt.type}.name`)}</span>
-                                      <span className="badge">
-                                        {t(`profiles.mode.${tgt.mode}`)}
-                                      </span>
-                                      {lastRun?.errorCode === "error.target.unmounted" && (
-                                        <span className="badge warn">
-                                          {t("dashboard.unmounted")}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <Button
-                                    className="target-row-action"
-                                    data-variant="solid"
-                                    disabled={tgt.mode === "restore_only" || Boolean(prog)}
-                                    onClick={() =>
-                                      void runSafe(async () => {
-                                        const rec = await kuraApi.backup.runNow(profile.id, tgt.id);
-                                        setStoreBanner(
-                                          `${profile.name} (${tgt.id}): ${rec.status}`,
-                                        );
-                                        await refreshKuraData();
-                                      })
-                                    }
-                                  >
-                                    <PlayIcon />
-                                    {t("dashboard.run_now")}
-                                  </Button>
-                                </div>
-                                <div className="target-meta">
-                                  <span>
-                                    {t("dashboard.last_run")}:{" "}
-                                    {lastRun
-                                      ? formatDateTime(lastRun.startedAt, store.lang)
-                                      : t("dashboard.never")}
-                                  </span>
-                                  <span>
-                                    {t("dashboard.next_run")}:{" "}
-                                    {formatSchedule(tgt.schedule, store.lang)}
-                                  </span>
-                                </div>
-                                {prog && (
-                                  <div style={{ marginTop: 10 }}>
-                                    <SdkProgress value={Math.min(100, Math.round(prog.percent))}>
-                                      <ProgressTrack>
-                                        <ProgressIndicator />
-                                      </ProgressTrack>
-                                      <ProgressValue />
-                                    </SdkProgress>
-                                    <div
-                                      className="row-between"
-                                      style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
-                                    >
-                                      <span className="truncate-text" title={prog.currentFile}>
-                                        {prog.currentFile} ({formatBytes(prog.speedBps)}/s)
-                                      </span>
-                                      <Button
-                                        onClick={() => void kuraApi.backup.cancel(prog.runId)}
-                                      >
-                                        {t("dashboard.cancel")}
-                                      </Button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
+          {activeServiceErrors.length > 0 && !profilesLoadBlocked && (
+            <div className="card row-between banner banner-error" role="alert">
+              <span className="banner-text">
+                {ui(
+                  `一部データの取得に失敗しました（${activeServiceErrors.map(([k]) => serviceErrorLabels[k]).join("・")}）。取得済みの情報を表示しています。`,
+                  `Failed to refresh: ${activeServiceErrors.map(([k]) => serviceErrorLabels[k]).join(", ")}. Showing last known data.`,
+                )}
+              </span>
+              <Button disabled={store.revalidating} onClick={() => void refreshKuraData()}>
+                {store.revalidating ? ui("再試行中…", "Retrying…") : ui("再試行", "Retry")}
+              </Button>
             </div>
-          </TabsPanel>
-
-          <TabsPanel value="restore">
-            <div className="card restore-card">
-              <div className="guide-strip">
-                <span className="guide-step">
-                  <span className="guide-num">1</span>
-                  <span>{ui("設定と保存先を選ぶ", "Choose plan & destination")}</span>
-                </span>
-                <span aria-hidden="true">→</span>
-                <span className="guide-step">
-                  <span className="guide-num">2</span>
-                  <span>{ui("「過去の履歴を読み込む」を押す", "Click Load history")}</span>
-                </span>
-                <span aria-hidden="true">→</span>
-                <span className="guide-step">
-                  <span className="guide-num">3</span>
-                  <span>{ui("復元したいファイルを選んで実行", "Select files and restore")}</span>
-                </span>
-              </div>
-              <div className="row" style={{ marginBottom: 14 }}>
-                <select
-                  className="native-select"
-                  aria-label="Restore profile"
-                  value={effectiveRestoreProfileId}
-                  onChange={(e) => {
-                    const nextProfileId = e.target.value;
-                    setRestoreProfileId(nextProfileId);
-                    const nextProf = optimisticProfiles.find((p) => p.id === nextProfileId);
-                    setRestoreTargetId(nextProf?.targets[0]?.id ?? "local");
-                    setSnapshots([]);
-                    setSelectedSnapshotId("");
-                    setCompareSnapshotId("");
-                    setSnapshotFiles([]);
-                    setSelectedPaths([]);
-                    setDiffEntries([]);
-                  }}
-                >
-                  {optimisticProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="native-select"
-                  aria-label="Restore target"
-                  value={restoreTargetId}
-                  onChange={(e) => setRestoreTargetId(e.target.value)}
-                >
-                  {(
-                    optimisticProfiles.find((p) => p.id === effectiveRestoreProfileId)?.targets ??
-                    []
-                  ).map((tgt) => (
-                    <option key={tgt.id} value={tgt.id}>
-                      {tgt.id} ({tgt.type})
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  data-variant="solid"
-                  disabled={!effectiveRestoreProfileId || loadingSnapshots}
-                  onClick={() =>
-                    void runSafe(async () => {
-                      if (!effectiveRestoreProfileId) {
-                        return;
-                      }
-                      setLoadingSnapshots(true);
-                      try {
-                        setSnapshots(
-                          await kuraApi.restore.listSnapshots(
-                            effectiveRestoreProfileId,
-                            restoreTargetId,
-                          ),
-                        );
-                      } finally {
-                        setLoadingSnapshots(false);
-                      }
-                    })
-                  }
-                >
-                  <RestoreIcon />
-                  {t("restore.select_snapshot")}
-                </Button>
-                {store.health?.fuse.supported && (
-                  <Button
-                    disabled={!store.health.fuse.available || !effectiveRestoreProfileId}
-                    onClick={() =>
-                      void runSafe(async () => {
-                        const m = await kuraApi.restore.mount(
-                          effectiveRestoreProfileId,
-                          restoreTargetId,
-                        );
-                        setStoreBanner(`${t("restore.mount")}: ${m.mountDir}`);
-                        setStoreMounts(await kuraApi.restore.listMounts());
-                      })
-                    }
-                  >
-                    {t("restore.mount")}
-                  </Button>
-                )}
-              </div>
-
-              <div className="restore-body">
-                {loadingSnapshots ? (
-                  <div className="stack" aria-busy="true">
-                    <div className="skeleton-line skeleton-title" />
-                    <div className="skeleton-line" />
-                    <div className="skeleton-line skeleton-short" />
-                  </div>
-                ) : snapshots.length === 0 ? (
-                  <div className="empty-state">
-                    <EmptyBoxIcon />
-                    <h3>{ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}</h3>
-                    <p>
-                      {ui(
-                        "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
-                        "Choose your backup plan and destination above, then click Load history.",
-                      )}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid-2">
-                    <div className="stack">
-                      <div className="table-scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>{ui("履歴ID", "ID")}</th>
-                              <th>{ui("日時", "Time")}</th>
-                              <th>{ui("パソコン名", "Host")}</th>
-                              <th>{ui("容量", "Size")}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {snapshots.map((s) => (
-                              <tr
-                                key={s.id}
-                                className="snapshot-row"
-                                tabIndex={0}
-                                aria-selected={selectedSnapshotId === s.id}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    e.currentTarget.click();
-                                  }
-                                }}
-                                onClick={() =>
-                                  void runSafe(async () => {
-                                    setSelectedSnapshotId(s.id);
-                                    setSnapshotFiles(
-                                      await kuraApi.restore.listFiles(
-                                        effectiveRestoreProfileId,
-                                        restoreTargetId,
-                                        s.id,
-                                      ),
-                                    );
-                                  })
-                                }
-                              >
-                                <td>
-                                  <code>{s.shortId}</code>
-                                </td>
-                                <td>{formatDateTime(s.time, store.lang)}</td>
-                                <td>{s.hostname}</td>
-                                <td>{formatBytes(s.size ?? 0)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <div className="row">
-                        <select
-                          className="native-select"
-                          aria-label="Compare snapshot"
-                          value={compareSnapshotId}
-                          onChange={(e) => setCompareSnapshotId(e.target.value)}
-                        >
-                          <option value="">
-                            {ui("比較する履歴を選択", "Select snapshot to compare")}
-                          </option>
-                          {snapshots.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.shortId} ({formatDateTime(s.time, store.lang)})
-                            </option>
-                          ))}
-                        </select>
-                        <Button
-                          disabled={!selectedSnapshotId || !compareSnapshotId}
-                          onClick={() =>
-                            void runSafe(async () => {
-                              setDiffEntries(
-                                await kuraApi.restore.diff(
-                                  effectiveRestoreProfileId,
-                                  restoreTargetId,
-                                  compareSnapshotId,
-                                  selectedSnapshotId,
-                                ),
-                              );
-                            })
-                          }
-                        >
-                          {t("restore.diff")}
-                        </Button>
-                      </div>
-                      {diffEntries.length > 0 && (
-                        <div className="pre-box" style={{ maxHeight: 180 }}>
-                          {diffEntries.map(
-                            (d, idx) =>
-                              `${d.modifier}  ${d.path}${idx < diffEntries.length - 1 ? "\n" : ""}`,
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="stack">
-                      <Input
-                        aria-label={ui("ファイル名で絞り込み", "Filter files")}
-                        maxLength={INPUT_LIMITS.patternMaxLen}
-                        placeholder={ui("ファイル名で絞り込み", "Filter files")}
-                        value={fileFilter}
-                        onChange={(e) => setFileFilter(e.target.value)}
-                      />
-                      {filteredFiles.length === 0 ? (
-                        <div className="empty-state" style={{ padding: "20px 12px" }}>
-                          <p>{ui("表示するファイルがありません", "No files to display")}</p>
-                          {fileFilter && (
-                            <Button onClick={() => setFileFilter("")}>
-                              {ui("絞り込みを解除", "Clear filter")}
-                            </Button>
-                          )}
-                        </div>
-                      ) : (
-                        <VirtualList
-                          items={filteredFiles}
-                          itemHeight={32}
-                          viewportHeight={224}
-                          ariaLabel="Snapshot files"
-                          getKey={(f) => f.path}
-                          renderItem={(f) => {
-                            const isChecked = selectedPaths.includes(f.path);
-                            return (
-                              <label className="toggle-label file-row-label">
-                                <Checkbox
-                                  checked={isChecked}
-                                  onCheckedChange={(checked) => {
-                                    setSelectedPaths((prev) =>
-                                      checked === true
-                                        ? [...prev, f.path]
-                                        : prev.filter((x) => x !== f.path),
-                                    );
-                                  }}
-                                >
-                                  <CheckboxIndicator />
-                                </Checkbox>
-                                <span className="truncate-text" title={f.path}>
-                                  {f.path} ({formatBytes(f.size)})
-                                </span>
-                              </label>
-                            );
-                          }}
-                        />
-                      )}
-                      <Field>
-                        <span className="field-label-row">
-                          <FieldLabel>
-                            {ui("復元先フォルダーのパスを入力", "Destination folder path")}
-                          </FieldLabel>
-                          <FieldHelp
-                            buttonLabel={ui("復元先フォルダーのヘルプ", "Help for restore folder")}
-                            title={ui(
-                              "安全な別フォルダーへの復元",
-                              "Restoring to a separate folder",
-                            )}
-                            body={ui(
-                              "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
-                              "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
-                            )}
-                            example="~/kura-restore"
-                          />
-                        </span>
-                        <Input
-                          disabled={overwriteMode}
-                          value={restoreDestDir}
-                          onChange={(e) => setRestoreDestDir(e.target.value)}
-                          placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
-                        />
-                      </Field>
-                      <div className="row-compact">
-                        <label className="toggle-label">
-                          <Checkbox
-                            checked={overwriteMode}
-                            onCheckedChange={(c) => setOverwriteMode(c === true)}
-                          >
-                            <CheckboxIndicator />
-                          </Checkbox>
-                          <span>{t("restore.overwrite")}</span>
-                        </label>
-                        <FieldHelp
-                          buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
-                          title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
-                          body={ui(
-                            "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。現在のファイルは置き換わるため実行前に確認画面が出ます。",
-                            "When checked, files are restored directly to their original paths after a confirmation prompt.",
-                          )}
-                        />
-                      </div>
-                      <Button
-                        data-variant="solid"
-                        className={overwriteMode ? "btn-danger-solid" : undefined}
-                        disabled={
-                          !selectedSnapshotId ||
-                          (!overwriteMode && restoreDestDir.trim().length === 0)
-                        }
-                        onClick={() => {
-                          if (overwriteMode) {
-                            setConfirmOverwriteOpen(true);
-                          } else {
-                            void executeRestore();
-                          }
-                        }}
-                      >
-                        {overwriteMode ? t("restore.overwrite") : t("restore.to_folder")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </TabsPanel>
-
-          <TabsPanel value="profiles">
-            <div className="split-pane">
-              <aside className="card stack sidebar-pane">
-                <div className="sidebar-actions">
-                  <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                    <PlusIcon />
-                    {t("profiles.new")}
-                  </Button>
-                  <Button onClick={() => setShowConnectWizard(true)}>
-                    <LinkIcon />
-                    {t("profiles.connect_existing")}
-                  </Button>
-                </div>
-                {optimisticProfiles.length === 0 ? (
-                  <div className="empty-state" style={{ padding: "20px 8px" }}>
-                    <p>{t("dashboard.no_profiles")}</p>
-                  </div>
-                ) : (
-                  optimisticProfiles.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="profile-nav-item"
-                      aria-current={selectedProfile?.id === p.id ? "true" : undefined}
-                      onClick={() => setSelectedProfileId(p.id)}
-                    >
-                      <span className="truncate-text">{p.name}</span>
-                      <span className="badge mono">{p.targets.length}</span>
-                    </button>
-                  ))
-                )}
-              </aside>
-
-              <section className="profile-detail-pane">
-                {activeProfile ? (
-                  (() => {
-                    const primaryTarget = activeProfile.targets.find((tgt) => tgt.primary);
-                    const hasLocal = activeProfile.targets.some((tgt) => tgt.type === "local");
-                    const hasGDrive = activeProfile.targets.some((tgt) => tgt.type === "gdrive");
-
-                    return (
-                      <div className="card profile-detail-card">
-                        <div className="row-between profile-detail-header">
-                          <div className="row-compact">
-                            <h3 style={{ margin: 0 }}>{activeProfile.name}</h3>
-                            {hasUnsavedChanges && (
-                              <span className="badge warn">
-                                {ui("未保存の編集あり", "Unsaved edits")}
-                              </span>
-                            )}
-                          </div>
-                          <div className="row-compact">
-                            <Button
-                              className="btn-danger"
-                              onClick={() => setConfirmDeleteProfile(activeProfile)}
-                            >
-                              {t("profiles.delete")}
-                            </Button>
-                            <Button
-                              onClick={() =>
-                                void runSafe(async () => {
-                                  const toml = await kuraApi.profile.exportToml(activeProfile.id);
-                                  setStoreBanner(toml.slice(0, 160));
-                                })
-                              }
-                            >
-                              {t("profiles.import_export")}
-                            </Button>
-                          </div>
-                        </div>
-
-                        <div className="profile-detail-scroll">
-                          <div className="stack" style={{ paddingTop: 12 }}>
-                            {activeProfile.targets.map((tgt) => {
-                              const savedTarget = selectedProfile?.targets.find(
-                                (x) => x.id === tgt.id,
-                              );
-                              const targetDirty =
-                                hasUnsavedChanges &&
-                                JSON.stringify(tgt) !== JSON.stringify(savedTarget);
-                              const effectiveRetention =
-                                !tgt.primary && (tgt.inheritRetention ?? true) && primaryTarget
-                                  ? primaryTarget.retention
-                                  : tgt.retention;
-
-                              return (
-                                <div key={tgt.id} className="card-nested stack">
-                                  <div className="row-between">
-                                    <strong>
-                                      {tgt.primary
-                                        ? t("profiles.local_baseline")
-                                        : t("profiles.additional_destinations")}{" "}
-                                      — {t(`provider.${tgt.type}.name`)}
-                                    </strong>
-                                    <div className="row-compact">
-                                      {!tgt.primary && (
-                                        <Button
-                                          className="btn-danger"
-                                          onClick={() =>
-                                            setConfirmDeleteTarget({
-                                              profile: activeProfile,
-                                              targetId: tgt.id,
-                                              label: t(`provider.${tgt.type}.name`),
-                                            })
-                                          }
-                                        >
-                                          {ui("この保存先を削除", "Remove")}
-                                        </Button>
-                                      )}
-                                      <Button
-                                        onClick={() =>
-                                          void runSafe(async () => {
-                                            setDryRunScan(
-                                              await kuraApi.profile.dryRunScan(
-                                                activeProfile.id,
-                                                tgt.id,
-                                              ),
-                                            );
-                                          })
-                                        }
-                                      >
-                                        {t("profiles.dry_run_scan")}
-                                      </Button>
-                                      <Button
-                                        onClick={() =>
-                                          void runSafe(async () => {
-                                            setDryRunForget(
-                                              await kuraApi.profile.dryRunForget(
-                                                activeProfile.id,
-                                                tgt.id,
-                                              ),
-                                            );
-                                          })
-                                        }
-                                      >
-                                        {t("profiles.dry_run_forget")}
-                                      </Button>
-                                    </div>
-                                  </div>
-
-                                  {!tgt.primary && (
-                                    <div className="setting-list">
-                                      <label className="setting-row">
-                                        <span className="setting-row-text">
-                                          <span className="setting-row-title">
-                                            {ui(
-                                              "この予備の保存先を有効にする",
-                                              "Enable this destination",
-                                            )}
-                                          </span>
-                                          <span className="setting-row-desc">
-                                            {ui(
-                                              "オンにすると即時反映され、自動バックアップの対象に含まれます。",
-                                              "Takes effect immediately and includes this destination in scheduled backups.",
-                                            )}
-                                          </span>
-                                        </span>
-                                        <Switch
-                                          checked={tgt.enabled}
-                                          onCheckedChange={(checked) =>
-                                            handleToggleTargetOptimistic(
-                                              activeProfile,
-                                              tgt.id,
-                                              (x) => ({
-                                                ...x,
-                                                enabled: checked,
-                                              }),
-                                            )
-                                          }
-                                        >
-                                          <SwitchThumb />
-                                        </Switch>
-                                      </label>
-                                      <label className="setting-row">
-                                        <span className="setting-row-text">
-                                          <span className="setting-row-title">
-                                            {t("profiles.inherit_selection")}
-                                          </span>
-                                          <span className="setting-row-desc">
-                                            {ui(
-                                              "オフにすると、この保存先だけの対象フォルダーや除外ルールを個別に編集できます。",
-                                              "Turn off to edit separate folders and exclusions for this destination.",
-                                            )}
-                                          </span>
-                                        </span>
-                                        <Switch
-                                          checked={tgt.inheritSelection ?? true}
-                                          onCheckedChange={(checked) =>
-                                            handleToggleTargetOptimistic(
-                                              activeProfile,
-                                              tgt.id,
-                                              (x, primary) => {
-                                                if (!checked && primary) {
-                                                  return {
-                                                    ...x,
-                                                    inheritSelection: false,
-                                                    selection: {
-                                                      ...primary.selection,
-                                                      paths: [...primary.selection.paths],
-                                                      include: [...primary.selection.include],
-                                                      exclude: [...primary.selection.exclude],
-                                                    },
-                                                  };
-                                                }
-                                                return { ...x, inheritSelection: checked };
-                                              },
-                                            )
-                                          }
-                                        >
-                                          <SwitchThumb />
-                                        </Switch>
-                                      </label>
-                                      <label className="setting-row">
-                                        <span className="setting-row-text">
-                                          <span className="setting-row-title">
-                                            {t("profiles.inherit_retention")}
-                                          </span>
-                                          <span className="setting-row-desc">
-                                            {ui(
-                                              "オフにすると、この保存先だけの世代数（日次・週次・月次）を個別に設定できます。",
-                                              "Turn off to configure separate daily, weekly, and monthly counts.",
-                                            )}
-                                          </span>
-                                        </span>
-                                        <Switch
-                                          checked={tgt.inheritRetention ?? true}
-                                          onCheckedChange={(checked) =>
-                                            handleToggleTargetOptimistic(
-                                              activeProfile,
-                                              tgt.id,
-                                              (x, primary) => {
-                                                if (!checked && primary) {
-                                                  return {
-                                                    ...x,
-                                                    inheritRetention: false,
-                                                    retention: { ...primary.retention },
-                                                  };
-                                                }
-                                                return { ...x, inheritRetention: checked };
-                                              },
-                                            )
-                                          }
-                                        >
-                                          <SwitchThumb />
-                                        </Switch>
-                                      </label>
-                                    </div>
-                                  )}
-
-                                  <Collapsible>
-                                    <div className="disclosure-bar">
-                                      <CollapsibleTrigger className="disclosure-trigger">
-                                        <ChevronIcon />
-                                        <span>
-                                          {ui("詳細設定を編集", "Edit settings")} ·{" "}
-                                          {ui("自動実行", "Schedule")}:{" "}
-                                          {formatSchedule(tgt.schedule, store.lang)}
-                                        </span>
-                                      </CollapsibleTrigger>
-                                      <span className="disclosure-retention">
-                                        {ui("保存期間", "Retention")}:{" "}
-                                        <RetentionPopover
-                                          retention={effectiveRetention}
-                                          lang={store.lang}
-                                        />
-                                      </span>
-                                    </div>
-                                    <CollapsiblePanel>
-                                      <TargetEditor
-                                        target={tgt}
-                                        onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
-                                        primary={primaryTarget}
-                                        lang={store.lang}
-                                        isDirty={targetDirty}
-                                        onChange={(nextTarget) => {
-                                          setDraftProfile({
-                                            ...activeProfile,
-                                            targets: activeProfile.targets.map((x) =>
-                                              x.id === tgt.id ? nextTarget : x,
-                                            ),
-                                          });
-                                        }}
-                                        onSave={() => {
-                                          handleSaveProfileOptimistic(activeProfile, "", false);
-                                          setDraftProfile(null);
-                                        }}
-                                        onReset={() => {
-                                          if (savedTarget) {
-                                            setDraftProfile({
-                                              ...activeProfile,
-                                              targets: activeProfile.targets.map((x) =>
-                                                x.id === tgt.id ? savedTarget : x,
-                                              ),
-                                            });
-                                          }
-                                        }}
-                                      />
-                                    </CollapsiblePanel>
-                                  </Collapsible>
-                                </div>
-                              );
-                            })}
-
-                            {(!hasLocal || !hasGDrive) && (
-                              <div className="row-compact">
-                                {!hasLocal && (
-                                  <Button
-                                    onClick={() => {
-                                      const newTarget = createSecondaryTarget(
-                                        activeProfile.id,
-                                        "local",
-                                        activeProfile.targets.map((x) => x.id),
-                                      );
-                                      handleSaveProfileOptimistic(
-                                        {
-                                          ...activeProfile,
-                                          targets: [...activeProfile.targets, newTarget],
-                                        },
-                                        "",
-                                        false,
-                                      );
-                                      setDraftProfile(null);
-                                    }}
-                                  >
-                                    <PlusIcon />{" "}
-                                    {ui(
-                                      "パソコン・外付けドライブを追加",
-                                      "Add Local / External Drive",
-                                    )}
-                                  </Button>
-                                )}
-                                {!hasGDrive && (
-                                  <Button
-                                    onClick={() => {
-                                      const newTarget = createSecondaryTarget(
-                                        activeProfile.id,
-                                        "gdrive",
-                                        activeProfile.targets.map((x) => x.id),
-                                      );
-                                      handleSaveProfileOptimistic(
-                                        {
-                                          ...activeProfile,
-                                          targets: [...activeProfile.targets, newTarget],
-                                        },
-                                        "",
-                                        false,
-                                      );
-                                      setDraftProfile(null);
-                                    }}
-                                  >
-                                    <PlusIcon />
-                                    {ui("Google ドライブを追加", "Add Google Drive")}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-
-                            {dryRunScan && (
-                              <div className="pre-box">
-                                Included: {dryRunScan.includedFiles.length} (
-                                {formatBytes(dryRunScan.totalBytes)}) | Excluded:{" "}
-                                {dryRunScan.excludedCount} | Skipped:{" "}
-                                {dryRunScan.skippedPaths.length}
-                              </div>
-                            )}
-                            {dryRunForget && (
-                              <div className="pre-box">
-                                Keep: {dryRunForget.keptSnapshots.length} | Remove:{" "}
-                                {dryRunForget.removedSnapshots.length} | Guard:{" "}
-                                {String(dryRunForget.guardTriggered)}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <div className="card empty-state">
-                    <EmptyBoxIcon />
-                    <h3>{t("dashboard.no_profiles")}</h3>
-                    <Button data-variant="solid" onClick={() => setShowFirstRunWizard(true)}>
-                      <PlusIcon />
-                      {t("dashboard.setup_wizard")}
-                    </Button>
-                  </div>
-                )}
-              </section>
-            </div>
-          </TabsPanel>
-
-          <TabsPanel value="diagnostics">
-            <div className="diagnostics-layout">
-              <div className="grid-2 diagnostics-top">
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
-                  {store.health && (
-                    <div className="table-scroll">
-                      <table className="kv-table">
-                        <tbody>
-                          <tr>
-                            <td>restic</td>
-                            <td>
-                              {store.health.restic.available
-                                ? store.health.restic.version
-                                : "Missing"}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td>rclone / PQ-TLS</td>
-                            <td>
-                              {store.health.rclone.available
-                                ? t(
-                                    store.health.rclone.pqTlsReady
-                                      ? "diagnostics.pq_tls_ready"
-                                      : "diagnostics.pq_tls_not_ready",
-                                    { go_version: store.health.rclone.goVersion || "unknown" },
-                                  )
-                                : "Missing"}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td>FUSE</td>
-                            <td>
-                              {store.health.fuse.supported
-                                ? store.health.fuse.available
-                                  ? store.health.fuse.binary
-                                  : "Not installed"
-                                : "Unsupported"}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td>{ui("自動実行（スケジューラー）", "Scheduler")}</td>
-                            <td>
-                              {store.health.schedulerOk
-                                ? store.health.schedulerNote
-                                : "Unavailable"}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                <div className="card stack">
-                  <span className="field-label-row">
-                    <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
-                    <FieldHelp
-                      buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
-                      title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
-                      body={ui(
-                        "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。下のチェックを入れるとユーザー名やフォルダー名も伏せ字になります。",
-                        "Bundles environment info and logs into a single ZIP without any passwords. Enable anonymization to mask usernames and local paths.",
-                      )}
-                      example="~/kura-diag.zip"
-                    />
-                  </span>
-                  <Field>
-                    <FieldLabel>{ui("保存先のファイルパス", "Output ZIP path")}</FieldLabel>
-                    <Input
-                      maxLength={INPUT_LIMITS.pathMaxLen}
-                      value={diagOutPath}
-                      onChange={(e) => setDiagOutPath(e.target.value)}
-                      placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
-                    />
-                  </Field>
-                  <label className="toggle-label">
-                    <Checkbox
-                      checked={anonymizePaths}
-                      onCheckedChange={(c) => setAnonymizePaths(c === true)}
-                    >
-                      <CheckboxIndicator />
-                    </Checkbox>
-                    <span>{t("diagnostics.anonymize_paths")}</span>
-                  </label>
-                  <div className="row">
-                    <Button
-                      data-variant="solid"
-                      disabled={diagOutPath.trim().length === 0}
-                      onClick={() =>
-                        void runSafe(async () => {
-                          const targetPath = diagOutPath.trim();
-                          await kuraApi.system.exportDiagnosticZip(targetPath, anonymizePaths);
-                          setStoreBanner(`Exported ${targetPath}`);
-                        })
-                      }
-                    >
-                      {t("diagnostics.export_zip")}
-                    </Button>
-                    {selectedProfile && (
-                      <Button
-                        onClick={() =>
-                          void runSafe(async () => {
-                            setRecoverySheet(
-                              await kuraApi.system.getRecoverySheet(
-                                selectedProfile.id,
-                                selectedProfile.targets[0]?.id ?? "local",
-                              ),
-                            );
-                          })
-                        }
-                      >
-                        {t("diagnostics.recovery_sheet")}
-                      </Button>
-                    )}
-                  </div>
-                  {recoverySheet && <div className="pre-box">{recoverySheet.markdown}</div>}
-                </div>
-              </div>
-
-              <div className="card stack diagnostics-history-card">
-                <Collapsible>
-                  <div className="row-between">
-                    <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
-                    <CollapsibleTrigger className="filters-trigger">
-                      <span>{ui("絞り込み", "Filters")}</span>
-                      {(logStatusFilter || logOpFilter) && (
-                        <span className="badge ok">
-                          {Number(Boolean(logStatusFilter)) + Number(Boolean(logOpFilter))}
-                        </span>
-                      )}
-                      <ChevronIcon />
-                    </CollapsibleTrigger>
-                  </div>
-                  <CollapsiblePanel>
-                    <div className="row" style={{ marginTop: 10 }}>
-                      <select
-                        className="native-select"
-                        aria-label="Filter status"
-                        value={logStatusFilter}
-                        onChange={(e) => setLogStatusFilter(e.target.value)}
-                      >
-                        <option value="">{ui("すべての結果", "All statuses")}</option>
-                        <option value="success">{ui("成功", "success")}</option>
-                        <option value="warning">{ui("警告", "warning")}</option>
-                        <option value="failed">{ui("失敗", "failed")}</option>
-                        <option value="skipped">{ui("スキップ", "skipped")}</option>
-                      </select>
-                      <select
-                        className="native-select"
-                        aria-label="Filter operation"
-                        value={logOpFilter}
-                        onChange={(e) => setLogOpFilter(e.target.value)}
-                      >
-                        <option value="">{ui("すべての作業", "All operations")}</option>
-                        <option value="backup">{ui("バックアップ", "backup")}</option>
-                        <option value="prune">{ui("古い履歴の整理", "prune")}</option>
-                        <option value="check">{ui("整合性チェック", "check")}</option>
-                        <option value="restore">{ui("復元", "restore")}</option>
-                      </select>
-                    </div>
-                  </CollapsiblePanel>
-                </Collapsible>
-
-                {filteredRuns.length === 0 ? (
-                  <div className="empty-state">
-                    <EmptyBoxIcon />
-                    <h3>{t("diagnostics.history")}</h3>
-                    <p>{t("dashboard.never")}</p>
-                    {(logStatusFilter || logOpFilter) && (
-                      <Button
-                        onClick={() => {
-                          setLogStatusFilter("");
-                          setLogOpFilter("");
-                        }}
-                      >
-                        {ui("絞り込みを解除", "Reset filters")}
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <VirtualList
-                    items={filteredRuns}
-                    itemHeight={40}
-                    viewportHeight={340}
-                    ariaLabel="Run history"
-                    getKey={(r) => r.id}
-                    renderItem={(r) => (
-                      <div className="history-row">
-                        <span
-                          className="truncate-text"
-                          title={formatDateTime(r.startedAt, store.lang)}
-                        >
-                          {formatDateTime(r.startedAt, store.lang)}
-                        </span>
-                        <span
-                          className="truncate-text"
-                          title={`${r.profileId} / ${r.targetId} (${opLabel(r.operation)})`}
-                        >
-                          {r.profileId} / {r.targetId}（{opLabel(r.operation)}）
-                        </span>
-                        <span
-                          className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
-                        >
-                          {statusLabel(r.status)}
-                        </span>
-                        <span style={{ whiteSpace: "nowrap" }}>
-                          {ui("スキップ", "skipped")}: {r.skippedCount}
-                        </span>
-                      </div>
-                    )}
-                  />
-                )}
-              </div>
-            </div>
-          </TabsPanel>
+          )}
+          <TabsPanel value="dashboard">{renderDashboard()}</TabsPanel>
+          <TabsPanel value="restore">{renderRestore()}</TabsPanel>
+          <TabsPanel value="profiles">{renderProfiles()}</TabsPanel>
+          <TabsPanel value="diagnostics">{renderDiagnostics()}</TabsPanel>
         </div>
       </main>
 
-      <footer className="status-bar">
-        <div className="status-group">
-          <span className="status-indicator">
+      <footer className="row-between status-bar">
+        <div className="row">
+          <span className="row-compact" style={{ color: "var(--text-secondary)" }}>
             <span className={`dot ${store.health?.healthy ? "ok" : "warn"}`} />
             {store.health?.healthy ? t("status.healthy") : t("status.attention")}
           </span>
+          {store.revalidating && (
+            <span style={{ color: "var(--accent)" }} aria-live="polite">
+              {ui("同期中…", "Syncing…")}
+            </span>
+          )}
         </div>
 
-        <div className="status-group">
+        <div className="row">
           <span title={activeBackupTitle}>{activeBackupText}</span>
           {optimisticMounts.length > 0 && (
             <>
               <span>{t("status.active_mounts", { count: optimisticMounts.length })}</span>
-              <Button onClick={handleUnmountAllOptimistic}>{t("status.unmount_all")}</Button>
+              <Button
+                onClick={() =>
+                  runOptimistic(
+                    () => applyOptimisticMounts([]),
+                    async () => {
+                      await kuraApi.restore.unmountAll();
+                      setStoreMounts([]);
+                    },
+                  )
+                }
+              >
+                {t("status.unmount_all")}
+              </Button>
             </>
           )}
         </div>
 
-        <div className="status-group status-meta">
-          {store.updateStatus?.available && store.updateStatus.release && (
+        <div className="row">
+          {optimisticUpdateStatus?.available && optimisticUpdateStatus.release && (
             <Popover open={updateOpen} onOpenChange={setUpdateOpen}>
               <PopoverTrigger>
-                {t("update.badge", { version: store.updateStatus.release.version })}
+                {t("update.badge", { version: optimisticUpdateStatus.release.version })}
               </PopoverTrigger>
               <PopoverContent className="update-popover">
-                <PopoverTitle>{store.updateStatus.release.version}</PopoverTitle>
-                {store.updateStatus.release.releaseNotes && (
-                  <div className="pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
-                    {store.updateStatus.release.releaseNotes}
+                <PopoverTitle>{optimisticUpdateStatus.release.version}</PopoverTitle>
+                {optimisticUpdateStatus.release.releaseNotes && (
+                  <div className="card-nested pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
+                    {optimisticUpdateStatus.release.releaseNotes}
                   </div>
                 )}
                 {store.updateProgress && (
@@ -1733,74 +1986,48 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   </div>
                 )}
                 <div className="row">
-                  {store.updateStatus.canSelfUpgrade === false &&
-                  store.updateStatus.release.releaseUrl ? (
+                  {optimisticUpdateStatus.canSelfUpgrade === false &&
+                  optimisticUpdateStatus.release.releaseUrl ? (
                     <Button
                       data-variant="solid"
-                      onClick={() => {
-                        const releaseUrl = store.updateStatus?.release?.releaseUrl;
-                        if (releaseUrl) {
-                          void openExternalUrl(releaseUrl);
-                        }
-                      }}
+                      onClick={() =>
+                        optimisticUpdateStatus.release?.releaseUrl &&
+                        void openExternalUrl(optimisticUpdateStatus.release.releaseUrl)
+                      }
                     >
                       {ui("リリースページを開く", "Open Release Page")}
                     </Button>
                   ) : (
                     <Button
                       data-variant="solid"
-                      disabled={upgrading}
-                      onClick={() => {
-                        if (upgrading) {
-                          return;
-                        }
-                        setUpgrading(true);
-                        void runSafe(() => kuraApi.update.applyUpgrade()).finally(() => {
-                          setUpgrading(false);
-                          clearUpdateProgress();
-                        });
-                      }}
+                      disabled={busy.upgrade}
+                      onClick={() =>
+                        !busy.upgrade &&
+                        runBusy("upgrade", async () => {
+                          try {
+                            await kuraApi.update.applyUpgrade();
+                          } finally {
+                            clearUpdateProgress();
+                          }
+                        })
+                      }
                     >
-                      {upgrading ? ui("更新中...", "Updating...") : t("update.upgrade_now")}
+                      {busy.upgrade ? ui("更新中...", "Updating...") : t("update.upgrade_now")}
                     </Button>
                   )}
-                  <PopoverClose
-                    onClick={() =>
-                      void runSafe(async () => {
-                        const releaseVersion = store.updateStatus?.release?.version;
-                        if (releaseVersion) {
-                          await kuraApi.update.skipVersion(releaseVersion);
-                        }
-                        await refreshKuraData();
-                      })
-                    }
-                  >
+                  <PopoverClose onClick={() => handleUpdateDismissOptimistic("skip")}>
                     {t("update.skip_version")}
                   </PopoverClose>
-                  <PopoverClose
-                    onClick={() =>
-                      void runSafe(async () => {
-                        await kuraApi.update.disableChecks();
-                        await refreshKuraData();
-                      })
-                    }
-                  >
+                  <PopoverClose onClick={() => handleUpdateDismissOptimistic("disable")}>
                     {t("update.disable_checks")}
                   </PopoverClose>
                 </div>
               </PopoverContent>
             </Popover>
           )}
-          {(store.health?.appVersion || store.updateStatus?.currentVersion) && (
-            <span className="status-version" data-testid="status-app-version">
-              {(() => {
-                const raw = (
-                  store.health?.appVersion ||
-                  store.updateStatus?.currentVersion ||
-                  ""
-                ).trim();
-                return raw.startsWith("v") || raw === "dev" ? raw : `v${raw}`;
-              })()}
+          {displayVersion && (
+            <span className="mono" data-testid="status-app-version">
+              {displayVersion}
             </span>
           )}
           <a
@@ -1819,113 +2046,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
       </footer>
 
-      <AlertDialog open={confirmOverwriteOpen} onOpenChange={setConfirmOverwriteOpen}>
-        <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>{t("restore.overwrite")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("restore.overwrite_confirm")}</AlertDialogDescription>
-          <div className="dialog-actions">
-            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
-            <AlertDialogClose
-              data-variant="solid"
-              className="btn-danger-solid"
-              value="confirm"
-              onClick={() => void executeRestore()}
-            >
-              {t("restore.overwrite")}
-            </AlertDialogClose>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={confirmDeleteProfile !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setConfirmDeleteProfile(null);
-          }
+      <ConfirmDialog
+        open={confirmSpec !== null}
+        onOpenChange={(open) => !open && setConfirmSpec(null)}
+        title={confirmSpec?.title ?? ""}
+        description={confirmSpec?.description ?? ""}
+        cancelLabel={t("dashboard.cancel")}
+        confirmLabel={confirmSpec?.confirmLabel ?? ""}
+        onConfirm={() => {
+          confirmSpec?.onConfirm();
+          setConfirmSpec(null);
         }}
-      >
-        <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>{t("profiles.delete")}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {confirmDeleteProfile
-              ? ui(
-                  `設定「${confirmDeleteProfile.name}」を削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
-                  `Delete backup plan "${confirmDeleteProfile.name}"? Existing backup data at the destination will not be erased.`,
-                )
-              : ""}
-          </AlertDialogDescription>
-          <div className="dialog-actions">
-            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
-            <AlertDialogClose
-              data-variant="solid"
-              className="btn-danger-solid"
-              value="confirm"
-              onClick={() => {
-                if (confirmDeleteProfile) {
-                  handleDeleteProfileOptimistic(confirmDeleteProfile.id);
-                  setConfirmDeleteProfile(null);
-                }
-              }}
-            >
-              {t("profiles.delete")}
-            </AlertDialogClose>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={confirmDeleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setConfirmDeleteTarget(null);
-          }
-        }}
-      >
-        <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>{ui("予備の保存先を削除", "Remove destination")}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {confirmDeleteTarget
-              ? ui(
-                  `保存先「${confirmDeleteTarget.label}」をこの設定から削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
-                  `Remove destination "${confirmDeleteTarget.label}" from this plan? Existing backup data will not be erased.`,
-                )
-              : ""}
-          </AlertDialogDescription>
-          <div className="dialog-actions">
-            <AlertDialogClose>{t("dashboard.cancel")}</AlertDialogClose>
-            <AlertDialogClose
-              data-variant="solid"
-              className="btn-danger-solid"
-              value="confirm"
-              onClick={() => {
-                if (confirmDeleteTarget) {
-                  const persisted =
-                    store.profiles.find((p) => p.id === confirmDeleteTarget.profile.id) ??
-                    confirmDeleteTarget.profile;
-                  handleSaveProfileOptimistic(
-                    {
-                      ...persisted,
-                      targets: persisted.targets.filter(
-                        (x) => x.id !== confirmDeleteTarget.targetId,
-                      ),
-                    },
-                    "",
-                    false,
-                  );
-                  setDraftProfile(null);
-                  setConfirmDeleteTarget(null);
-                }
-              }}
-            >
-              {ui("この保存先を削除", "Remove")}
-            </AlertDialogClose>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
+      />
 
       <FirstRunWizardDialog
         open={showFirstRunWizard}

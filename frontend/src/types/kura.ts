@@ -3,6 +3,8 @@ export type ThemePreference = "system" | "light" | "dark";
 export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
 export type TargetMode = "read_write" | "restore_only";
 export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
+export type BannerSeverity = "info" | "success" | "error";
+export type ServiceKey = "profiles" | "runs" | "health" | "presets" | "mounts" | "update";
 
 export interface SelectionConfig {
   paths: Array<string>;
@@ -222,13 +224,7 @@ export interface RecoverySheet {
   markdown: string;
 }
 
-export interface PathRemapItem {
-  originalPath: string;
-  remappedPath: string;
-  exists: boolean;
-}
-
 export interface ImportPreview {
   profile: Profile;
-  missingPaths: Array<PathRemapItem>;
+  missingPaths: Array<{ originalPath: string; remappedPath: string; exists: boolean }>;
 }

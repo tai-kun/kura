@@ -22,6 +22,10 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
     }
   };
 
+  const cleanupRef = () => () => {
+    clearTimers();
+  };
+
   const scheduleOpen = () => {
     clearTimers();
     openTimerRef.current = window.setTimeout(() => {
@@ -41,55 +45,57 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
   const compactLabel = `${retention.keepLast}/${retention.keepDaily}/${retention.keepWeekly}/${retention.keepMonthly}`;
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        clearTimers();
-        setOpen(next);
-      }}
-    >
-      <PopoverTrigger
-        className="dotted-trigger"
-        aria-label={ui(
-          `保存期間の詳細を表示 (${compactLabel})`,
-          `Show retention details (${compactLabel})`,
-        )}
-        onClick={(e) => {
-          e.stopPropagation();
+    <span ref={cleanupRef}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          clearTimers();
+          setOpen(next);
         }}
-        onMouseEnter={scheduleOpen}
-        onMouseLeave={scheduleClose}
       >
-        {compactLabel}
-      </PopoverTrigger>
-      <PopoverContent
-        className="retention-popover"
-        side="bottom"
-        align="end"
-        sideOffset={6}
-        collisionPadding={12}
-        onClick={(e) => e.stopPropagation()}
-        onMouseEnter={clearTimers}
-        onMouseLeave={scheduleClose}
-      >
-        <PopoverTitle>{ui("世代管理（保存期間）の内訳", "Retention breakdown")}</PopoverTitle>
-        <dl className="retention-popover-dl">
-          <dt>{ui("直近の履歴", "Latest snapshots")}</dt>
-          <dd>{ui(`${retention.keepLast} 件`, `${retention.keepLast} runs`)}</dd>
-          <dt>{ui("日次（毎日）", "Daily")}</dt>
-          <dd>{ui(`${retention.keepDaily} 日分`, `${retention.keepDaily} days`)}</dd>
-          <dt>{ui("週次（毎週）", "Weekly")}</dt>
-          <dd>{ui(`${retention.keepWeekly} 週分`, `${retention.keepWeekly} weeks`)}</dd>
-          <dt>{ui("月次（毎月）", "Monthly")}</dt>
-          <dd>{ui(`${retention.keepMonthly} か月分`, `${retention.keepMonthly} months`)}</dd>
-        </dl>
-        <p className="field-hint" style={{ marginTop: 8 }}>
-          {ui(
-            `最低 ${Math.max(1, retention.minKeepGuard)} 件の最新履歴は安全ガードで常に保護されます。`,
-            `At least ${Math.max(1, retention.minKeepGuard)} latest snapshot is always protected.`,
+        <PopoverTrigger
+          className="dotted-trigger"
+          aria-label={ui(
+            `保存期間の詳細を表示 (${compactLabel})`,
+            `Show retention details (${compactLabel})`,
           )}
-        </p>
-      </PopoverContent>
-    </Popover>
+          onClick={(e) => {
+            e.stopPropagation();
+          }}
+          onMouseEnter={scheduleOpen}
+          onMouseLeave={scheduleClose}
+        >
+          {compactLabel}
+        </PopoverTrigger>
+        <PopoverContent
+          className="retention-popover"
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={12}
+          onClick={(e) => e.stopPropagation()}
+          onMouseEnter={clearTimers}
+          onMouseLeave={scheduleClose}
+        >
+          <PopoverTitle>{ui("世代管理（保存期間）の内訳", "Retention breakdown")}</PopoverTitle>
+          <dl className="retention-popover-dl">
+            <dt>{ui("直近の履歴", "Latest snapshots")}</dt>
+            <dd>{ui(`${retention.keepLast} 件`, `${retention.keepLast} runs`)}</dd>
+            <dt>{ui("日次（毎日）", "Daily")}</dt>
+            <dd>{ui(`${retention.keepDaily} 日分`, `${retention.keepDaily} days`)}</dd>
+            <dt>{ui("週次（毎週）", "Weekly")}</dt>
+            <dd>{ui(`${retention.keepWeekly} 週分`, `${retention.keepWeekly} weeks`)}</dd>
+            <dt>{ui("月次（毎月）", "Monthly")}</dt>
+            <dd>{ui(`${retention.keepMonthly} か月分`, `${retention.keepMonthly} months`)}</dd>
+          </dl>
+          <p className="field-hint" style={{ marginTop: 8 }}>
+            {ui(
+              `最低 ${Math.max(1, retention.minKeepGuard)} 件の最新履歴は安全ガードで常に保護されます。`,
+              `At least ${Math.max(1, retention.minKeepGuard)} latest snapshot is always protected.`,
+            )}
+          </p>
+        </PopoverContent>
+      </Popover>
+    </span>
   );
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 interface VirtualListProps<T> {
@@ -21,6 +21,7 @@ export function VirtualList<T>({
   ariaLabel,
 }: VirtualListProps<T>) {
   const [scrollTop, setScrollTop] = useState(0);
+  const containerNodeRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingTopRef = useRef(0);
 
@@ -33,20 +34,38 @@ export function VirtualList<T>({
   const endIndex = Math.min(items.length, startIndex + visibleCount + overscan * 2);
   const offsetY = startIndex * safeItemHeight;
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    // Batch DOM read via requestAnimationFrame and avoid interleaved style writes to prevent layout thrashing.
-    pendingTopRef.current = e.currentTarget.scrollTop;
-    if (rafRef.current !== null) {
-      return;
-    }
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      setScrollTop(pendingTopRef.current);
-    });
-  };
+  const containerRef = useCallback((node: HTMLDivElement | null) => {
+    containerNodeRef.current = node;
+    return () => {
+      containerNodeRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      pendingTopRef.current = e.currentTarget.scrollTop;
+      if (rafRef.current !== null) {
+        return;
+      }
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const nextTop = Math.min(pendingTopRef.current, maxScrollTop);
+        if (containerNodeRef.current && pendingTopRef.current > maxScrollTop) {
+          containerNodeRef.current.scrollTop = nextTop;
+        }
+        setScrollTop(nextTop);
+      });
+    },
+    [maxScrollTop],
+  );
 
   return (
     <div
+      ref={containerRef}
       role="list"
       tabIndex={0}
       aria-label={ariaLabel}

@@ -7,7 +7,14 @@ afterEach(() => {
   cleanup();
 });
 
-describe("TargetEditor per-destination customization", () => {
+function requireTarget<T>(val: T | undefined, label: string): T {
+  if (val === undefined) {
+    throw new Error(`Expected ${label} target to be defined`);
+  }
+  return val;
+}
+
+describe("TargetEditor per-destination customization & progressive disclosure", () => {
   it("allows editing target folders, exclusion patterns, and schedule independently when inheritance is disabled", () => {
     // Arrange
     const profile = createDefaultProfile(
@@ -16,13 +23,8 @@ describe("TargetEditor per-destination customization", () => {
       ["/home/user/Documents"],
       "/var/backups/kura/work",
     );
-    const primary = profile.targets[0];
-    const gdrive = profile.targets[1];
-    expect(primary).toBeDefined();
-    expect(gdrive).toBeDefined();
-    if (!primary || !gdrive) {
-      return;
-    }
+    const primary = requireTarget(profile.targets[0], "primary");
+    const gdrive = requireTarget(profile.targets[1], "gdrive");
 
     const detachedGDrive = {
       ...gdrive,
@@ -41,7 +43,7 @@ describe("TargetEditor per-destination customization", () => {
       <TargetEditor target={detachedGDrive} primary={primary} lang="ja" onChange={onChange} />,
     );
 
-    // Act: edit gdrive-specific target folders
+    // Act
     const foldersTextarea = screen.getByLabelText("gdrive 対象のフォルダー");
     fireEvent.change(foldersTextarea, { target: { value: "/home/user/Photos\n/home/user/Docs" } });
 
@@ -59,16 +61,40 @@ describe("TargetEditor per-destination customization", () => {
       ["/home/user/Documents"],
       "/var/backups/kura/work",
     );
-    const primary = profile.targets[0];
-    const gdrive = profile.targets[1];
-    if (!primary || !gdrive) {
-      return;
-    }
+    const primary = requireTarget(profile.targets[0], "primary");
+    const gdrive = requireTarget(profile.targets[1], "gdrive");
 
+    // Act
     render(<TargetEditor target={gdrive} primary={primary} lang="ja" onChange={() => {}} />);
 
     // Assert
     expect(screen.getByText(/基本の保存先と同期中です/)).toBeTruthy();
+  });
+
+  it("reveals mount check path, force-include patterns, and upload cap inside Advanced settings collapsible", () => {
+    // Arrange
+    const profile = createDefaultProfile(
+      "work",
+      "Work",
+      ["/home/user/Documents"],
+      "/var/backups/kura/work",
+    );
+    const local = requireTarget(profile.targets[0], "local");
+
+    render(<TargetEditor target={local} primary={local} lang="ja" onChange={() => {}} />);
+
+    // Assert collapsed initially
+    const advTrigger = screen.getByRole("button", { name: /高度な設定/ });
+    expect(advTrigger.getAttribute("aria-expanded")).toBe("false");
+
+    // Act
+    fireEvent.click(advTrigger);
+
+    // Assert expanded
+    expect(advTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("接続確認パス（任意）")).toBeTruthy();
+    expect(screen.getByLabelText("local 強制対象パターン")).toBeTruthy();
+    expect(screen.getByText(/通信速度上限/)).toBeTruthy();
   });
 
   it("detects local destination overlapping a source folder", () => {
@@ -79,10 +105,7 @@ describe("TargetEditor per-destination customization", () => {
       ["/home/user/Documents"],
       "/home/user/Documents/backup",
     );
-    const local = profile.targets[0];
-    if (!local) {
-      return;
-    }
+    const local = requireTarget(profile.targets[0], "local");
 
     // Act
     const err = getTargetValidationError(local, local, "ja");
