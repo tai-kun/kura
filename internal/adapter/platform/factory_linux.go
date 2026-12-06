@@ -6,13 +6,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -203,7 +201,7 @@ func (s *secretServiceStore) Get(ctx context.Context, key string) (string, error
 
 func (s *secretServiceStore) Set(ctx context.Context, key, value string) error {
 	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+		return domain.InvalidField("password_keyring_key", "invalid keyring key")
 	}
 	bin, err := resolveSystemBin("/usr/bin/secret-tool", "/bin/secret-tool")
 	if err != nil {
@@ -218,7 +216,7 @@ func (s *secretServiceStore) Set(ctx context.Context, key, value string) error {
 
 func (s *secretServiceStore) Delete(ctx context.Context, key string) error {
 	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+		return domain.InvalidField("password_keyring_key", "invalid keyring key")
 	}
 	bin, err := resolveSystemBin("/usr/bin/secret-tool", "/bin/secret-tool")
 	if err != nil {
@@ -253,7 +251,7 @@ func isMountPointInMountInfo(path, targetMountPoint string) (bool, error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		// mountinfo field 5 (index 4) is the mount point with octal escapes such as \040 for spaces.
+		// Linux /proc/self/mountinfo field 5 (index 4) encodes spaces/tabs/newlines/backslashes as octal escapes.
 		if len(fields) < 5 {
 			continue
 		}
@@ -284,48 +282,6 @@ func (n *dbusNotifier) Notify(ctx context.Context, level domain.NotifyLevel, tit
 		return exec.CommandContext(ctx, bin, "-a", "Kura", "-u", urgency, "--", title, body).Run() //nolint:gosec // fixed system notify-send with -- separator
 	}
 	return nil
-}
-
-type flockProcessLocker struct {
-	lockDir string
-}
-
-func (l *flockProcessLocker) Acquire(_ context.Context, lockKey string) (func() error, error) {
-	if err := os.MkdirAll(l.lockDir, 0o700); err != nil {
-		return nil, err
-	}
-	lockPath := filepath.Join(l.lockDir, sanitizeKey(lockKey)+".lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // sanitized lock key inside user-private lockDir
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": lockKey})
-		}
-		return nil, err
-	}
-	return func() error {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		return f.Close()
-	}, nil
-}
-
-type envLocaleDetector struct{}
-
-func (d *envLocaleDetector) Detect(context.Context) string { return detectLocaleFromEnv() }
-
-type unixProcessInspector struct{}
-
-func (i *unixProcessInspector) Hostname() (string, error) { return os.Hostname() }
-
-func (i *unixProcessInspector) IsProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 type linuxAppInstaller struct{}

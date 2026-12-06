@@ -148,7 +148,7 @@ func (s *winCredentialStore) Get(_ context.Context, key string) (string, error) 
 
 func (s *winCredentialStore) Set(_ context.Context, key, value string) error {
 	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+		return domain.InvalidField("password_keyring_key", "invalid keyring key")
 	}
 	targetName, err := windows.UTF16PtrFromString(winCredTargetPrefix + key)
 	if err != nil {
@@ -161,10 +161,7 @@ func (s *winCredentialStore) Set(_ context.Context, key, value string) error {
 	blob := []byte(value)
 	defer clear(blob)
 	if len(blob) > credMaxBlobSize {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "password",
-			"reason": "password exceeds Windows Credential Manager 512-byte limit",
-		})
+		return domain.InvalidField("password", "password exceeds Windows Credential Manager 512-byte limit")
 	}
 
 	cred := winCredential{
@@ -192,7 +189,7 @@ func (s *winCredentialStore) Set(_ context.Context, key, value string) error {
 
 func (s *winCredentialStore) Delete(_ context.Context, key string) error {
 	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "password_keyring_key"})
+		return domain.InvalidField("password_keyring_key", "invalid keyring key")
 	}
 	targetName, err := windows.UTF16PtrFromString(winCredTargetPrefix + key)
 	if err != nil {
@@ -273,10 +270,6 @@ func (l *winProcessLocker) Acquire(_ context.Context, lockKey string) (func() er
 		return f.Close()
 	}, nil
 }
-
-type envLocaleDetector struct{}
-
-func (d *envLocaleDetector) Detect(context.Context) string { return detectLocaleFromEnv() }
 
 type winProcessInspector struct{}
 
