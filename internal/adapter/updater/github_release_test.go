@@ -22,7 +22,11 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 		t.Fatalf("GenerateReleaseKeyPair failed: %v", err)
 	}
 
-	assetName := fmt.Sprintf("kura_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	assetName := fmt.Sprintf("kura_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	payload := []byte("verified-kura-binary-payload")
 	sum := sha256.Sum256(payload)
 	sumsContent := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName))
@@ -77,14 +81,14 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	}
 
 	// Act & Assert: valid ML-DSA-87 signature + valid checksum
-	dst := filepath.Join(t.TempDir(), "kura.tar.gz")
+	dst := filepath.Join(t.TempDir(), "kura"+ext)
 	if err := src.DownloadVerified(context.Background(), rel, dst, nil); err != nil {
 		t.Fatalf("expected verified download to succeed, got %v", err)
 	}
 
 	// Act & Assert: invalid signature rejected
 	serveValidSig = false
-	err = src.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "bad_sig.tar.gz"), nil)
+	err = src.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "bad_sig"+ext), nil)
 	if domain.ErrorCode(err) != domain.ErrCodeSignatureInvalid {
 		t.Fatalf("expected %s, got %v", domain.ErrCodeSignatureInvalid, err)
 	}
@@ -92,7 +96,7 @@ func TestGitHubReleaseSource_DualVerificationSuccessAndTamperRejection(t *testin
 	// Act & Assert: checksum mismatch rejected
 	serveValidSig = true
 	serveTamperedPayload = true
-	err = src.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "bad_hash.tar.gz"), nil)
+	err = src.DownloadVerified(context.Background(), rel, filepath.Join(t.TempDir(), "bad_hash"+ext), nil)
 	if domain.ErrorCode(err) != domain.ErrCodeChecksumMismatch {
 		t.Fatalf("expected %s, got %v", domain.ErrCodeChecksumMismatch, err)
 	}

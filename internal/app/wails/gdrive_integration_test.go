@@ -38,8 +38,10 @@ func TestSystemService_StartGDriveOAuthCancelsRealRcloneProcess(t *testing.T) {
 		t.Fatalf("mkdir fakeBinDir: %v", err)
 	}
 	xdgScript := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"" + openedLog + "\"\n"
-	if err := os.WriteFile(filepath.Join(fakeBinDir, "xdg-open"), []byte(xdgScript), 0o700); err != nil {
-		t.Fatalf("write fake xdg-open: %v", err)
+	for _, opener := range []string{"xdg-open", "open"} {
+		if err := os.WriteFile(filepath.Join(fakeBinDir, opener), []byte(xdgScript), 0o700); err != nil {
+			t.Fatalf("write fake %s: %v", opener, err)
+		}
 	}
 	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 

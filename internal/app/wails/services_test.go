@@ -46,7 +46,8 @@ func TestProfileService_SaveListDeleteAndRejectInvalid(t *testing.T) {
 	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
 	ctx := context.Background()
 
-	validProfile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	tmpBase := t.TempDir()
+	validProfile := config.NewLocalFirstProfile("work", "Work", []string{filepath.Join(tmpBase, "src")}, filepath.Join(tmpBase, "hdd", "repo"), filepath.Join(tmpBase, "hdd"), ".kura-target")
 	invalidProfile := domain.Profile{ID: "", Name: "Broken"}
 
 	// Act
@@ -144,8 +145,9 @@ func TestSystemService_ExportDiagnosticZipRejectsUnsafePaths(t *testing.T) {
 func TestSystemService_SaveSettingsPreservesProfilesAndProtectsDataDir(t *testing.T) {
 	// Arrange
 	baseCfg := config.DefaultAppConfig("0.1.0")
+	tmpBase := t.TempDir()
 	baseCfg.Profiles = []domain.Profile{
-		config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target"),
+		config.NewLocalFirstProfile("work", "Work", []string{filepath.Join(tmpBase, "src")}, filepath.Join(tmpBase, "hdd", "repo"), filepath.Join(tmpBase, "hdd"), ".kura-target"),
 	}
 	cfgDir := t.TempDir()
 	dataDir := t.TempDir()
@@ -213,7 +215,8 @@ func TestProfileService_SaveProfileSeedsSecondaryTargetPassword(t *testing.T) {
 	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
 	ctx := context.Background()
 
-	profile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	tmpBase := t.TempDir()
+	profile := config.NewLocalFirstProfile("work", "Work", []string{filepath.Join(tmpBase, "src")}, filepath.Join(tmpBase, "hdd", "repo"), filepath.Join(tmpBase, "hdd"), ".kura-target")
 	if _, err := svc.SaveProfile(ctx, profile, "top-secret-password-123", false); err != nil {
 		t.Fatalf("initial SaveProfile: %v", err)
 	}
@@ -222,7 +225,7 @@ func TestProfileService_SaveProfileSeedsSecondaryTargetPassword(t *testing.T) {
 	secondary.ID = "local-2"
 	secondary.Primary = false
 	secondary.PasswordKeyringKey = "kura:profile:work:local-2"
-	secondary.Options = map[string]any{"repo_path": "/mnt/hdd/repo-2"}
+	secondary.Options = map[string]any{"repo_path": filepath.Join(tmpBase, "hdd", "repo-2")}
 	profile.Targets = append(profile.Targets, secondary)
 
 	// Act
@@ -244,7 +247,8 @@ func TestProfileService_SaveProfileRollsBackSeededSecondaryPasswordOnSaveError(t
 	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
 	ctx := context.Background()
 
-	profile := config.NewLocalFirstProfile("work", "Work", []string{"/tmp"}, "/mnt/hdd/repo", "/mnt/hdd", ".kura-target")
+	tmpBase := t.TempDir()
+	profile := config.NewLocalFirstProfile("work", "Work", []string{filepath.Join(tmpBase, "src")}, filepath.Join(tmpBase, "hdd", "repo"), filepath.Join(tmpBase, "hdd"), ".kura-target")
 	if _, err := svc.SaveProfile(ctx, profile, "top-secret-password-123", false); err != nil {
 		t.Fatalf("initial SaveProfile: %v", err)
 	}
@@ -253,7 +257,7 @@ func TestProfileService_SaveProfileRollsBackSeededSecondaryPasswordOnSaveError(t
 	secondary.ID = "local-2"
 	secondary.Primary = false
 	secondary.PasswordKeyringKey = "kura:profile:work:local-2"
-	secondary.Options = map[string]any{"repo_path": "/mnt/hdd/repo-2"}
+	secondary.Options = map[string]any{"repo_path": filepath.Join(tmpBase, "hdd", "repo-2")}
 	profile.Targets = append(profile.Targets, secondary)
 	cfgStore.saveErr = errors.New("disk full")
 

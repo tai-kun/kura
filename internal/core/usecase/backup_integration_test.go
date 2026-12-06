@@ -4,10 +4,12 @@ package usecase
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,10 +19,39 @@ import (
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
-func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script password helper runs on Unix")
+func buildCrossPlatformPasswordHelper(t *testing.T, dir, dbusMarker string) string {
+	t.Helper()
+	srcDir := filepath.Join(dir, "pw-helper-src")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatalf("mkdir pw-helper-src: %v", err)
 	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	_ = os.WriteFile(` + strconv.Quote(dbusMarker) + `, []byte(os.Getenv("DBUS_SESSION_BUS_ADDRESS")), 0o600)
+	_, _ = fmt.Fprint(os.Stdout, "line1-multiline-passphrase\nline2-2026-pqc\nline3-kura")
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0o600); err != nil {
+		t.Fatalf("write pw helper main.go: %v", err)
+	}
+	binPath := filepath.Join(dir, "pw-helper")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", binPath, filepath.Join(srcDir, "main.go")) //nolint:gosec // compiles tiny test helper in temp dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build pw helper: %v\n%s", err, out)
+	}
+	return binPath
+}
+
+func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	resticBin, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH")
@@ -42,21 +73,16 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	}
 
 	rcloneCfg := filepath.Join(dir, "rclone.conf")
-	if err := os.WriteFile(rcloneCfg, []byte("[kura-local-remote]\ntype = local\n"), 0o600); err != nil {
+	rcloneConfBody := "[kura-local-remote]\ntype = alias\nremote = " + filepath.ToSlash(dir) + "\n"
+	if err := os.WriteFile(rcloneCfg, []byte(rcloneConfBody), 0o600); err != nil {
 		t.Fatalf("write rclone.conf: %v", err)
 	}
 
 	dbusMarker := filepath.Join(dir, "dbus-env.txt")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/kura-test-dbus")
 
-	// Password helper emitting a multiline encryption password while verifying DBUS_SESSION_BUS_ADDRESS propagation.
-	pwHelper := filepath.Join(dir, "pw-helper.sh")
-	script := "#!/bin/sh\nprintf '%s' \"$DBUS_SESSION_BUS_ADDRESS\" > \"" + dbusMarker + "\"\nprintf 'line1-multiline-passphrase\\nline2-2026-pqc\\nline3-kura'\n"
-	if err := os.WriteFile(pwHelper, []byte(script), 0o700); err != nil {
-		t.Fatalf("write pw helper: %v", err)
-	}
+	pwHelper := buildCrossPlatformPasswordHelper(t, dir, dbusMarker)
 
-	repoDir := filepath.Join(dir, "gdrive-repo")
 	p := config.NewLocalFirstProfile("integ", "Integration", []string{srcDir}, filepath.Join(dir, "primary-repo"), "", "")
 	p.EmbedConfigInRepo = false
 	secondary := p.Targets[0]
@@ -66,7 +92,7 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	secondary.PasswordKeyringKey = "kura:profile:integ:gdrive"
 	secondary.Options = map[string]any{
 		"rclone_remote": "kura-local-remote",
-		"repo_subpath":  repoDir,
+		"repo_subpath":  "gdrive-repo",
 	}
 	p.Targets = append(p.Targets, secondary)
 
@@ -152,8 +178,17 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 		t.Fatalf("real restic restore: %v", err)
 	}
 
-	// Assert restored file matches v2 payload byte-for-byte.
-	restoredPath := filepath.Join(restoreDir, strings.TrimPrefix(srcFile, string(os.PathSeparator)))
+	// Assert restored file matches v2 payload byte-for-byte across Linux/macOS/Windows path layouts.
+	var restoredPath string
+	_ = filepath.WalkDir(restoreDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr == nil && !d.IsDir() && d.Name() == "hello.txt" {
+			restoredPath = path
+		}
+		return nil
+	})
+	if restoredPath == "" {
+		t.Fatalf("restored hello.txt not found under %s", restoreDir)
+	}
 	restoredBytes, err := os.ReadFile(restoredPath)
 	if err != nil {
 		t.Fatalf("read restored file %s: %v", restoredPath, err)
