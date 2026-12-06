@@ -14,7 +14,12 @@ func detectUserDirs(home string) map[string]string {
 	if cfgHome == "" {
 		cfgHome = filepath.Join(home, ".config")
 	}
-	data, err := os.ReadFile(filepath.Join(cfgHome, "user-dirs.dirs"))
+	root, err := os.OpenRoot(cfgHome)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile("user-dirs.dirs")
 	if err != nil {
 		return nil
 	}
