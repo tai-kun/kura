@@ -337,17 +337,27 @@ export function ScheduleFields(props: {
     [
       "hourly",
       props.recommendedLabel
-        ? ui("毎時（1時間ごと・おすすめ）", "Hourly (recommended)")
-        : ui("毎時（1時間ごと）", "Hourly"),
+        ? ui("毎時（毎時 00 分・おすすめ）", "Hourly (at :00, recommended)")
+        : ui("毎時（毎時 00 分）", "Hourly (at :00)"),
     ],
-    ["daily", ui("毎日", "Daily")],
-    ["weekly", ui("毎週", "Weekly")],
+    ["daily", ui("毎日（0:00 / スリープ時は次回起動時）", "Daily (00:00, or on next wake)")],
+    [
+      "weekly",
+      ui("毎週（月曜 0:00 / スリープ時は次回起動時）", "Weekly (Mon 00:00, or on next wake)"),
+    ],
     ["manual", ui("手動のみ（自動実行しない）", "Manual only (no auto schedule)")],
     ["custom", ui("カスタム（OnCalendar 書式）", "Custom (OnCalendar)")],
   ];
+  const presetHint =
+    props.preset === "daily" || props.preset === "weekly" || props.preset === "hourly"
+      ? ui(
+          "時刻を指定したい場合は「カスタム」を選んでください（例：*-*-* 03:00:00）。macOS では間隔実行、Windows では登録時刻での実行になります。",
+          "Choose 'Custom' to set a specific time (e.g. *-*-* 03:00:00). On macOS it runs on an interval; on Windows it runs at the registration time.",
+        )
+      : undefined;
   return (
     <>
-      <LabeledField label={props.label} help={props.help}>
+      <LabeledField label={props.label} help={props.help} hint={presetHint}>
         <SelectBox
           ariaLabel={props.selectAriaLabel}
           value={props.preset}
