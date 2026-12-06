@@ -1,8 +1,14 @@
-import { embeddedCatalogs, kuraApi, resetFallbackApiForTest } from "../api/kura";
+import {
+  DEFAULT_PRESET_FOLDERS,
+  embeddedCatalogs,
+  kuraApi,
+  resetFallbackApiForTest,
+} from "../api/kura";
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
   ActiveMount,
   EnvHealth,
+  PresetFolder,
   Language,
   Profile,
   Progress,
@@ -21,6 +27,7 @@ export interface KuraSnapshot {
   profiles: Array<Profile>;
   runs: Array<RunRecord>;
   health: EnvHealth | null;
+  presetFolders: Array<PresetFolder>;
   mounts: Array<ActiveMount>;
   updateStatus: UpdateStatus | null;
   activeProgress: Record<string, Progress>;
@@ -128,6 +135,7 @@ function createInitialSnapshot(): KuraSnapshot {
     profiles: [],
     runs: [],
     health: null,
+    presetFolders: [...DEFAULT_PRESET_FOLDERS],
     mounts: [],
     updateStatus: null,
     activeProgress: {},
@@ -233,10 +241,11 @@ export function refreshKuraData(): Promise<void> {
     kuraApi.profile.list(),
     kuraApi.backup.listRuns({ limit: 1000 }),
     kuraApi.system.healthCheck(),
+    kuraApi.system.getPresetFolders(),
     kuraApi.restore.listMounts(),
     kuraApi.update.getStatus(),
   ])
-    .then(([profiles, runs, health, mounts, updateStatus]) => {
+    .then(([profiles, runs, health, presetFolders, mounts, updateStatus]) => {
       updateSnapshot((prev) => ({
         ...prev,
         initialized: true,
@@ -244,6 +253,7 @@ export function refreshKuraData(): Promise<void> {
         profiles,
         runs,
         health,
+        presetFolders: presetFolders.length > 0 ? presetFolders : [...DEFAULT_PRESET_FOLDERS],
         mounts,
         updateStatus,
       }));

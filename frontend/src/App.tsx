@@ -1872,6 +1872,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
       <FirstRunWizardDialog
         open={showFirstRunWizard}
+        presetFolders={store.presetFolders}
         defaultExcludePatterns={store.defaultExcludePatterns}
         onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
         onOpenChange={setShowFirstRunWizard}

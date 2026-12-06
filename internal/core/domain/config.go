@@ -117,3 +117,9 @@ func (t TargetConfig) EffectiveInheritRetention() bool {
 	}
 	return *t.InheritRetention
 }
+
+// PresetFolder represents a detected common user directory offered in the setup wizard.
+type PresetFolder struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+}

@@ -28,7 +28,7 @@ import {
   isSameOrSubpath,
 } from "../lib/passwordGenerator";
 import type { PasswordGenOptions } from "../lib/passwordGenerator";
-import type { Language, Profile, TargetMode } from "../types/kura";
+import type { Language, PresetFolder, Profile, TargetMode } from "../types/kura";
 import { FieldHelp } from "./FieldHelp";
 import {
   CheckIcon,
@@ -144,6 +144,7 @@ export function FirstRunWizardDialog(props: {
   onOpenChange: (open: boolean) => void;
   lang: Language;
   t: (k: string) => string;
+  presetFolders?: ReadonlyArray<PresetFolder>;
   defaultExcludePatterns?: ReadonlyArray<string>;
   onSaveDefaultExclude?: (patterns: ReadonlyArray<string>) => void;
   onComplete: (profile: Profile, password: string) => void;
@@ -151,10 +152,17 @@ export function FirstRunWizardDialog(props: {
   const isJa = props.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
 
+  const detectedById = new Map((props.presetFolders ?? []).map((f) => [f.id, f.path]));
+  const presetFolders = PRESET_FOLDERS.map((folder) => ({
+    ...folder,
+    path: detectedById.get(folder.id) ?? folder.path,
+  }));
+  const defaultDocsPath = presetFolders.find((f) => f.id === "docs")?.path ?? "~/Documents";
+
   const [prevOpen, setPrevOpen] = useState(props.open);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(isJa ? "大切なファイル" : "Personal Backup");
-  const [selectedPresets, setSelectedPresets] = useState<Array<string>>(["~/Documents"]);
+  const [selectedPresets, setSelectedPresets] = useState<Array<string>>([defaultDocsPath]);
   const [customPathsText, setCustomPathsText] = useState("");
   const initialExcludeText = (
     props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS
@@ -273,6 +281,7 @@ export function FirstRunWizardDialog(props: {
     setPrevOpen(props.open);
     if (props.open) {
       setStep(0);
+      setSelectedPresets([defaultDocsPath]);
       setExcludeText((props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS).join("\n"));
       setSavedDefaultExclude(false);
     }
@@ -385,11 +394,11 @@ export function FirstRunWizardDialog(props: {
                         "チェックを入れたフォルダーの中身が自動的に暗号化されて保存されます。まずは定番フォルダーから選び、足りない場所だけ下の欄に追記できます。",
                         "Every checked folder is encrypted and backed up automatically. Pick common folders here, then optionally add custom paths below.",
                       )}
-                      example="~/Documents"
+                      example={defaultDocsPath}
                     />
                   </span>
                   <div className="folder-choices">
-                    {PRESET_FOLDERS.map((folder) => {
+                    {presetFolders.map((folder) => {
                       const checked = selectedPresets.includes(folder.path);
                       return (
                         <label key={folder.id} className="folder-choice">
