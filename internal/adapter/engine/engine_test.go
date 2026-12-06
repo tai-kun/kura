@@ -639,7 +639,7 @@ func TestClassifyResticError_RepoNotFound(t *testing.T) {
 func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
 	// Arrange
 	eng := NewResticEngine("restic")
-	eng.SetRclonePath("/opt/my tools/rclone")
+	eng.SetRclonePath(`C:\Program Files\rclone\rclone.exe`)
 	spec := port.RepoSpec{URI: "rclone:kura-gdrive:KuraBackups/work"}
 
 	// Act
@@ -649,7 +649,7 @@ func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commandArgs: %v", err)
 	}
-	wantOpt := "rclone.program=" + shellQuoteJoin([]string{"/opt/my tools/rclone"})
+	wantOpt := "rclone.program='C:/Program Files/rclone/rclone.exe'"
 	found := false
 	for _, a := range args {
 		if a == wantOpt {
@@ -658,6 +658,6 @@ func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("expected quoted rclone.program option %q in %v", wantOpt, args)
+		t.Fatalf("expected POSIX-quoted slash rclone.program option %q in %v", wantOpt, args)
 	}
 }

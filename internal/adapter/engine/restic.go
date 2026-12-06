@@ -510,7 +510,9 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 		args = append(args, "--password-command="+shellQuoteJoin(passwordCmd))
 	}
 	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
-		args = append(args, "-o", "rclone.program="+shellQuoteJoin([]string{e.rclonePath}))
+		// restic parses -o with pflag CSV (rejects bare double quotes) and splits rclone.program using POSIX quoting.
+		rcloneProg := strings.ReplaceAll(e.rclonePath, "\\", "/")
+		args = append(args, "-o", "rclone.program="+shellQuoteJoinForOS([]string{rcloneProg}, "linux"))
 	}
 	return append(args, subArgs...), nil
 }
