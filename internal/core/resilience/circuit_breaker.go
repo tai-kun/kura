@@ -1,10 +1,7 @@
 package resilience
 
 import (
-	"context"
 	"errors"
-	"slices"
-	"sync"
 	"time"
 )
 
@@ -23,7 +20,7 @@ const (
 
 // CircuitBreaker isolates failing external dependencies to prevent cascading timeouts.
 type CircuitBreaker struct {
-	mu               sync.Mutex
+	mu               *OrderedMutex
 	threshold        int
 	cooldown         time.Duration
 	nowFn            func() time.Time
@@ -42,6 +39,7 @@ func NewCircuitBreaker(threshold int, cooldown time.Duration) *CircuitBreaker {
 		cooldown = 30 * time.Second
 	}
 	return &CircuitBreaker{
+		mu:        NewOrderedMutex(RankBreakerState, "breakers.state"),
 		threshold: threshold,
 		cooldown:  cooldown,
 		nowFn:     time.Now,
@@ -49,10 +47,19 @@ func NewCircuitBreaker(threshold int, cooldown time.Duration) *CircuitBreaker {
 	}
 }
 
+// OrderedLock returns the OrderedMutex guarding this breaker's state transitions.
+func (cb *CircuitBreaker) OrderedLock() *OrderedMutex {
+	return cb.mu
+}
+
 // State returns the current breaker state taking cooldown expiration into account.
 func (cb *CircuitBreaker) State() CircuitState {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
+	return cb.stateLocked()
+}
+
+func (cb *CircuitBreaker) stateLocked() CircuitState {
 	if cb.state == StateOpen && cb.nowFn().Sub(cb.openedAt) >= cb.cooldown {
 		return StateHalfOpen
 	}
@@ -144,119 +151,89 @@ func (cb *CircuitBreaker) recordFailure() {
 
 // KeyedBreakers maintains isolated CircuitBreaker instances per resource key (minimizing blast radius).
 type KeyedBreakers struct {
-	mu        sync.Mutex
+	mu        *OrderedMutex
 	threshold int
 	cooldown  time.Duration
+	maxKeys   int
 	breakers  map[string]*CircuitBreaker
 }
 
 // NewKeyedBreakers creates a per-key registry of CircuitBreakers.
 func NewKeyedBreakers(threshold int, cooldown time.Duration) *KeyedBreakers {
 	return &KeyedBreakers{
+		mu:        NewOrderedMutex(RankBreakerRegistry, "breakers.registry"),
 		threshold: threshold,
 		cooldown:  cooldown,
+		maxKeys:   maxTrackedBreakers,
 		breakers:  make(map[string]*CircuitBreaker),
 	}
 }
 
+// OrderedLock returns the OrderedMutex guarding the breaker registry map.
+func (k *KeyedBreakers) OrderedLock() *OrderedMutex {
+	return k.mu
+}
+
 // Get returns or initializes the isolated CircuitBreaker for key.
 func (k *KeyedBreakers) Get(key string) *CircuitBreaker {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.mu.RLock()
 	cb, ok := k.breakers[key]
-	if !ok {
-		if len(k.breakers) >= maxTrackedBreakers {
-			for evictKey, candidate := range k.breakers {
-				if candidate.State() == StateClosed {
-					delete(k.breakers, evictKey)
-					break
-				}
-			}
-		}
-		cb = NewCircuitBreaker(k.threshold, k.cooldown)
-		k.breakers[key] = cb
+	k.mu.RUnlock()
+	if ok {
+		return cb
 	}
+
+	scope := NewLockScope()
+	release, err := scope.Acquire(k.mu)
+	if err != nil {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+	} else {
+		defer release()
+	}
+	if cb, ok := k.breakers[key]; ok {
+		return cb
+	}
+	limit := k.maxKeys
+	if limit <= 0 {
+		limit = maxTrackedBreakers
+	}
+	if len(k.breakers) >= limit {
+		k.evictOneLocked(scope)
+	}
+	cb = NewCircuitBreaker(k.threshold, k.cooldown)
+	k.breakers[key] = cb
 	return cb
 }
 
-type refLock struct {
-	mu   sync.Mutex
-	refs int
+// Len returns the number of currently tracked breakers.
+func (k *KeyedBreakers) Len() int {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return len(k.breakers)
 }
 
-// OrderedLockManager guarantees deadlock freedom across multi-key lock acquisitions
-// by strictly ordering lock keys lexicographically and releasing in reverse order.
-type OrderedLockManager struct {
-	mu    sync.Mutex
-	locks map[string]*refLock
-}
-
-// NewOrderedLockManager creates an OrderedLockManager.
-func NewOrderedLockManager() *OrderedLockManager {
-	return &OrderedLockManager{
-		locks: make(map[string]*refLock),
-	}
-}
-
-// Acquire acquires locks for all keys in canonical sorted order, preventing circular wait deadlocks.
-func (m *OrderedLockManager) Acquire(ctx context.Context, keys ...string) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	sorted := canonicalKeys(keys)
-	type heldLock struct {
-		key string
-		rl  *refLock
-	}
-	acquired := make([]heldLock, 0, len(sorted))
-
-	releaseAll := func() {
-		for i := len(acquired) - 1; i >= 0; i-- {
-			h := acquired[i]
-			h.rl.mu.Unlock()
-			m.releaseRef(h.key, h.rl)
+func (k *KeyedBreakers) evictOneLocked(scope *LockScope) {
+	var fallbackKey string
+	var oldestOpened time.Time
+	for evictKey, candidate := range k.breakers {
+		rel, err := scope.Acquire(candidate.mu)
+		if err != nil {
+			continue
+		}
+		state := candidate.stateLocked()
+		opened := candidate.openedAt
+		rel()
+		if state == StateClosed {
+			delete(k.breakers, evictKey)
+			return
+		}
+		if fallbackKey == "" || opened.Before(oldestOpened) {
+			fallbackKey = evictKey
+			oldestOpened = opened
 		}
 	}
-
-	for _, key := range sorted {
-		if err := ctx.Err(); err != nil {
-			releaseAll()
-			return nil, err
-		}
-		rl := m.acquireRef(key)
-		rl.mu.Lock()
-		acquired = append(acquired, heldLock{key: key, rl: rl})
+	if fallbackKey != "" {
+		delete(k.breakers, fallbackKey)
 	}
-
-	var once sync.Once
-	return func() {
-		once.Do(releaseAll)
-	}, nil
-}
-
-func (m *OrderedLockManager) acquireRef(key string) *refLock {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rl, ok := m.locks[key]
-	if !ok {
-		rl = &refLock{}
-		m.locks[key] = rl
-	}
-	rl.refs++
-	return rl
-}
-
-func (m *OrderedLockManager) releaseRef(key string, rl *refLock) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rl.refs--
-	if rl.refs <= 0 && m.locks[key] == rl {
-		delete(m.locks, key)
-	}
-}
-
-func canonicalKeys(keys []string) []string {
-	cp := slices.Clone(keys)
-	slices.Sort(cp)
-	return slices.Compact(cp)
 }

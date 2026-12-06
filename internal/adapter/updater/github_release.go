@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -122,6 +123,18 @@ type ghReleaseResponse struct {
 	} `json:"assets"`
 }
 
+func isBreakerFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	switch domain.ErrorCode(err) {
+	case domain.ErrCodeNoUpdateAvailable, domain.ErrCodeSignatureInvalid, domain.ErrCodeChecksumMismatch, domain.ErrCodeCanceled:
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *GitHubReleaseSource) validateURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -152,11 +165,11 @@ func (s *GitHubReleaseSource) validateURL(rawURL string) error {
 // Latest fetches the latest GitHub release metadata.
 func (s *GitHubReleaseSource) Latest(ctx context.Context) (domain.ReleaseInfo, error) {
 	var out domain.ReleaseInfo
-	err := s.breaker.Execute(func() error {
+	err := s.breaker.ExecuteClassified(func() error {
 		var callErr error
 		out, callErr = s.fetchLatest(ctx)
 		return callErr
-	})
+	}, isBreakerFailure)
 	return out, err
 }
 
@@ -251,12 +264,21 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		return domain.NewCodedError(domain.ErrCodeNoUpdateAvailable, nil)
 	}
 
-	sumsBytes, err := s.downloadBytes(ctx, sumsAsset.DownloadURL)
-	if err != nil {
+	var sumsBytes []byte
+	if err := s.breaker.ExecuteClassified(func() error {
+		var callErr error
+		sumsBytes, callErr = s.downloadBytes(ctx, sumsAsset.DownloadURL)
+		return callErr
+	}, isBreakerFailure); err != nil {
 		return err
 	}
-	sigBytes, err := s.downloadBytes(ctx, sigAsset.DownloadURL)
-	if err != nil {
+
+	var sigBytes []byte
+	if err := s.breaker.ExecuteClassified(func() error {
+		var callErr error
+		sigBytes, callErr = s.downloadBytes(ctx, sigAsset.DownloadURL)
+		return callErr
+	}, isBreakerFailure); err != nil {
 		return err
 	}
 
@@ -271,11 +293,15 @@ func (s *GitHubReleaseSource) DownloadVerified(
 
 	dstDir := filepath.Dir(dstPath)
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
-		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return domain.IOError(err, err.Error())
 	}
 
-	tmpPath, actualHash, err := s.downloadFileWithHash(ctx, pkgAsset.DownloadURL, dstDir, pkgAsset.Size, onProgress)
-	if err != nil {
+	var tmpPath, actualHash string
+	if err := s.breaker.ExecuteClassified(func() error {
+		var callErr error
+		tmpPath, actualHash, callErr = s.downloadFileWithHash(ctx, pkgAsset.DownloadURL, dstDir, pkgAsset.Size, onProgress)
+		return callErr
+	}, isBreakerFailure); err != nil {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)
 		}
@@ -289,7 +315,7 @@ func (s *GitHubReleaseSource) DownloadVerified(
 
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
+		return domain.IOError(err, err.Error())
 	}
 	return nil
 }
@@ -394,15 +420,14 @@ func (s *GitHubReleaseSource) downloadFileWithHash(
 			break
 		}
 		if readErr != nil {
-			return tmpPath, "", domain.WrapCodedError(domain.ErrCodeIO, readErr, map[string]any{"detail": readErr.Error()})
+			return tmpPath, "", domain.IOError(readErr, readErr.Error())
 		}
 	}
 
 	if resp.ContentLength > 0 && downloaded != resp.ContentLength {
-		return tmpPath, "", domain.WrapCodedError(
-			domain.ErrCodeIO,
+		return tmpPath, "", domain.IOError(
 			fmt.Errorf("incomplete download: got %d bytes, expected %d", downloaded, resp.ContentLength),
-			map[string]any{"detail": "incomplete download"},
+			"incomplete download",
 		)
 	}
 
