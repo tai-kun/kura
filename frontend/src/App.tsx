@@ -50,6 +50,7 @@ import {
   ProfilesIcon,
   RestoreIcon,
 } from "./components/Icons";
+import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { TargetEditor } from "./components/TargetEditor";
@@ -65,7 +66,7 @@ import {
   refreshKuraData,
   saveStoreDefaultExcludePatterns,
   setOptimisticProgress,
-  setStoreBanner,
+  pushNotification,
   setStoreMounts,
   setStoreProfiles,
   setStoreUpdateStatus,
@@ -77,6 +78,7 @@ import type {
   FileEntry,
   ForgetResult,
   NavTab,
+  NotificationSeverity,
   Profile,
   RecoverySheet,
   RunRecord,
@@ -302,11 +304,52 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       : String(err);
   };
 
+  const warningErrorCodes = new Set([
+    "error.lock.too_fresh",
+    "error.lock.active_same_host",
+    "error.lock.active_other_host",
+    "error.retention.min_keep_guard",
+    "error.target.unmounted",
+    "error.process.locked",
+  ]);
+
+  const resolveActionSeverity = (err: unknown): NotificationSeverity => {
+    const c =
+      err && typeof err === "object" && "cause" in err && err.cause && typeof err.cause === "object"
+        ? err.cause
+        : err;
+    if (
+      c &&
+      typeof c === "object" &&
+      "code" in c &&
+      typeof c.code === "string" &&
+      warningErrorCodes.has(c.code)
+    ) {
+      return "warning";
+    }
+    return "error";
+  };
+
+  const formatRunErrorDetail = (rec: RunRecord): string | undefined => {
+    if (!rec.errorCode) {
+      return undefined;
+    }
+    const params: Record<string, string | number> = {};
+    if (rec.errorParams) {
+      for (const [k, v] of Object.entries(rec.errorParams)) {
+        if (typeof v === "string" || typeof v === "number") {
+          params[k] = v;
+        }
+      }
+    }
+    return t(rec.errorCode, params);
+  };
+
   const runSafe = async (action: () => Promise<void>) => {
     try {
       await action();
     } catch (error) {
-      setStoreBanner(formatActionError(error), "error");
+      pushNotification(formatActionError(error), resolveActionSeverity(error));
     }
   };
 
@@ -332,7 +375,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         await task();
       } catch (error) {
         onError?.();
-        setStoreBanner(formatActionError(error), "error");
+        pushNotification(formatActionError(error), resolveActionSeverity(error));
       }
     });
   };
@@ -451,7 +494,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           setDraftProfile(null);
           setDirtyTargetIds(new Set());
         }
-        setStoreBanner(`${saved.name} — ${t("profiles.save")}`, "success");
+        pushNotification(`${saved.name} — ${t("profiles.save")}`, "success");
       },
     );
   };
@@ -542,14 +585,21 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       try {
         const rec = await kuraApi.backup.runNow(profile.id, tgt.id, idempotencyKey);
         setOptimisticProgress(key, null);
-        setStoreBanner(
-          `${profile.name}（${t(`provider.${tgt.type}.name`)}）: ${statusLabel(rec.status)}`,
-          rec.status === "failed" ? "error" : "success",
-        );
+        const severity: NotificationSeverity =
+          rec.status === "failed"
+            ? "error"
+            : rec.status === "warning" || rec.status === "skipped"
+              ? "warning"
+              : "success";
+        pushNotification({
+          title: `${profile.name}（${t(`provider.${tgt.type}.name`)}）: ${statusLabel(rec.status)}`,
+          description: formatRunErrorDetail(rec),
+          severity,
+        });
         await refreshKuraData();
       } catch (error) {
         setOptimisticProgress(key, null);
-        setStoreBanner(formatActionError(error), "error");
+        pushNotification(formatActionError(error), resolveActionSeverity(error));
       } finally {
         idempotencyKeysRef.current.delete(slot);
       }
@@ -578,7 +628,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       apply(fresh);
     } catch (error) {
       if (reqIdRef.current[kind] === reqId) {
-        setStoreBanner(formatActionError(error), "error");
+        pushNotification(formatActionError(error), resolveActionSeverity(error));
       }
     } finally {
       if (reqIdRef.current[kind] === reqId) {
@@ -605,7 +655,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           restore.overwrite,
           idempotencyKey,
         );
-        setStoreBanner(ui(`${out} へ復元しました`, `Restored to ${out}`), "success");
+        pushNotification(ui(`${out} へ復元しました`, `Restored to ${out}`), "success");
       });
     } finally {
       idempotencyKeysRef.current.delete(slot);
@@ -978,7 +1028,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             onClick={() =>
               runBusy("mount", async () => {
                 const m = await kuraApi.restore.mount(effectiveRestoreProfileId, restore.targetId);
-                setStoreBanner(`${t("restore.mount")}: ${m.mountDir}`, "success");
+                pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
                 setStoreMounts(await kuraApi.restore.listMounts());
               })
             }
@@ -1319,12 +1369,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   </Button>
                   <Button
                     onClick={() =>
-                      void runSafe(async () =>
-                        setStoreBanner(
+                      void runSafe(async () => {
+                        pushNotification(
                           (await kuraApi.profile.exportToml(activeProfile.id)).slice(0, 160),
                           "info",
-                        ),
-                      )
+                        );
+                      })
                     }
                   >
                     {t("profiles.import_export")}
@@ -1679,7 +1729,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   runBusy("diag", async () => {
                     const out = diag.outPath.trim();
                     await kuraApi.system.exportDiagnosticZip(out, diag.anonymizePaths);
-                    setStoreBanner(ui(`${out} へ保存しました`, `Exported ${out}`), "success");
+                    pushNotification(ui(`${out} へ保存しました`, `Exported ${out}`), "success");
                   })
                 }
               >
@@ -1905,17 +1955,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
       <main className="flex-col main-content" aria-busy={isPending}>
         <div className="flex-col page-frame">
-          {store.banner && (
-            <div
-              className={`card row-between banner banner-${store.bannerSeverity}`}
-              role={store.bannerSeverity === "error" ? "alert" : "status"}
-            >
-              <span className="banner-text">{store.banner}</span>
-              <Button aria-label="Dismiss" onClick={() => setStoreBanner("")}>
-                ×
-              </Button>
-            </div>
-          )}
           {activeServiceErrors.length > 0 && !profilesLoadBlocked && (
             <div className="card row-between banner banner-error" role="alert">
               <span className="banner-text">
@@ -2052,6 +2091,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           >
             GitHub
           </a>
+          <NotificationCenterButton lang={store.lang} notifications={store.notifications} />
         </div>
       </footer>
 
@@ -2095,6 +2135,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           });
         }}
       />
+      <KuraToastRegion lang={store.lang} />
     </Tabs>
   );
 }

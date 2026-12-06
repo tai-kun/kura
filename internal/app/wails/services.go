@@ -274,6 +274,13 @@ func (s *BackupService) SetOnSnapshotsChanged(fn func(profileID, targetID string
 	s.onSnapshotsChanged = fn
 }
 
+func normalizeRunOutcome(rec domain.RunRecord, err error) (domain.RunRecord, error) {
+	if err != nil && (rec.Status == domain.RunStatusWarning || rec.Status == domain.RunStatusSkipped) {
+		return rec, nil
+	}
+	return rec, err
+}
+
 func (s *BackupService) RunNow(ctx context.Context, profileID, targetID string) (domain.RunRecord, error) {
 	pID, err := domain.ParseProfileID(profileID)
 	if err != nil {
@@ -287,7 +294,7 @@ func (s *BackupService) RunNow(ctx context.Context, profileID, targetID string) 
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
-	return rec, err
+	return normalizeRunOutcome(rec, err)
 }
 
 // RunNowWithKey triggers a manual backup with client-supplied idempotency key deduplication.
@@ -304,7 +311,7 @@ func (s *BackupService) RunNowWithKey(ctx context.Context, profileID, targetID, 
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
-	return rec, err
+	return normalizeRunOutcome(rec, err)
 }
 
 func (s *BackupService) CancelRun(runID string) bool {
@@ -328,7 +335,7 @@ func (s *BackupService) RunMaintenance(ctx context.Context, profileID, targetID,
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
-	return rec, err
+	return normalizeRunOutcome(rec, err)
 }
 
 // RunMaintenanceWithKey executes a maintenance job with client-supplied idempotency key deduplication.
@@ -349,7 +356,7 @@ func (s *BackupService) RunMaintenanceWithKey(ctx context.Context, profileID, ta
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
-	return rec, err
+	return normalizeRunOutcome(rec, err)
 }
 
 func (s *BackupService) UnlockManual(ctx context.Context, profileID, targetID string) error {

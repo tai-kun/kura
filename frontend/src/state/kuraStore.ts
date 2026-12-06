@@ -1,3 +1,4 @@
+import { createToaster } from "@ui-sdk/react/toast";
 import {
   DEFAULT_PRESET_FOLDERS,
   embeddedCatalogs,
@@ -7,8 +8,9 @@ import {
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
   ActiveMount,
-  BannerSeverity,
   EnvHealth,
+  NotificationItem,
+  NotificationSeverity,
   Language,
   PresetFolder,
   Profile,
@@ -36,8 +38,7 @@ export interface KuraSnapshot {
   updateStatus: UpdateStatus | null;
   updateProgress: UpdateProgress | null;
   activeProgress: Record<string, Progress>;
-  banner: string;
-  bannerSeverity: BannerSeverity;
+  notifications: Array<NotificationItem>;
   serviceErrors: Partial<Record<ServiceKey, string>>;
   lastSyncedAt: string | null;
 }
@@ -45,6 +46,20 @@ export interface KuraSnapshot {
 const LEGACY_SWR_STORAGE_KEY = "kura:swr:v1";
 const THEME_STORAGE_KEY = "kura:theme:v1";
 const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
+export const LOW_SEVERITY_HISTORY_TTL_MS = 5 * 60 * 1000;
+const MAX_NOTIFICATION_HISTORY = 50;
+const TOAST_DURATION_MS: Record<NotificationSeverity, number> = {
+  info: 4500,
+  success: 4500,
+  warning: 8000,
+  error: Number.POSITIVE_INFINITY,
+};
+
+export const kuraToaster = createToaster({ duration: 4500 });
+
+const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let notificationSeq = 0;
+
 const listeners = new Set<() => void>();
 let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
@@ -142,8 +157,7 @@ function createInitialSnapshot(): KuraSnapshot {
     updateStatus: null,
     updateProgress: null,
     activeProgress: {},
-    banner: "",
-    bannerSeverity: "info",
+    notifications: [],
     serviceErrors: {},
     lastSyncedAt: null,
   };
@@ -359,8 +373,123 @@ export function refreshKuraData(): Promise<void> {
   return revalidateInFlight ?? fetchAndMerge(true);
 }
 
-export function setStoreBanner(banner: string, severity: BannerSeverity = "info"): void {
-  updateSnapshot((prev) => ({ ...prev, banner, bannerSeverity: banner ? severity : "info" }));
+function clearNotificationTimer(id: string): void {
+  const timer = notificationTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    notificationTimers.delete(id);
+  }
+}
+
+function clearAllNotificationTimers(): void {
+  for (const timer of notificationTimers.values()) {
+    clearTimeout(timer);
+  }
+  notificationTimers.clear();
+}
+
+export interface PushNotificationInput {
+  title: string;
+  description?: string;
+  severity?: NotificationSeverity;
+}
+
+export function pushNotification(
+  input: PushNotificationInput | string,
+  severityArg?: NotificationSeverity,
+): string {
+  const title = (typeof input === "string" ? input : input.title).trim();
+  const description =
+    typeof input === "string" ? undefined : input.description?.trim() || undefined;
+  const severity: NotificationSeverity =
+    (typeof input === "string" ? severityArg : input.severity) ?? "info";
+  if (!title && !description) {
+    return "";
+  }
+  const id = `notif-${Date.now()}-${++notificationSeq}`;
+  const item: NotificationItem = {
+    id,
+    title: title || description || "",
+    description: title ? description : undefined,
+    severity,
+    createdAt: new Date().toISOString(),
+    read: false,
+  };
+
+  updateSnapshot((prev) => {
+    const next = [item, ...prev.notifications];
+    if (next.length > MAX_NOTIFICATION_HISTORY) {
+      for (const dropped of next.slice(MAX_NOTIFICATION_HISTORY)) {
+        clearNotificationTimer(dropped.id);
+      }
+    }
+    return { ...prev, notifications: next.slice(0, MAX_NOTIFICATION_HISTORY) };
+  });
+
+  const toastOpts = {
+    id,
+    description: item.description,
+    duration: TOAST_DURATION_MS[severity],
+    priority: severity === "error" ? ("assertive" as const) : ("polite" as const),
+  };
+  switch (severity) {
+    case "success":
+      kuraToaster.success(item.title, toastOpts);
+      break;
+    case "warning":
+      kuraToaster.warning(item.title, toastOpts);
+      break;
+    case "error":
+      kuraToaster.error(item.title, toastOpts);
+      break;
+    default:
+      kuraToaster.info(item.title, toastOpts);
+      break;
+  }
+
+  if (severity === "info" || severity === "success") {
+    const timer = setTimeout(() => {
+      notificationTimers.delete(id);
+      updateSnapshot((prev) => {
+        if (!prev.notifications.some((n) => n.id === id)) {
+          return prev;
+        }
+        return { ...prev, notifications: prev.notifications.filter((n) => n.id !== id) };
+      });
+    }, LOW_SEVERITY_HISTORY_TTL_MS);
+    notificationTimers.set(id, timer);
+  }
+
+  return id;
+}
+
+export function markAllNotificationsRead(): void {
+  updateSnapshot((prev) => {
+    if (prev.notifications.every((n) => n.read)) {
+      return prev;
+    }
+    return {
+      ...prev,
+      notifications: prev.notifications.map((n) => (n.read ? n : { ...n, read: true })),
+    };
+  });
+}
+
+export function dismissNotification(id: string): void {
+  clearNotificationTimer(id);
+  kuraToaster.dismiss(id);
+  updateSnapshot((prev) => ({
+    ...prev,
+    notifications: prev.notifications.filter((n) => n.id !== id),
+  }));
+}
+
+export function clearNotifications(): void {
+  clearAllNotificationTimers();
+  kuraToaster.dismiss();
+  updateSnapshot((prev) =>
+    prev.notifications.length === 0 ? prev : { ...prev, notifications: [] },
+  );
 }
 
 export function setStoreProfiles(profiles: Array<Profile>): void {
@@ -431,6 +560,8 @@ export function saveStoreDefaultExcludePatterns(patterns: ReadonlyArray<string>)
 }
 
 export function resetKuraStoreForTest(): void {
+  clearAllNotificationTimers();
+  kuraToaster.dismiss();
   detachEvents?.();
   detachEvents = null;
   listeners.clear();

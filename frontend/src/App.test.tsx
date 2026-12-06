@@ -167,9 +167,11 @@ describe("Graceful Degradation & ErrorBoundary", () => {
     await renderApp();
 
     // Assert
-    expect(screen.getByRole("alert").textContent).toContain(
-      "バックアップ設定を読み込めませんでした",
-    );
+    expect(
+      screen
+        .getAllByRole("alert")
+        .some((el) => el.textContent?.includes("バックアップ設定を読み込めませんでした")),
+    ).toBe(true);
     expect(screen.queryByText("まだバックアップ設定がありません")).toBeNull();
     expect(screen.getByRole("button", { name: "再試行" })).toBeTruthy();
   });
@@ -186,7 +188,9 @@ describe("Graceful Degradation & ErrorBoundary", () => {
     );
 
     // Assert
-    expect(screen.getByRole("alert").textContent).toContain("Simulated render crash");
+    expect(
+      screen.getAllByRole("alert").some((el) => el.textContent?.includes("Simulated render crash")),
+    ).toBe(true);
     expect(screen.getByText("オフライン緊急復元ガイド")).toBeTruthy();
     expect(screen.getByRole("button", { name: "再読み込み" })).toBeTruthy();
     consoleSpy.mockRestore();
@@ -215,8 +219,9 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
       fireEvent.click(screen.getByRole("button", { name: "この保存先の設定を保存" }));
     });
 
-    // Assert: draft is preserved and error alert is shown
-    expect(screen.getByRole("alert").textContent).toContain("save failed");
+    // Assert: draft is preserved and error toast is shown
+    const saveToast = document.querySelector('[data-slot="toast"][data-type="error"]');
+    expect(saveToast?.textContent).toContain("save failed");
     expect(screen.getByDisplayValue("~/Backups/work-edited")).toBeTruthy();
   });
 
@@ -247,8 +252,9 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
       fireEvent.click(screen.getByRole("button", { name: "このバージョンをスキップ" }));
     });
 
-    // Assert: error shown and badge rolled back
-    expect(screen.getByRole("alert").textContent).toContain("skip failed");
+    // Assert: error toast shown and badge rolled back
+    const skipToast = document.querySelector('[data-slot="toast"][data-type="error"]');
+    expect(skipToast?.textContent).toContain("skip failed");
     expect(screen.getByRole("button", { name: /v0.9.0/ })).toBeTruthy();
   });
 
@@ -271,8 +277,9 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
       fireEvent.click(confirmBtn);
     });
 
-    // Assert: error shown and deleted profile restored
-    expect(screen.getByRole("alert").textContent).toContain("delete failed");
+    // Assert: error toast shown and deleted profile restored
+    const delToast = document.querySelector('[data-slot="toast"][data-type="error"]');
+    expect(delToast?.textContent).toContain("delete failed");
     expect(screen.getAllByText("仕事用").length).toBeGreaterThan(0);
   });
 
@@ -295,9 +302,55 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
       fireEvent.click(enableSwitch);
     });
 
-    // Assert: error shown and switch rolled back to false
-    expect(screen.getByRole("alert").textContent).toContain("toggle failed");
+    // Assert: error toast shown and switch rolled back to false
+    const toggleToast = document.querySelector('[data-slot="toast"][data-type="error"]');
+    expect(toggleToast?.textContent).toContain("toggle failed");
     expect(screen.getAllByRole("switch")[0]?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("shows backup warning as a warning toast (not error) and records it in the bottom-right notification center", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "runNow").mockResolvedValueOnce({
+      id: "run-warn-1",
+      profileId: "work",
+      targetId: "local",
+      operation: "backup",
+      triggerSource: "manual",
+      status: "warning",
+      startedAt: "2026-12-06T01:00:00Z",
+      finishedAt: "2026-12-06T01:04:00Z",
+      filesNew: 3,
+      filesChanged: 0,
+      filesUnmodified: 10,
+      bytesAdded: 2048,
+      bytesProcessed: 4096,
+      skippedCount: 0,
+      errorCode: "error.lock.too_fresh",
+      errorParams: { age_minutes: 4, threshold_minutes: 30 },
+    });
+    await renderApp();
+
+    // Act: run backup
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "今すぐバックアップ" }));
+    });
+
+    // Assert: warning toast (not error) is rendered with localized detail
+    const warnToast = document.querySelector('[data-slot="toast"][data-type="warning"]');
+    expect(warnToast).not.toBeNull();
+    expect(document.querySelector('[data-slot="toast"][data-type="error"]')).toBeNull();
+    expect(warnToast?.textContent).toContain("ロック開始から 4 分しか経過していないため");
+
+    // Assert: unread badge appears on the far-right Notifications button and clears when opened
+    const trigger = screen.getByTestId("notification-center-trigger");
+    expect(screen.getByTestId("notification-unread-badge").textContent).toBe("1");
+
+    fireEvent.click(trigger);
+    const popover = screen.getByTestId("notification-center-popover");
+    expect(popover.textContent).toContain("ロック開始から 4 分しか経過していないため");
+    expect(screen.queryByTestId("notification-unread-badge")).toBeNull();
   });
 
   it("passes an idempotency key when starting a manual backup", async () => {
