@@ -244,39 +244,39 @@ function applyServiceError(
   }
 }
 
-function fetchAndMerge(includeProfiles: boolean): Promise<void> {
+function fetchAndMerge(includeCritical: boolean): Promise<void> {
   updateSnapshot((prev) => ({ ...prev, revalidating: true }));
   const task = Promise.allSettled([
-    includeProfiles ? kuraApi.profile.list() : Promise.resolve(null),
+    includeCritical ? kuraApi.profile.list() : Promise.resolve(null),
     kuraApi.backup.listRuns({ limit: 1000 }),
     kuraApi.system.healthCheck(),
     kuraApi.system.getPresetFolders(),
     kuraApi.restore.listMounts(),
-    kuraApi.update.getStatus(),
+    includeCritical ? kuraApi.update.getStatus() : Promise.resolve(null),
   ])
     .then(([profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]) => {
       updateSnapshot((prev) => {
-        const nextErrors: Partial<Record<ServiceKey, string>> = includeProfiles
+        const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
           ? {}
           : { ...prev.serviceErrors };
-        if (includeProfiles) {
+        if (includeCritical) {
           applyServiceError(nextErrors, "profiles", profilesRes);
+          applyServiceError(nextErrors, "update", updateRes);
         }
         applyServiceError(nextErrors, "runs", runsRes);
         applyServiceError(nextErrors, "health", healthRes);
         applyServiceError(nextErrors, "presets", presetsRes);
         applyServiceError(nextErrors, "mounts", mountsRes);
-        applyServiceError(nextErrors, "update", updateRes);
-        const results = includeProfiles
+        const results = includeCritical
           ? [profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]
-          : [runsRes, healthRes, presetsRes, mountsRes, updateRes];
+          : [runsRes, healthRes, presetsRes, mountsRes];
         const anyFulfilled = results.some((r) => r.status === "fulfilled");
         return {
           ...prev,
-          initialized: includeProfiles ? true : prev.initialized,
+          initialized: includeCritical ? true : prev.initialized,
           revalidating: false,
           profiles:
-            includeProfiles && profilesRes.status === "fulfilled" && profilesRes.value !== null
+            includeCritical && profilesRes.status === "fulfilled" && profilesRes.value !== null
               ? profilesRes.value
               : prev.profiles,
           runs: runsRes.status === "fulfilled" ? runsRes.value : prev.runs,
@@ -286,7 +286,10 @@ function fetchAndMerge(includeProfiles: boolean): Promise<void> {
               ? presetsRes.value
               : prev.presetFolders,
           mounts: mountsRes.status === "fulfilled" ? mountsRes.value : prev.mounts,
-          updateStatus: updateRes.status === "fulfilled" ? updateRes.value : prev.updateStatus,
+          updateStatus:
+            includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
+              ? updateRes.value
+              : prev.updateStatus,
           serviceErrors: nextErrors,
           lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
         };
@@ -308,28 +311,26 @@ export function getInitialLoadPromise(): Promise<void> {
       void refreshKuraData();
     } else {
       void fetchAndMerge(false);
-      initialLoadPromise = kuraApi.profile.list().then(
-        (profiles) => {
-          updateSnapshot((prev) => {
-            const serviceErrors = { ...prev.serviceErrors };
-            delete serviceErrors.profiles;
-            return {
-              ...prev,
-              initialized: true,
-              profiles,
-              serviceErrors,
-              lastSyncedAt: new Date().toISOString(),
-            };
-          });
-        },
-        (error: unknown) => {
-          updateSnapshot((prev) => ({
+      initialLoadPromise = Promise.allSettled([
+        kuraApi.profile.list(),
+        kuraApi.update.getStatus(),
+      ]).then(([profilesRes, updateRes]) => {
+        updateSnapshot((prev) => {
+          const serviceErrors = { ...prev.serviceErrors };
+          applyServiceError(serviceErrors, "profiles", profilesRes);
+          applyServiceError(serviceErrors, "update", updateRes);
+          const anyFulfilled =
+            profilesRes.status === "fulfilled" || updateRes.status === "fulfilled";
+          return {
             ...prev,
             initialized: true,
-            serviceErrors: { ...prev.serviceErrors, profiles: toErrorMessage(error) },
-          }));
-        },
-      );
+            profiles: profilesRes.status === "fulfilled" ? profilesRes.value : prev.profiles,
+            updateStatus: updateRes.status === "fulfilled" ? updateRes.value : prev.updateStatus,
+            serviceErrors,
+            lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
+          };
+        });
+      });
     }
   }
   return initialLoadPromise;

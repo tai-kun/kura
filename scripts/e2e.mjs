@@ -446,7 +446,13 @@ async function main() {
     });
 
     await send("Page.navigate", { url: `${ORIGIN}/` });
-    await sleep(900);
+    for (let i = 0; i < 40; i++) {
+      const ready = await evalJS(
+        `Boolean(document.querySelector('[data-testid="status-app-version"]')?.textContent?.trim())`,
+      );
+      if (ready) break;
+      await sleep(200);
+    }
 
     // 1. Verify real Wails v3 runtime.js loaded and initialized window.wails
     const runtimeCheck = await evalJS(`({

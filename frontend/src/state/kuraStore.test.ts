@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createDefaultProfile, kuraApi } from "../api/kura";
 import {
   changeStoreTheme,
+  getInitialLoadPromise,
   getKuraSnapshot,
   refreshKuraData,
   resetKuraStoreForTest,
@@ -70,5 +71,26 @@ describe("kuraStore graceful degradation", () => {
     expect(snap.serviceErrors.runs).toBe("runs backend down");
     expect(snap.serviceErrors.health).toBeUndefined();
     expect(snap.lastSyncedAt).not.toBeNull();
+  });
+
+  it("loads release version status on the initial critical path before slow secondary checks", async () => {
+    // Arrange
+    vi.spyOn(kuraApi.system, "healthCheck").mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(kuraApi.update, "getStatus").mockResolvedValueOnce({
+      currentVersion: "0.9.9-test",
+      available: false,
+      skipped: false,
+      checkEnabled: true,
+      canSelfUpgrade: false,
+      installMode: "user_binary",
+    });
+
+    // Act
+    await getInitialLoadPromise();
+    const snap = getKuraSnapshot();
+
+    // Assert
+    expect(snap.initialized).toBe(true);
+    expect(snap.updateStatus?.currentVersion).toBe("0.9.9-test");
   });
 });
