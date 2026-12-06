@@ -609,15 +609,15 @@ export function DestinationFields(props: {
               )
             : undefined
         }
-        help={h({
+        help={{
           buttonLabel: ui("rclone リモート名のヘルプ", "Help for rclone remote"),
-          title: ui("rclone リモート名とは", "What is an rclone remote?"),
+          title: ui("rclone リモート名とは", "What is an rclone remote name?"),
           body: ui(
-            "Kura が Google ドライブと通信するための接続設定名です。通常は既定の「kura-gdrive」のままで問題ありません。",
-            "The rclone connection name Kura uses for Google Drive. The default 'kura-gdrive' works in most setups.",
+            "Kura が Google ドライブへ接続する際に使う認証設定の名前（専用 rclone.conf 内のセクション名）です。通常は既定の「kura-gdrive」のままで問題ありません。複数の Google アカウントを使い分けたい場合のみ別名（例：kura-gdrive-work）を付けて、下の連携ボタンから認証してください。",
+            "The name of the Google Drive credential section stored in Kura's isolated rclone.conf. Keep the default 'kura-gdrive' unless you want to separate multiple Google accounts (e.g. 'kura-gdrive-work'), then authorize it below.",
           ),
           example: "kura-gdrive",
-        })}
+        }}
       >
         <Input
           maxLength={INPUT_LIMITS.pathMaxLen}
