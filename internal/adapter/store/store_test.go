@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,13 +50,13 @@ func TestSQLiteHistoryStore_ConcurrentWALReadWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open writer: %v", err)
 	}
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	reader, err := NewSQLiteHistoryStore(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("open reader: %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	// Act
 	var wg sync.WaitGroup
@@ -134,9 +136,9 @@ func TestSQLiteHistoryStore_LinearizableAdvanceCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
-	// Act: 10 concurrent increments via BEGIN IMMEDIATE must never lose an update
+	// Act
 	var wg sync.WaitGroup
 	errCh := make(chan error, 10)
 	for range 10 {
@@ -230,5 +232,75 @@ func TestTOMLConfigStore_MultilineStringDoesNotBypassNestingGuard(t *testing.T) 
 	// Assert
 	if domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
 		t.Fatalf("expected nesting guard to reject deep array after multiline string with quote, got %v", err)
+	}
+}
+
+func TestTOMLConfigStore_CacheIsolationAndInvalidation(t *testing.T) {
+	// Arrange
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	st := NewTOMLConfigStore(cfgPath, "1.0.0")
+	st.SetStatTTL(0)
+	ctx := context.Background()
+	initial := config.DefaultAppConfig("1.0.0")
+	initial.Profiles = append(initial.Profiles, config.NewLocalFirstProfile(
+		"p1", "Work", []string{"/data/a"}, "/mnt/repo", "/mnt/backup", ".kura-target",
+	))
+	if err := st.Save(ctx, initial); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	// Act
+	first, err := st.Load(ctx)
+	if err != nil {
+		t.Fatalf("first Load failed: %v", err)
+	}
+	first.Profiles[0].Name = "MUTATED"
+	first.Profiles[0].Targets[0].Selection.Paths[0] = "/mutated"
+	first.Profiles[0].Targets[0].Options["injected"] = "bad"
+
+	second, err := st.Load(ctx)
+	if err != nil {
+		t.Fatalf("second Load failed: %v", err)
+	}
+
+	// Assert
+	if second.Profiles[0].Name != "Work" || second.Profiles[0].Targets[0].Selection.Paths[0] != "/data/a" {
+		t.Fatalf("caller mutation leaked into cache: %+v", second.Profiles[0])
+	}
+	if _, exists := second.Profiles[0].Targets[0].Options["injected"]; exists {
+		t.Fatalf("caller map mutation leaked into cache")
+	}
+
+	// Act
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	updated := strings.Replace(string(raw), "Work", "ExternalEdit", 1)
+	if err := os.WriteFile(cfgPath, []byte(updated), 0o600); err != nil {
+		t.Fatalf("write external edit: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+
+	third, err := st.Load(ctx)
+	if err != nil {
+		t.Fatalf("third Load failed: %v", err)
+	}
+
+	// Assert
+	if third.Profiles[0].Name != "ExternalEdit" {
+		t.Fatalf("expected cache invalidation after external edit, got %q", third.Profiles[0].Name)
+	}
+
+	// Act
+	snap, err := st.LoadSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("LoadSnapshot failed: %v", err)
+	}
+
+	// Assert
+	if snap.Profiles[0].Name != "ExternalEdit" {
+		t.Fatalf("expected snapshot name ExternalEdit, got %q", snap.Profiles[0].Name)
 	}
 }

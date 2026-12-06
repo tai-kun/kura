@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -21,7 +23,15 @@ const (
 	maxQueryRunsLimit       = 1000
 	maxQueryRunsOffset      = 100000
 	maxStoredDetailLogBytes = 256 * 1024
+	maxCachedRunQueries     = 32
 )
+
+const selectRunsColumns = `SELECT id, profile_id, target_id, operation, trigger_source, status,
+		started_at, finished_at, snapshot_id,
+		files_new, files_changed, files_unmodified,
+		bytes_added, bytes_processed, skipped_count,
+		error_code, error_params_json, detail_log
+		FROM runs`
 
 var sqliteMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS runs (
@@ -59,11 +69,31 @@ var sqliteMigrations = []string{
 		assets_json    TEXT NOT NULL,
 		checked_at     TEXT NOT NULL
 	);`,
+	`CREATE INDEX IF NOT EXISTS idx_runs_started_at
+		ON runs (started_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_runs_status_started
+		ON runs (status, started_at DESC);`,
+}
+
+type runCacheKey struct {
+	profileID string
+	targetID  string
+	operation domain.RunOperation
+	status    domain.RunStatus
+	limit     int
+	offset    int
 }
 
 // SQLiteHistoryStore persists run history, rotation cursors, and update cache in WAL SQLite.
 type SQLiteHistoryStore struct {
-	db *sql.DB
+	db                *sql.DB
+	stmtDataVersion   *sql.Stmt
+	stmtQueryLatest   *sql.Stmt
+	stmtQueryByStatus *sql.Stmt
+
+	cacheMu           sync.RWMutex
+	cachedDataVersion int64
+	queryCache        map[runCacheKey][]domain.RunRecord
 }
 
 // NewSQLiteHistoryStore opens or initializes the SQLite database in WAL mode.
@@ -88,7 +118,30 @@ func NewSQLiteHistoryStore(ctx context.Context, dbPath string) (*SQLiteHistorySt
 	}
 	chmodSQLiteFiles(dbPath)
 
-	return &SQLiteHistoryStore{db: db}, nil
+	s := &SQLiteHistoryStore{
+		db:                db,
+		cachedDataVersion: -1,
+		queryCache:        make(map[runCacheKey][]domain.RunRecord),
+	}
+	if err := s.prepareStatements(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *SQLiteHistoryStore) prepareStatements(ctx context.Context) error {
+	var err error
+	if s.stmtDataVersion, err = s.db.PrepareContext(ctx, "PRAGMA data_version"); err != nil {
+		return fmt.Errorf("prepare data_version: %w", err)
+	}
+	if s.stmtQueryLatest, err = s.db.PrepareContext(ctx, selectRunsColumns+" ORDER BY started_at DESC LIMIT ?"); err != nil {
+		return fmt.Errorf("prepare latest runs query: %w", err)
+	}
+	if s.stmtQueryByStatus, err = s.db.PrepareContext(ctx, selectRunsColumns+" WHERE status = ? ORDER BY started_at DESC LIMIT ?"); err != nil {
+		return fmt.Errorf("prepare status runs query: %w", err)
+	}
+	return nil
 }
 
 func buildSQLiteDSN(dbPath string) string {
@@ -100,11 +153,16 @@ func buildSQLiteDSN(dbPath string) string {
 	q.Add("_pragma", "trusted_schema(OFF)")
 	q.Add("_pragma", "secure_delete(ON)")
 	q.Add("_pragma", "journal_size_limit(67108864)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-16000)")
 	absPath := dbPath
 	if resolved, err := filepath.Abs(dbPath); err == nil {
 		absPath = resolved
 	}
-	slashPath := filepath.ToSlash(absPath)
+	return formatSQLiteFileURI(filepath.ToSlash(absPath), q)
+}
+
+func formatSQLiteFileURI(slashPath string, q url.Values) string {
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
 	}
@@ -132,12 +190,38 @@ func chmodSQLiteFiles(dbPath string) {
 	}
 }
 
-// Close closes the underlying SQLite database connection.
+// Close closes prepared statements and the underlying SQLite database connection.
 func (s *SQLiteHistoryStore) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return nil
+	}
+	if s.stmtDataVersion != nil {
+		_ = s.stmtDataVersion.Close()
+	}
+	if s.stmtQueryLatest != nil {
+		_ = s.stmtQueryLatest.Close()
+	}
+	if s.stmtQueryByStatus != nil {
+		_ = s.stmtQueryByStatus.Close()
+	}
+	if s.db == nil {
 		return nil
 	}
 	return s.db.Close()
+}
+
+func (s *SQLiteHistoryStore) invalidateRunCache() {
+	s.cacheMu.Lock()
+	clear(s.queryCache)
+	s.cacheMu.Unlock()
+}
+
+func (s *SQLiteHistoryStore) currentDataVersion(ctx context.Context) (int64, error) {
+	var ver int64
+	if err := s.stmtDataVersion.QueryRowContext(ctx).Scan(&ver); err != nil {
+		return 0, err
+	}
+	return ver, nil
 }
 
 func migrateSQLite(ctx context.Context, db *sql.DB) error {
@@ -228,42 +312,14 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 		errParamsJSON,
 		nullStr(rec.DetailLog),
 	)
+	if err == nil {
+		s.invalidateRunCache()
+	}
 	return err
 }
 
 // QueryRuns returns filtered run records ordered newest-first.
 func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFilter) ([]domain.RunRecord, error) {
-	var where []string
-	var args []any
-
-	if filter.ProfileID != "" {
-		where = append(where, "profile_id = ?")
-		args = append(args, filter.ProfileID)
-	}
-	if filter.TargetID != "" {
-		where = append(where, "target_id = ?")
-		args = append(args, filter.TargetID)
-	}
-	if filter.Operation != "" {
-		where = append(where, "operation = ?")
-		args = append(args, string(filter.Operation))
-	}
-	if filter.Status != "" {
-		where = append(where, "status = ?")
-		args = append(args, string(filter.Status))
-	}
-
-	query := `SELECT id, profile_id, target_id, operation, trigger_source, status,
-		started_at, finished_at, snapshot_id,
-		files_new, files_changed, files_unmodified,
-		bytes_added, bytes_processed, skipped_count,
-		error_code, error_params_json, detail_log
-		FROM runs`
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ") //nolint:gosec // parameterized placeholders only
-	}
-	query += " ORDER BY started_at DESC"
-
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
@@ -271,25 +327,44 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 	if limit > maxQueryRunsLimit {
 		limit = maxQueryRunsLimit
 	}
-	query += " LIMIT ?"
-	args = append(args, limit)
-
 	offset := filter.Offset
-	if offset > 0 {
-		if offset > maxQueryRunsOffset {
-			offset = maxQueryRunsOffset
-		}
-		query += " OFFSET ?"
-		args = append(args, offset)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxQueryRunsOffset {
+		offset = maxQueryRunsOffset
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	key := runCacheKey{
+		profileID: filter.ProfileID,
+		targetID:  filter.TargetID,
+		operation: filter.Operation,
+		status:    filter.Status,
+		limit:     limit,
+		offset:    offset,
+	}
+
+	dataVer, verErr := s.currentDataVersion(ctx)
+	if verErr == nil {
+		s.cacheMu.RLock()
+		if dataVer == s.cachedDataVersion {
+			if cached, ok := s.queryCache[key]; ok {
+				out := cloneRunRecords(cached)
+				s.cacheMu.RUnlock()
+				return out, nil
+			}
+		}
+		s.cacheMu.RUnlock()
+	}
+
+	rows, err := s.queryRunRows(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	results := []domain.RunRecord{}
+	results := make([]domain.RunRecord, 0, limit)
+	finishedSlab := make([]time.Time, 0, limit)
 	for rows.Next() {
 		var (
 			rec           domain.RunRecord
@@ -313,10 +388,11 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 		rec.Operation = domain.RunOperation(op)
 		rec.TriggerSource = domain.TriggerSource(trig)
 		rec.Status = domain.RunStatus(st)
-		rec.StartedAt, _ = time.Parse(time.RFC3339Nano, startedStr)
+		rec.StartedAt = parseRFC3339NanoFast(startedStr)
 		if finishedAt.Valid {
-			if parsed, err := time.Parse(time.RFC3339Nano, finishedAt.String); err == nil {
-				rec.FinishedAt = &parsed
+			if parsed, ok := parseRFC3339NanoFastOK(finishedAt.String); ok {
+				finishedSlab = append(finishedSlab, parsed)
+				rec.FinishedAt = &finishedSlab[len(finishedSlab)-1]
 			}
 		}
 		rec.SnapshotID = snapshotID.String
@@ -330,7 +406,149 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 		}
 		results = append(results, rec)
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if verErr == nil {
+		s.cacheMu.Lock()
+		if dataVer != s.cachedDataVersion {
+			clear(s.queryCache)
+			s.cachedDataVersion = dataVer
+		}
+		if len(s.queryCache) >= maxCachedRunQueries {
+			clear(s.queryCache)
+		}
+		s.queryCache[key] = cloneRunRecords(results)
+		s.cacheMu.Unlock()
+	}
+	return results, nil
+}
+
+func (s *SQLiteHistoryStore) queryRunRows(ctx context.Context, key runCacheKey) (*sql.Rows, error) {
+	if key.offset == 0 && key.profileID == "" && key.targetID == "" && key.operation == "" {
+		if key.status == "" {
+			return s.stmtQueryLatest.QueryContext(ctx, key.limit)
+		}
+		return s.stmtQueryByStatus.QueryContext(ctx, string(key.status), key.limit)
+	}
+
+	var where []string
+	var args []any
+	if key.profileID != "" {
+		where = append(where, "profile_id = ?")
+		args = append(args, key.profileID)
+	}
+	if key.targetID != "" {
+		where = append(where, "target_id = ?")
+		args = append(args, key.targetID)
+	}
+	if key.operation != "" {
+		where = append(where, "operation = ?")
+		args = append(args, string(key.operation))
+	}
+	if key.status != "" {
+		where = append(where, "status = ?")
+		args = append(args, string(key.status))
+	}
+
+	query := selectRunsColumns
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ") //nolint:gosec // parameterized placeholders only
+	}
+	query += " ORDER BY started_at DESC LIMIT ?"
+	args = append(args, key.limit)
+	if key.offset > 0 {
+		query += " OFFSET ?"
+		args = append(args, key.offset)
+	}
+	return s.db.QueryContext(ctx, query, args...)
+}
+
+func cloneRunRecords(src []domain.RunRecord) []domain.RunRecord {
+	if len(src) == 0 {
+		return []domain.RunRecord{}
+	}
+	dst := make([]domain.RunRecord, len(src))
+	copy(dst, src)
+
+	finishedCount := 0
+	for i := range src {
+		if src[i].FinishedAt != nil {
+			finishedCount++
+		}
+	}
+	timeSlab := make([]time.Time, finishedCount)
+	tOff := 0
+	for i := range dst {
+		if dst[i].FinishedAt != nil {
+			timeSlab[tOff] = *dst[i].FinishedAt
+			dst[i].FinishedAt = &timeSlab[tOff]
+			tOff++
+		}
+		if dst[i].ErrorParams != nil {
+			dst[i].ErrorParams = maps.Clone(dst[i].ErrorParams)
+		}
+	}
+	return dst
+}
+
+func parseRFC3339NanoFast(s string) time.Time {
+	t, _ := parseRFC3339NanoFastOK(s)
+	return t
+}
+
+func parseRFC3339NanoFastOK(s string) (time.Time, bool) {
+	n := len(s)
+	if n < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		return t, err == nil
+	}
+	y1, ok1 := parse2Digits(s[0], s[1])
+	y2, ok2 := parse2Digits(s[2], s[3])
+	mon, ok3 := parse2Digits(s[5], s[6])
+	day, ok4 := parse2Digits(s[8], s[9])
+	hr, ok5 := parse2Digits(s[11], s[12])
+	minu, ok6 := parse2Digits(s[14], s[15])
+	sec, ok7 := parse2Digits(s[17], s[18])
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 ||
+		mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || minu > 59 || sec > 59 {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		return t, err == nil
+	}
+
+	idx := 19
+	nsec := 0
+	if idx < n && s[idx] == '.' {
+		idx++
+		fracStart := idx
+		mult := 100_000_000
+		for idx < n && s[idx] >= '0' && s[idx] <= '9' {
+			if mult > 0 {
+				nsec += int(s[idx]-'0') * mult
+				mult /= 10
+			}
+			idx++
+		}
+		if idx == fracStart {
+			t, err := time.Parse(time.RFC3339Nano, s)
+			return t, err == nil
+		}
+	}
+
+	if idx == n-1 && s[idx] == 'Z' {
+		return time.Date(y1*100+y2, time.Month(mon), day, hr, minu, sec, nsec, time.UTC), true
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, s)
+	return t, err == nil
+}
+
+func parse2Digits(hi, lo byte) (int, bool) {
+	if hi < '0' || hi > '9' || lo < '0' || lo > '9' {
+		return 0, false
+	}
+	return int(hi-'0')*10 + int(lo-'0'), true
 }
 
 // GetCursor retrieves a persisted cursor value by key, returning empty string if not found.
@@ -374,7 +592,7 @@ func (s *SQLiteHistoryStore) GetUpdateCache(ctx context.Context) (*domain.Update
 			return nil, fmt.Errorf("unmarshal cached assets: %w", err)
 		}
 	}
-	rec.CheckedAt, _ = time.Parse(time.RFC3339Nano, checkedStr)
+	rec.CheckedAt = parseRFC3339NanoFast(checkedStr)
 	return &rec, nil
 }
 
