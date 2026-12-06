@@ -108,6 +108,133 @@ jobs:
           go mod download github.com/wailsapp/wails/v3
           node scripts/e2e.mjs
 
+  release-dry-run:
+    name: Release Build Dry-Run (${{ matrix.goos }}/${{ matrix.goarch }})
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            ext: ""
+          - os: macos-15
+            goos: darwin
+            goarch: arm64
+            ext: ""
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install Linux GTK4/WebKitGTK dependencies
+        if: matrix.goos == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+      - name: Build production frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile && pnpm run build
+      - name: Embed Windows manifest resource (dry-run version)
+        if: matrix.goos == 'windows'
+        shell: bash
+        env:
+          MATRIX_GOARCH: ${{ matrix.goarch }}
+        run: |
+          sed 's/version="0\.1\.0\.0"/version="0.0.0.0"/' packaging/windows/kura.manifest > kura.manifest.tmp
+          go install github.com/akavel/rsrc@v0.10.2
+          rsrc -arch "${MATRIX_GOARCH}" -manifest kura.manifest.tmp -o "rsrc_windows_${MATRIX_GOARCH}.syso"
+          rm -f kura.manifest.tmp
+      - name: Build, sign with ephemeral dummy ML-DSA-87 key, and verify (no publish)
+        shell: bash
+        env:
+          MATRIX_GOOS: ${{ matrix.goos }}
+          MATRIX_GOARCH: ${{ matrix.goarch }}
+          MATRIX_EXT: ${{ matrix.ext }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          DRY_TAG="v0.0.0-dryrun.1"
+          COMMIT="${COMMIT_SHA::7}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist .tmp-release-dryrun/keys .tmp-release-dryrun/extract
+
+          go run ./cmd/kura-sign keygen \
+            -pub-out .tmp-release-dryrun/keys/dummy.pub \
+            -key-out .tmp-release-dryrun/keys/dummy.key
+          DUMMY_PUB="$(tr -d '\r\n' < .tmp-release-dryrun/keys/dummy.pub)"
+
+          BIN="dist/kura_${MATRIX_GOOS}_${MATRIX_GOARCH}${MATRIX_EXT}"
+          LDFLAGS="-s -w -X main.version=${DRY_TAG} -X main.commit=${COMMIT} -X main.buildDate=${DATE} -X main.releasePublicKey=${DUMMY_PUB}"
+          go build -ldflags "${LDFLAGS}" -o "${BIN}" .
+
+          OUT="$("${BIN}" version)"
+          echo "Dry-run binary version output: ${OUT}"
+          EXPECTED_PREFIX="kura ${DRY_TAG} (commit=${COMMIT} "
+          if [[ "${OUT}" != "${EXPECTED_PREFIX}"* ]]; then
+            echo "error: dry-run version mismatch: got '${OUT}', want prefix '${EXPECTED_PREFIX}'" >&2
+            exit 1
+          fi
+
+          BUILD_INFO="$(go version -m "${BIN}")"
+          grep -Fq -- "-X main.version=${DRY_TAG}" <<< "${BUILD_INFO}"
+          grep -Fq -- "-X main.commit=${COMMIT}" <<< "${BUILD_INFO}"
+          grep -Fq -- "-X main.releasePublicKey=mldsa87:" <<< "${BUILD_INFO}"
+
+          if [ "${MATRIX_GOOS}" = "windows" ]; then
+            ARCHIVE="kura_${MATRIX_GOOS}_${MATRIX_GOARCH}.zip"
+            powershell.exe -NoProfile -Command "Compress-Archive -Path '${BIN}' -DestinationPath 'dist/${ARCHIVE}'"
+          else
+            ARCHIVE="kura_${MATRIX_GOOS}_${MATRIX_GOARCH}.tar.gz"
+            tar -czf "dist/${ARCHIVE}" -C dist "kura_${MATRIX_GOOS}_${MATRIX_GOARCH}"
+            tar -tzf "dist/${ARCHIVE}" | grep -Fx "kura_${MATRIX_GOOS}_${MATRIX_GOARCH}"
+          fi
+
+          (cd dist && sha256sum -- "${ARCHIVE}" > SHA256SUMS)
+          go run ./cmd/kura-sign sign \
+            -in dist/SHA256SUMS \
+            -out dist/SHA256SUMS.mldsa87.sig \
+            -key-file .tmp-release-dryrun/keys/dummy.key \
+            -context "kura-release:${DRY_TAG}:tai-kun/kura"
+          go run ./cmd/kura-sign verify \
+            -in dist/SHA256SUMS \
+            -sig dist/SHA256SUMS.mldsa87.sig \
+            -pub "${DUMMY_PUB}" \
+            -version "${DRY_TAG}" \
+            -repo "tai-kun/kura"
+          (cd dist && sha256sum -c SHA256SUMS)
+
+          if [ "${MATRIX_GOOS}" = "windows" ]; then
+            powershell.exe -NoProfile -Command "Expand-Archive -Path 'dist/${ARCHIVE}' -DestinationPath '.tmp-release-dryrun/extract' -Force"
+          else
+            tar -xzf "dist/${ARCHIVE}" -C .tmp-release-dryrun/extract
+          fi
+          EXTRACTED=".tmp-release-dryrun/extract/kura_${MATRIX_GOOS}_${MATRIX_GOARCH}${MATRIX_EXT}"
+          EXTRACTED_INFO="$(go version -m "${EXTRACTED}")"
+          grep -Fq -- "-X main.version=${DRY_TAG}" <<< "${EXTRACTED_INFO}"
+          grep -Fq -- "-X main.releasePublicKey=mldsa87:" <<< "${EXTRACTED_INFO}"
+      - name: Clean up dry-run artifacts and ephemeral keys
+        if: always()
+        shell: bash
+        env:
+          MATRIX_GOARCH: ${{ matrix.goarch }}
+        run: rm -rf dist .tmp-release-dryrun "rsrc_windows_${MATRIX_GOARCH}.syso" kura.manifest.tmp
+
   workflow-lint:
     name: Workflow and Secret Security Checks
     runs-on: ubuntu-latest
