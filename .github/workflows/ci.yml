@@ -110,7 +110,7 @@ jobs:
 
   release-dry-run:
     name: Release Build Dry-Run
-    uses: $/.github/workflows/release-build.yml
+    uses: ./.github/workflows/release-build.yml # zizmor: ignore[self-repository]
     with:
       release_tag: v0.0.0-dryrun.1
       dry_run: true
