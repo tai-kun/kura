@@ -795,6 +795,13 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error
 		}
 		unmountErr = exec.Command(bin, "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system umount binary with -- separator
 	}
+	if unmountErr == nil {
+		select {
+		case err := <-doneCh:
+			return err
+		case <-time.After(1 * time.Second):
+		}
+	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
@@ -802,6 +809,9 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error
 	case err := <-doneCh:
 		if unmountErr != nil {
 			return unmountErr
+		}
+		if extractExitCode(err) == 130 {
+			return nil
 		}
 		return err
 	case <-time.After(3 * time.Second):

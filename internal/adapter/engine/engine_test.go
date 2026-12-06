@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestWriteGDriveRemoteIsolatedPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat rclone.conf: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions, got %o", info.Mode().Perm())
 	}
 }

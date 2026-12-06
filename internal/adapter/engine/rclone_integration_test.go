@@ -100,8 +100,10 @@ func installFakeXdgOpen(t *testing.T, dir, urlFile string, spawnHoldingChild boo
 		script += "sleep 10 &\n"
 	}
 	script += "printf '%s' \"$1\" > \"" + urlFile + "\"\n"
-	if err := os.WriteFile(filepath.Join(fakeBinDir, "xdg-open"), []byte(script), 0o700); err != nil {
-		t.Fatalf("write fake xdg-open: %v", err)
+	for _, opener := range []string{"xdg-open", "open"} {
+		if err := os.WriteFile(filepath.Join(fakeBinDir, opener), []byte(script), 0o700); err != nil {
+			t.Fatalf("write fake %s: %v", opener, err)
+		}
 	}
 	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

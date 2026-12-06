@@ -29,12 +29,29 @@ function findChromiumBinary() {
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "chrome.exe",
+    "msedge.exe",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe")
+      : "",
   ].filter(Boolean);
   for (const bin of candidates) {
-    if (path.isAbsolute(bin) && fs.existsSync(bin)) {
-      return bin;
+    if (path.isAbsolute(bin)) {
+      if (fs.existsSync(bin)) {
+        return bin;
+      }
+      continue;
     }
     for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+      if (!dir) {
+        continue;
+      }
       const full = path.join(dir, bin);
       if (fs.existsSync(full)) {
         return full;
@@ -561,6 +578,9 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join("; ")}`);
     console.log("PASS [6/6] Unsigned build falls back to opening GitHub release URL via Browser.OpenURL");
 
+    try {
+      await send("Browser.close");
+    } catch {}
     ws.close();
   } finally {
     chrome.kill();

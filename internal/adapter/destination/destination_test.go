@@ -28,12 +28,13 @@ func TestRegistryAndLocalProvider(t *testing.T) {
 	gdrive := NewGDriveProvider(rcloneCfg)
 	reg := NewRegistry(local, gdrive)
 
+	mountRoot := filepath.Join(t.TempDir(), "usb")
 	targetLocal := domain.TargetConfig{
 		ID:   "local",
 		Type: "local",
 		Options: map[string]any{
-			"repo_path":   "/mnt/usb/repo",
-			"mount_point": "/mnt/usb",
+			"repo_path":   filepath.Join(mountRoot, "repo"),
+			"mount_point": mountRoot,
 			"marker_file": ".kura-target",
 		},
 	}
@@ -72,10 +73,11 @@ func TestRegistryAndLocalProvider(t *testing.T) {
 func TestLocalProvider_FailClosedWhenMountCheckerNil(t *testing.T) {
 	// Arrange
 	local := NewLocalProvider(nil)
+	mountRoot := filepath.Join(t.TempDir(), "usb")
 	target := domain.TargetConfig{
 		ID:      "local",
 		Type:    "local",
-		Options: map[string]any{"repo_path": "/mnt/usb/repo", "mount_point": "/mnt/usb"},
+		Options: map[string]any{"repo_path": filepath.Join(mountRoot, "repo"), "mount_point": mountRoot},
 	}
 
 	// Act

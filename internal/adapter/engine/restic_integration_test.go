@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,10 +16,38 @@ import (
 	"github.com/tai-kun/kura/internal/core/port"
 )
 
-func TestResticEngine_RealResticOperations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script password helper runs on Unix")
+func buildTestPasswordHelper(t *testing.T, dir, password string) string {
+	t.Helper()
+	srcDir := filepath.Join(dir, "pw-helper-src")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatalf("mkdir pw-helper-src: %v", err)
 	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	_, _ = fmt.Fprint(os.Stdout, ` + strconv.Quote(password) + `)
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0o600); err != nil {
+		t.Fatalf("write pw helper main.go: %v", err)
+	}
+	binPath := filepath.Join(dir, "pw-helper")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", binPath, filepath.Join(srcDir, "main.go")) //nolint:gosec // compiles tiny test helper in temp dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test password helper: %v\n%s", err, out)
+	}
+	return binPath
+}
+
+func TestResticEngine_RealResticOperations(t *testing.T) {
 	resticBin, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH")
@@ -37,10 +66,7 @@ func TestResticEngine_RealResticOperations(t *testing.T) {
 		t.Fatalf("write a.txt: %v", err)
 	}
 
-	pwHelper := filepath.Join(dir, "pw.sh")
-	if err := os.WriteFile(pwHelper, []byte("#!/bin/sh\nprintf 'multi\\nline\\npassphrase-2026'\n"), 0o700); err != nil {
-		t.Fatalf("write pw helper: %v", err)
-	}
+	pwHelper := buildTestPasswordHelper(t, dir, "multi\nline\npassphrase-2026")
 
 	eng := NewResticEngine(resticBin)
 	eng.SetRuntimeDir(filepath.Join(dir, "runtime"))
@@ -83,10 +109,11 @@ func TestResticEngine_RealResticOperations(t *testing.T) {
 	}
 	foundA, foundB := false, false
 	for _, e := range entries {
-		if strings.HasSuffix(e.Path, "/a.txt") {
+		norm := filepath.ToSlash(e.Path)
+		if strings.HasSuffix(norm, "/a.txt") {
 			foundA = true
 		}
-		if strings.HasSuffix(e.Path, "/b.txt") {
+		if strings.HasSuffix(norm, "/b.txt") {
 			foundB = true
 		}
 	}
