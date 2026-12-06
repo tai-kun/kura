@@ -136,10 +136,21 @@ go test -race -tags headless ./...
 pnpm --dir frontend run test
 '''
 
+[tasks."test:e2e:updater"]
+description = "Run real-binary version ldflags, ML-DSA-87 signing, and updater E2E tests"
+run = '''
+mkdir -p "$GOTMPDIR"
+go test -race -tags headless -v -run 'TestUpdaterE2E|TestBinaryVersionE2E' ./internal/app/wails/...
+'''
+
 [tasks."test:e2e"]
-description = "Run headless Chromium E2E tests against the production frontend build and Wails v3 runtime"
+description = "Run headless Chromium E2E tests and real-binary updater E2E tests"
 depends = ["build:frontend"]
-run = "node scripts/e2e.mjs"
+run = '''
+mkdir -p "$GOTMPDIR"
+go test -race -tags headless -run 'TestUpdaterE2E|TestBinaryVersionE2E' ./internal/app/wails/...
+node scripts/e2e.mjs
+'''
 
 [tasks.check]
 description = "Run all quality gates (fmt:check, lint, test, build:headless)"
