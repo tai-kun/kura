@@ -5,6 +5,7 @@ import "errors"
 const (
 	ErrCodeInvalidConfig       = "error.config.invalid"
 	ErrCodeProfileNotFound     = "error.profile.not_found"
+	ErrCodeProfileDisabled     = "error.profile.disabled"
 	ErrCodeTargetNotFound      = "error.target.not_found"
 	ErrCodeProviderNotFound    = "error.provider.not_found"
 	ErrCodeTargetUnmounted     = "error.target.unmounted"
@@ -19,6 +20,7 @@ const (
 	ErrCodeEngineFailed        = "error.engine.failed"
 	ErrCodeEngineTransient     = "error.engine.transient"
 	ErrCodeEngineRepoLocked    = "error.engine.repo_locked"
+	ErrCodeCircuitOpen         = "error.engine.circuit_open"
 	ErrCodeMountNotSupported   = "error.mount.not_supported"
 	ErrCodeUpgradeBlockedJob   = "error.update.blocked_active_job"
 	ErrCodeUpgradeBlockedMount = "error.update.blocked_active_mount"
@@ -65,6 +67,31 @@ func WrapCodedError(code string, cause error, params map[string]any) *CodedError
 		Params: params,
 		Cause:  cause,
 	}
+}
+
+// InvalidField creates a CodedError for an invalid configuration or input field.
+func InvalidField(field, reason string) *CodedError {
+	return NewCodedError(ErrCodeInvalidConfig, map[string]any{
+		"field":  field,
+		"reason": reason,
+	})
+}
+
+// IOError wraps an I/O failure into a structured ErrCodeIO CodedError.
+func IOError(cause error, detail string) *CodedError {
+	if detail == "" && cause != nil {
+		detail = cause.Error()
+	}
+	return WrapCodedError(ErrCodeIO, cause, map[string]any{
+		"detail": detail,
+	})
+}
+
+// ProviderNotFoundError creates a CodedError for an unknown destination provider type.
+func ProviderNotFoundError(providerType string) *CodedError {
+	return NewCodedError(ErrCodeProviderNotFound, map[string]any{
+		"type": providerType,
+	})
 }
 
 // ErrorCode extracts the CodedError code from err if present.

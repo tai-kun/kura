@@ -39,43 +39,28 @@ func (p *LocalProvider) Capabilities() port.DestinationCapabilities {
 func (p *LocalProvider) ValidateOptions(opts map[string]any) error {
 	rawRepoPath := strings.TrimSpace(stringOpt(opts, "repo_path"))
 	if rawRepoPath == "" {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "options.repo_path",
-			"reason": "repo_path is required for local destination",
-		})
+		return domain.InvalidField("options.repo_path", "repo_path is required for local destination")
 	}
 	repoPath, err := domain.ExpandHomePath(rawRepoPath)
 	if err != nil || hasControlChar(repoPath) || hasResticScheme(repoPath) || !filepath.IsAbs(repoPath) {
-		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-			"field":  "options.repo_path",
-			"reason": "repo_path must be an absolute local filesystem path without URI scheme",
-		})
+		return domain.InvalidField("options.repo_path", "repo_path must be an absolute local filesystem path without URI scheme")
 	}
 
 	rawMountPoint := strings.TrimSpace(stringOpt(opts, "mount_point"))
 	if rawMountPoint != "" {
 		mountPoint, err := domain.ExpandHomePath(rawMountPoint)
 		if err != nil || hasControlChar(mountPoint) || !filepath.IsAbs(mountPoint) || isRootMountPoint(mountPoint) {
-			return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "options.mount_point",
-				"reason": "mount_point must be a non-root absolute path",
-			})
+			return domain.InvalidField("options.mount_point", "mount_point must be a non-root absolute path")
 		}
 		if !isPathWithin(mountPoint, repoPath) {
-			return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "options.repo_path",
-				"reason": "repo_path must be inside mount_point when mount_point is configured",
-			})
+			return domain.InvalidField("options.repo_path", "repo_path must be inside mount_point when mount_point is configured")
 		}
 	}
 
 	markerFile := strings.TrimSpace(stringOpt(opts, "marker_file"))
 	if markerFile != "" {
 		if hasControlChar(markerFile) || !filepath.IsLocal(markerFile) {
-			return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
-				"field":  "options.marker_file",
-				"reason": "marker_file must be a relative path within mount_point",
-			})
+			return domain.InvalidField("options.marker_file", "marker_file must be a relative path within mount_point")
 		}
 	}
 	return nil
@@ -94,7 +79,6 @@ func (p *LocalProvider) Preflight(ctx context.Context, target domain.TargetConfi
 	if err != nil {
 		return domain.WrapCodedError(domain.ErrCodeInvalidConfig, err, map[string]any{"field": "options.mount_point"})
 	}
-	// Fail-closed: if a mount_point guard is configured, never allow writes without an active MountChecker.
 	if p.mountChecker == nil {
 		return domain.NewCodedError(domain.ErrCodeTargetUnmounted, map[string]any{"mount_point": mountPoint})
 	}
