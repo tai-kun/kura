@@ -635,3 +635,29 @@ func TestClassifyResticError_RepoNotFound(t *testing.T) {
 		t.Fatalf("expected repo_not_found for missing repo stderr, got %v", errByMsg)
 	}
 }
+
+func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
+	// Arrange
+	eng := NewResticEngine("restic")
+	eng.SetRclonePath("/opt/my tools/rclone")
+	spec := port.RepoSpec{URI: "rclone:kura-gdrive:KuraBackups/work"}
+
+	// Act
+	args, err := eng.commandArgs(spec, []string{"kura", "password-helper"}, "snapshots")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("commandArgs: %v", err)
+	}
+	wantOpt := "rclone.program=" + shellQuoteJoin([]string{"/opt/my tools/rclone"})
+	found := false
+	for _, a := range args {
+		if a == wantOpt {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected quoted rclone.program option %q in %v", wantOpt, args)
+	}
+}

@@ -510,7 +510,7 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 		args = append(args, "--password-command="+shellQuoteJoin(passwordCmd))
 	}
 	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
-		args = append(args, "-o", "rclone.program="+e.rclonePath)
+		args = append(args, "-o", "rclone.program="+shellQuoteJoin([]string{e.rclonePath}))
 	}
 	return append(args, subArgs...), nil
 }
