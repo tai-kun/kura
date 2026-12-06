@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -143,5 +144,25 @@ func TestGitHubReleaseSource_ValidateURLAndPlatformSelection(t *testing.T) {
 	}
 	if !okArm64 || matchedArm64.Name != "kura_v1.0.0_linux_arm64.tar.gz" {
 		t.Fatalf("expected arm64 asset match, got %+v ok=%v", matchedArm64, okArm64)
+	}
+}
+
+func TestLookupChecksum_RejectsDuplicatesAndAcceptsDotSlash(t *testing.T) {
+	// Arrange
+	validHash := strings.Repeat("a", 64)
+	otherHash := strings.Repeat("b", 64)
+	dotSlash := []byte(validHash + "  ./kura_linux_amd64.tar.gz\n")
+	duplicate := []byte(validHash + "  kura_linux_amd64.tar.gz\n" + otherHash + "  kura_linux_amd64.tar.gz\n")
+
+	// Act
+	got, okDot := lookupChecksum(dotSlash, "kura_linux_amd64.tar.gz")
+	_, okDup := lookupChecksum(duplicate, "kura_linux_amd64.tar.gz")
+
+	// Assert
+	if !okDot || got != validHash {
+		t.Fatalf("expected ./ prefix checksum to match, got ok=%v hash=%q", okDot, got)
+	}
+	if okDup {
+		t.Fatalf("expected duplicate SHA256SUMS entries for same asset to be rejected")
 	}
 }

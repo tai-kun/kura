@@ -51,6 +51,8 @@ func TestValidateReleaseContextBinding(t *testing.T) {
 	errVerMismatch := validateReleaseContextBinding("kura-release:v1.0.0:tai-kun/kura", "v1.2.3", "tai-kun/kura")
 	errRepoMismatch := validateReleaseContextBinding("kura-release:v1.2.3:evil/kura", "v1.2.3", "tai-kun/kura")
 	errMissing := validateReleaseContextBinding("timestamp:123 file:SHA256SUMS", "v1.2.3", "tai-kun/kura")
+	errMissingNoExpected := validateReleaseContextBinding("arbitrary-context", "", "")
+	errExtraToken := validateReleaseContextBinding("extra kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
 	errExtraSeg := validateReleaseContextBinding("kura-release:v1.2.3:tai-kun/kura:extra", "v1.2.3", "tai-kun/kura")
 	errDuplicate := validateReleaseContextBinding("kura-release:v1.2.3:tai-kun/kura kura-release:v1.2.3:tai-kun/kura", "v1.2.3", "tai-kun/kura")
 
@@ -58,19 +60,17 @@ func TestValidateReleaseContextBinding(t *testing.T) {
 	if errMatch != nil {
 		t.Fatalf("expected matching binding to pass, got %v", errMatch)
 	}
-	if domain.ErrorCode(errVerMismatch) != domain.ErrCodeSignatureInvalid {
-		t.Fatalf("expected signature invalid on version mismatch, got %v", errVerMismatch)
-	}
-	if domain.ErrorCode(errRepoMismatch) != domain.ErrCodeSignatureInvalid {
-		t.Fatalf("expected signature invalid on repo mismatch, got %v", errRepoMismatch)
-	}
-	if domain.ErrorCode(errMissing) != domain.ErrCodeSignatureInvalid {
-		t.Fatalf("expected signature invalid when release binding is missing, got %v", errMissing)
-	}
-	if domain.ErrorCode(errExtraSeg) != domain.ErrCodeSignatureInvalid {
-		t.Fatalf("expected signature invalid for extra segment, got %v", errExtraSeg)
-	}
-	if domain.ErrorCode(errDuplicate) != domain.ErrCodeSignatureInvalid {
-		t.Fatalf("expected signature invalid for duplicate binding, got %v", errDuplicate)
+	for name, err := range map[string]error{
+		"verMismatch":     errVerMismatch,
+		"repoMismatch":    errRepoMismatch,
+		"missing":         errMissing,
+		"missingNoExpect": errMissingNoExpected,
+		"extraToken":      errExtraToken,
+		"extraSeg":        errExtraSeg,
+		"duplicate":       errDuplicate,
+	} {
+		if domain.ErrorCode(err) != domain.ErrCodeSignatureInvalid {
+			t.Fatalf("expected signature invalid for %s, got %v", name, err)
+		}
 	}
 }
