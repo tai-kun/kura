@@ -215,6 +215,13 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
                 fuse: { supported: true, available: true, binary: "fusermount3" },
                 schedulerOk: true, schedulerNote: "systemd --user (active)", checkedAt: "2026-12-04T09:00:00+09:00",
               };
+            case "SystemService.GetPresetFolders":
+              return [
+                { key: "documents", path: "~/Documents", exists: true },
+                { key: "desktop", path: "~/Desktop", exists: true },
+                { key: "downloads", path: "~/Downloads", exists: true },
+                { key: "pictures", path: "~/Pictures", exists: true },
+              ];
             case "SystemService.GetTranslations":
               return args[0] === "en" ? DEMO_EN : DEMO_JA;
             case "UpdateService.GetUpdateStatus":

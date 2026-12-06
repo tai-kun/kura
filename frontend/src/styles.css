@@ -1041,18 +1041,14 @@ th {
 
 .wizard-content {
   width: min(760px, 94vw);
-  height: min(680px, 86vh);
-  max-height: min(760px, 90vh);
+  height: auto;
+  min-height: min(440px, 84vh);
+  max-height: min(1280px, 94vh);
   display: flex;
   flex-direction: column;
   gap: 0;
   overflow: hidden;
   box-shadow: var(--shadow-float);
-}
-.wizard-content-compact {
-  height: auto;
-  min-height: min(380px, 78vh);
-  max-height: min(640px, 86vh);
 }
 .wizard-header {
   gap: 8px;

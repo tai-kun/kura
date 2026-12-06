@@ -72,15 +72,12 @@ function WizardDialog(props: {
   canNext: boolean;
   canFinish: boolean;
   onFinish: () => void;
-  compact?: boolean;
   children: ReactNode;
 }) {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogBackdrop />
-      <DialogContent
-        className={props.compact ? "wizard-content wizard-content-compact" : "wizard-content"}
-      >
+      <DialogContent className="wizard-content">
         <div className="stack wizard-header">
           <DialogTitle>{props.title}</DialogTitle>
           <DialogDescription>{props.description}</DialogDescription>
@@ -781,7 +778,6 @@ export function ConnectExistingDialog(props: {
 
   return (
     <WizardDialog
-      compact
       open={props.open}
       onOpenChange={(open) => {
         if (!open) {

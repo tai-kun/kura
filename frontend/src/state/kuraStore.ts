@@ -276,16 +276,26 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
           initialized: includeCritical ? true : prev.initialized,
           revalidating: false,
           profiles:
-            includeCritical && profilesRes.status === "fulfilled" && profilesRes.value !== null
+            includeCritical &&
+            profilesRes.status === "fulfilled" &&
+            Array.isArray(profilesRes.value)
               ? profilesRes.value
               : prev.profiles,
-          runs: runsRes.status === "fulfilled" ? runsRes.value : prev.runs,
+          runs:
+            runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
+              ? runsRes.value
+              : prev.runs,
           health: healthRes.status === "fulfilled" ? healthRes.value : prev.health,
           presetFolders:
-            presetsRes.status === "fulfilled" && presetsRes.value.length > 0
+            presetsRes.status === "fulfilled" &&
+            Array.isArray(presetsRes.value) &&
+            presetsRes.value.length > 0
               ? presetsRes.value
               : prev.presetFolders,
-          mounts: mountsRes.status === "fulfilled" ? mountsRes.value : prev.mounts,
+          mounts:
+            mountsRes.status === "fulfilled" && Array.isArray(mountsRes.value)
+              ? mountsRes.value
+              : prev.mounts,
           updateStatus:
             includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
               ? updateRes.value
