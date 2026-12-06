@@ -100,9 +100,17 @@ func buildSQLiteDSN(dbPath string) string {
 	q.Add("_pragma", "trusted_schema(OFF)")
 	q.Add("_pragma", "secure_delete(ON)")
 	q.Add("_pragma", "journal_size_limit(67108864)")
+	absPath := dbPath
+	if resolved, err := filepath.Abs(dbPath); err == nil {
+		absPath = resolved
+	}
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
 	u := &url.URL{
 		Scheme:   "file",
-		Path:     filepath.ToSlash(dbPath),
+		Path:     slashPath,
 		RawQuery: q.Encode(),
 	}
 	return u.String()

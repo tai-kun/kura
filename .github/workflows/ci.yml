@@ -108,6 +108,15 @@ jobs:
           go mod download github.com/wailsapp/wails/v3
           node scripts/e2e.mjs
 
+  release-dry-run:
+    name: Release Build Dry-Run
+    uses: ./.github/workflows/release-build.yml # zizmor: ignore[self-repository]
+    with:
+      release_tag: v0.0.0-dryrun.1
+      dry_run: true
+    permissions:
+      contents: read
+
   workflow-lint:
     name: Workflow and Secret Security Checks
     runs-on: ubuntu-latest
