@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
@@ -21,7 +22,14 @@ import (
 	"github.com/tai-kun/kura/internal/core/port"
 )
 
-const maxUpgradeExtractBytes = 256 * 1024 * 1024
+const (
+	maxUpgradeExtractBytes = 256 * 1024 * 1024
+	staleUpgradeDirTTL     = 24 * time.Hour
+)
+
+type verifiableReleaseSource interface {
+	CanVerify() bool
+}
 
 // ActiveGuardProvider reports active backup jobs and FUSE mounts that block in-place upgrades.
 type ActiveGuardProvider interface {
@@ -41,6 +49,8 @@ type UpdateUseCase struct {
 	appVersion  string
 	binaryPath  string
 	upgradeDir  string
+	onRestart   func()
+	upgrading   atomic.Bool
 	nowFn       func() time.Time
 }
 
@@ -75,6 +85,21 @@ func (u *UpdateUseCase) SetUpgradeDir(dir string) {
 	u.upgradeDir = strings.TrimSpace(dir)
 }
 
+// SetOnRestart registers a shutdown callback invoked shortly after a new binary is launched.
+func (u *UpdateUseCase) SetOnRestart(fn func()) {
+	u.onRestart = fn
+}
+
+func (u *UpdateUseCase) canSelfUpgrade() bool {
+	if u.source == nil || u.installer == nil {
+		return false
+	}
+	if vs, ok := u.source.(verifiableReleaseSource); ok {
+		return vs.CanVerify()
+	}
+	return true
+}
+
 // GetStatus returns current update status using the 24h SQLite cache without forcing a network request.
 func (u *UpdateUseCase) GetStatus(ctx context.Context) (domain.UpdateStatus, error) {
 	cfg, err := u.configStore.Load(ctx)
@@ -84,6 +109,7 @@ func (u *UpdateUseCase) GetStatus(ctx context.Context) (domain.UpdateStatus, err
 	status := domain.UpdateStatus{
 		CurrentVersion: u.appVersion,
 		CheckEnabled:   cfg.Updates.CheckEnabled,
+		CanSelfUpgrade: u.canSelfUpgrade(),
 	}
 	if u.installer != nil {
 		status.InstallMode = u.installer.Mode()
@@ -168,11 +194,19 @@ func (u *UpdateUseCase) CheckUpdate(ctx context.Context, force bool) (domain.Upd
 
 // SkipVersion persists a version to ignore in update notifications.
 func (u *UpdateUseCase) SkipVersion(ctx context.Context, version string) error {
+	trimmed := strings.TrimSpace(version)
+	if trimmed != "" {
+		if _, ok := parseSemverStrict(trimmed); !ok {
+			return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
+				"detail": "invalid version format",
+			})
+		}
+	}
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
 		return err
 	}
-	cfg.Updates.SkippedVersion = version
+	cfg.Updates.SkippedVersion = trimmed
 	return u.configStore.Save(ctx, cfg)
 }
 
@@ -186,15 +220,28 @@ func (u *UpdateUseCase) DisableChecks(ctx context.Context) error {
 	return u.configStore.Save(ctx, cfg)
 }
 
+func (u *UpdateUseCase) checkActiveGuards() error {
+	if u.guards == nil {
+		return nil
+	}
+	if u.guards.ActiveJobCount() > 0 {
+		return domain.NewCodedError(domain.ErrCodeUpgradeBlockedJob, nil)
+	}
+	if u.guards.ActiveMountCount() > 0 {
+		return domain.NewCodedError(domain.ErrCodeUpgradeBlockedMount, nil)
+	}
+	return nil
+}
+
 // ApplyUpgrade enforces active job/mount guards, downloads + verifies the artifact, and applies the upgrade.
 func (u *UpdateUseCase) ApplyUpgrade(ctx context.Context) error {
-	if u.guards != nil {
-		if u.guards.ActiveJobCount() > 0 {
-			return domain.NewCodedError(domain.ErrCodeUpgradeBlockedJob, nil)
-		}
-		if u.guards.ActiveMountCount() > 0 {
-			return domain.NewCodedError(domain.ErrCodeUpgradeBlockedMount, nil)
-		}
+	if !u.upgrading.CompareAndSwap(false, true) {
+		return domain.NewCodedError(domain.ErrCodeUpgradeBlockedJob, nil)
+	}
+	defer u.upgrading.Store(false)
+
+	if err := u.checkActiveGuards(); err != nil {
+		return err
 	}
 
 	if u.source == nil || u.installer == nil {
@@ -204,6 +251,15 @@ func (u *UpdateUseCase) ApplyUpgrade(ctx context.Context) error {
 	var release domain.ReleaseInfo
 	if fresh, err := u.source.Latest(ctx); err == nil && fresh.Version != "" {
 		release = fresh
+		if u.history != nil {
+			_ = u.history.SetUpdateCache(ctx, domain.UpdateCacheRecord{
+				LatestVersion: fresh.Version,
+				ReleaseURL:    fresh.ReleaseURL,
+				ReleaseNotes:  fresh.ReleaseNotes,
+				Assets:        fresh.Assets,
+				CheckedAt:     u.nowFn(),
+			})
+		}
 	} else {
 		status, serr := u.GetStatus(ctx)
 		if serr != nil {
@@ -231,7 +287,7 @@ func (u *UpdateUseCase) ApplyUpgrade(ctx context.Context) error {
 		_ = os.RemoveAll(tmpDir)
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
-	ext := selectAllowedPackageExt(release.Assets)
+	ext := selectAllowedPackageExt(release.Assets, runtime.GOOS, runtime.GOARCH)
 	dstPath := filepath.Join(tmpDir, "kura-package"+ext)
 
 	if err := u.source.DownloadVerified(ctx, release, dstPath, func(downloaded, total int64) {
@@ -263,6 +319,11 @@ func (u *UpdateUseCase) ApplyUpgrade(ctx context.Context) error {
 		installTarget = extracted
 	}
 
+	if err := u.checkActiveGuards(); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return err
+	}
+
 	if u.events != nil {
 		u.events.EmitUpdateProgress(domain.UpdateProgress{Stage: "installing", Percent: 100})
 	}
@@ -272,6 +333,10 @@ func (u *UpdateUseCase) ApplyUpgrade(ctx context.Context) error {
 	}
 	if ext != ".dmg" && ext != ".exe" {
 		_ = os.RemoveAll(tmpDir)
+	}
+	if u.onRestart != nil {
+		cb := u.onRestart
+		time.AfterFunc(250*time.Millisecond, cb)
 	}
 	return nil
 }
@@ -356,7 +421,7 @@ func extractTarGzBinary(archivePath string, root *os.Root, extractDir, goos, goa
 			return "", err
 		}
 		switch hdr.Typeflag {
-		case tar.TypeDir:
+		case tar.TypeDir, tar.TypeXHeader, tar.TypeXGlobalHeader:
 			continue
 		case tar.TypeReg:
 		default:
@@ -468,13 +533,19 @@ func (u *UpdateUseCase) resolveUpgradeBaseDir() (string, error) {
 	return base, nil
 }
 
-func selectAllowedPackageExt(assets []domain.ReleaseAsset) string {
-	allowed := []string{".tar.gz", ".zip", ".deb", ".dmg", ".exe", ".appimage"}
-	osLower := strings.ToLower(runtime.GOOS)
-	archLower := strings.ToLower(runtime.GOARCH)
+func selectAllowedPackageExt(assets []domain.ReleaseAsset, goos, goarch string) string {
+	osLower := strings.ToLower(goos)
+	archLower := strings.ToLower(goarch)
+	preferred := preferredExtensionsForOS(osLower)
+	matched := make(map[string]int)
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
-		for _, ext := range allowed {
+		if lower == "sha256sums" || strings.HasSuffix(lower, ".minisig") ||
+			strings.HasSuffix(lower, ".sig") || strings.HasSuffix(lower, ".sbom") ||
+			strings.HasSuffix(lower, ".sha256") {
+			continue
+		}
+		for _, ext := range preferred {
 			if !strings.HasSuffix(lower, ext) {
 				continue
 			}
@@ -490,15 +561,33 @@ func selectAllowedPackageExt(assets []domain.ReleaseAsset) string {
 				}
 			}
 			if hasOS && hasArch {
-				return ext
+				matched[ext]++
 			}
+			break
+		}
+	}
+	for _, ext := range preferred {
+		if matched[ext] == 1 {
+			return ext
 		}
 	}
 	return ""
 }
 
+func preferredExtensionsForOS(osLower string) []string {
+	switch osLower {
+	case "windows":
+		return []string{".zip", ".exe"}
+	case "darwin":
+		return []string{".tar.gz", ".dmg"}
+	default:
+		return []string{".tar.gz", ".appimage", ".deb"}
+	}
+}
+
 // RunPostUpgradeHook resynchronizes OS scheduler timers once after an application version change.
 func (u *UpdateUseCase) RunPostUpgradeHook(ctx context.Context) error {
+	u.cleanupStaleUpgradeDirs()
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
 		return err
@@ -515,15 +604,41 @@ func (u *UpdateUseCase) RunPostUpgradeHook(ctx context.Context) error {
 	return u.configStore.Save(ctx, cfg)
 }
 
+func (u *UpdateUseCase) cleanupStaleUpgradeDirs() {
+	base, err := u.resolveUpgradeBaseDir()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	cutoff := u.nowFn().Add(-staleUpgradeDirTTL)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "kura-upgrade-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(base, entry.Name()))
+		}
+	}
+}
+
 func normalizeVersion(v string) string {
 	return strings.TrimPrefix(strings.TrimSpace(v), "v")
 }
 
 type semver struct {
-	major      int
-	minor      int
-	patch      int
-	prerelease []string
+	major        int
+	minor        int
+	patch        int
+	prerelease   []string
+	commitsAhead int
+	dirty        bool
 }
 
 func parseSemverStrict(v string) (semver, bool) {
@@ -532,33 +647,141 @@ func parseSemverStrict(v string) (semver, bool) {
 		return semver{}, false
 	}
 	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		buildPart := v[idx+1:]
+		if !isValidDotIdentifiers(buildPart, false) {
+			return semver{}, false
+		}
 		v = v[:idx]
 	}
+
+	var dirty bool
+	var commitsAhead int
+	if strings.HasSuffix(v, "-dirty") {
+		dirty = true
+		v = strings.TrimSuffix(v, "-dirty")
+	}
+	if base, ahead, ok := splitGitDescribeSuffix(v); ok {
+		v = base
+		commitsAhead = ahead
+	}
+
 	var pre []string
 	if idx := strings.IndexByte(v, '-'); idx >= 0 {
 		prePart := v[idx+1:]
 		v = v[:idx]
-		if prePart == "" {
+		if !isValidDotIdentifiers(prePart, true) {
 			return semver{}, false
 		}
 		pre = strings.Split(prePart, ".")
-		for _, id := range pre {
-			if id == "" {
-				return semver{}, false
-			}
-		}
 	}
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return semver{}, false
 	}
-	major, err1 := strconv.Atoi(parts[0])
-	minor, err2 := strconv.Atoi(parts[1])
-	patch, err3 := strconv.Atoi(parts[2])
-	if err1 != nil || err2 != nil || err3 != nil || major < 0 || minor < 0 || patch < 0 {
+	major, ok1 := parseStrictSemverUint(parts[0])
+	minor, ok2 := parseStrictSemverUint(parts[1])
+	patch, ok3 := parseStrictSemverUint(parts[2])
+	if !ok1 || !ok2 || !ok3 {
 		return semver{}, false
 	}
-	return semver{major: major, minor: minor, patch: patch, prerelease: pre}, true
+	return semver{
+		major:        major,
+		minor:        minor,
+		patch:        patch,
+		prerelease:   pre,
+		commitsAhead: commitsAhead,
+		dirty:        dirty,
+	}, true
+}
+
+func splitGitDescribeSuffix(v string) (base string, ahead int, ok bool) {
+	gIdx := strings.LastIndex(v, "-g")
+	if gIdx <= 0 {
+		return "", 0, false
+	}
+	hash := v[gIdx+2:]
+	if len(hash) < 7 || !isLowerHex(hash) {
+		return "", 0, false
+	}
+	prefix := v[:gIdx]
+	nIdx := strings.LastIndexByte(prefix, '-')
+	if nIdx <= 0 {
+		return "", 0, false
+	}
+	countStr := prefix[nIdx+1:]
+	n, valid := parseStrictSemverUint(countStr)
+	if !valid || n <= 0 {
+		return "", 0, false
+	}
+	return prefix[:nIdx], n, true
+}
+
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isHex := c >= 'a' && c <= 'f'
+		if !isDigit && !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseStrictSemverUint(s string) (int, bool) {
+	if !isASCIIUint(s) {
+		return 0, false
+	}
+	if len(s) > 1 && s[0] == '0' {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func isValidDotIdentifiers(part string, disallowNumericLeadingZero bool) bool {
+	if part == "" {
+		return false
+	}
+	for _, id := range strings.Split(part, ".") {
+		if id == "" {
+			return false
+		}
+		allDigits := true
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit && !isAlpha && c != '-' {
+				return false
+			}
+			if !isDigit {
+				allDigits = false
+			}
+		}
+		if disallowNumericLeadingZero && allDigits && len(id) > 1 && id[0] == '0' {
+			return false
+		}
+	}
+	return true
 }
 
 func isNewerVersion(candidate, current string) bool {
@@ -567,7 +790,10 @@ func isNewerVersion(candidate, current string) bool {
 	if !okC || !okCur {
 		return false
 	}
-	// Do not auto-upgrade a stable release to a pre-release candidate.
+	if c.commitsAhead > 0 || c.dirty {
+		return false
+	}
+	// Do not auto-upgrade a stable release (or post-release dev build of a stable tag) to a pre-release candidate.
 	if len(cur.prerelease) == 0 && len(c.prerelease) > 0 {
 		return false
 	}
@@ -602,17 +828,23 @@ func comparePrerelease(a, b []string) int {
 		if a[i] == b[i] {
 			continue
 		}
-		ai, errA := strconv.Atoi(a[i])
-		bi, errB := strconv.Atoi(b[i])
+		numA := isASCIIUint(a[i])
+		numB := isASCIIUint(b[i])
 		switch {
-		case errA == nil && errB == nil:
-			if ai < bi {
+		case numA && numB:
+			if len(a[i]) != len(b[i]) {
+				if len(a[i]) < len(b[i]) {
+					return -1
+				}
+				return 1
+			}
+			if a[i] < b[i] {
 				return -1
 			}
 			return 1
-		case errA == nil:
+		case numA:
 			return -1
-		case errB == nil:
+		case numB:
 			return 1
 		default:
 			if a[i] < b[i] {

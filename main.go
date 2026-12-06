@@ -202,6 +202,7 @@ func run(args []string) int {
 		binaryPath,
 	)
 	updateUC.SetUpgradeDir(plat.Paths.UpgradeDir())
+	updateUC.SetOnRestart(eventBridge.Quit)
 
 	_ = updateUC.RunPostUpgradeHook(ctx)
 

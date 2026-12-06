@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,13 +331,10 @@ func (i *unixProcessInspector) IsProcessAlive(pid int) bool {
 type linuxAppInstaller struct{}
 
 func (i *linuxAppInstaller) Mode() domain.InstallMode {
-	exe, err := os.Executable()
+	exe, err := resolveCurrentExecutable()
 	if err == nil {
-		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-			exe = resolved
-		}
 		if dpkgBin, derr := resolveSystemBin("/usr/bin/dpkg", "/bin/dpkg"); derr == nil {
-			if out, err := exec.Command(dpkgBin, "-S", "--", exe).CombinedOutput(); err == nil && bytes.Contains(out, []byte("kura")) { //nolint:gosec // fixed system dpkg with -- separator
+			if out, err := exec.Command(dpkgBin, "-S", "--", exe).CombinedOutput(); err == nil && isKuraDebOwner(out) { //nolint:gosec // fixed system dpkg with -- separator
 				return domain.InstallModeDebPackage
 			}
 		}
@@ -346,18 +342,28 @@ func (i *linuxAppInstaller) Mode() domain.InstallMode {
 	return domain.InstallModeUserBinary
 }
 
+func isKuraDebOwner(out []byte) bool {
+	for _, line := range strings.Split(string(out), "\n") {
+		pkg, _, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(pkg) == "kura" {
+			return true
+		}
+	}
+	return false
+}
+
 func (i *linuxAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePath string) error {
 	if !filepath.IsAbs(verifiedPackagePath) {
 		return fmt.Errorf("package path must be absolute")
 	}
-	exe, err := os.Executable()
+	exe, err := resolveCurrentExecutable()
 	if err != nil {
 		return err
 	}
-	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-		exe = resolved
-	}
-	if i.Mode() == domain.InstallModeDebPackage || strings.HasSuffix(verifiedPackagePath, ".deb") {
+	if strings.HasSuffix(strings.ToLower(verifiedPackagePath), ".deb") {
 		pkexecBin, err := resolveSystemBin("/usr/bin/pkexec", "/bin/pkexec")
 		if err != nil {
 			return err
@@ -374,43 +380,5 @@ func (i *linuxAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackage
 			return err
 		}
 	}
-	cmd := exec.Command(exe) //nolint:gosec // restarting verified self-executable
-	return cmd.Start()
-}
-
-func atomicReplaceExecutable(targetExe, srcPath string) error {
-	if resolved, err := filepath.EvalSymlinks(targetExe); err == nil {
-		targetExe = resolved
-	}
-	dir := filepath.Dir(targetExe)
-	tmp, err := os.CreateTemp(dir, ".kura-upgrade-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-
-	in, err := os.Open(srcPath) //nolint:gosec // verified upgrade binary in 0700 staging dir
-	if err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	defer func() { _ = in.Close() }()
-
-	if _, err := io.Copy(tmp, in); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, targetExe)
+	return startDetachedExecutable(exe)
 }

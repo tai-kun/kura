@@ -307,11 +307,27 @@ func (i *unixProcessInspector) IsProcessAlive(pid int) bool {
 
 type darwinAppInstaller struct{}
 
-func (i *darwinAppInstaller) Mode() domain.InstallMode { return domain.InstallModeMacApp }
+func (i *darwinAppInstaller) Mode() domain.InstallMode {
+	exe, err := resolveCurrentExecutable()
+	if err == nil && strings.Contains(exe, ".app/Contents/MacOS/") {
+		return domain.InstallModeMacApp
+	}
+	return domain.InstallModeUserBinary
+}
 
-func (i *darwinAppInstaller) ApplyAndRestart(ctx context.Context, verifiedPackagePath string) error {
+func (i *darwinAppInstaller) ApplyAndRestart(_ context.Context, verifiedPackagePath string) error {
 	if !filepath.IsAbs(verifiedPackagePath) {
 		return fmt.Errorf("package path must be absolute")
 	}
-	return exec.CommandContext(ctx, darwinOpenBin, "-n", "--", verifiedPackagePath).Start()
+	if strings.HasSuffix(strings.ToLower(verifiedPackagePath), ".dmg") {
+		return startDetachedExecutable(darwinOpenBin, "-n", "--", verifiedPackagePath)
+	}
+	exe, err := resolveCurrentExecutable()
+	if err != nil {
+		return err
+	}
+	if err := atomicReplaceExecutable(exe, verifiedPackagePath); err != nil {
+		return err
+	}
+	return startDetachedExecutable(exe)
 }

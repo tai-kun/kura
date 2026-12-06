@@ -112,8 +112,8 @@ func runVerify(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *inPath == "" || *sigPath == "" {
-		return fmt.Errorf("-in and -sig are required")
+	if *inPath == "" || *sigPath == "" || strings.TrimSpace(*version) == "" || strings.TrimSpace(*repo) == "" {
+		return fmt.Errorf("-in, -sig, -version, and -repo are required")
 	}
 
 	pub := strings.TrimSpace(*pubKey)

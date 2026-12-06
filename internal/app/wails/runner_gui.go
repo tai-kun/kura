@@ -29,9 +29,11 @@ func init() {
 
 // EventBridge forwards core domain events to the Wails v3 typed event bus.
 type EventBridge struct {
-	app          *application.App
-	mu           sync.Mutex
-	lastProgress map[string]time.Time
+	app             *application.App
+	mu              sync.Mutex
+	lastProgress    map[string]time.Time
+	lastUpdateTime  time.Time
+	lastUpdateStage string
 }
 
 var _ port.EventSink = (*EventBridge)(nil)
@@ -75,8 +77,25 @@ func (b *EventBridge) EmitUpdateAvailable(info domain.ReleaseInfo) {
 }
 
 func (b *EventBridge) EmitUpdateProgress(p domain.UpdateProgress) {
+	if b.app == nil {
+		return
+	}
+	now := time.Now()
+	b.mu.Lock()
+	if p.Stage == b.lastUpdateStage && p.Percent < 100 && now.Sub(b.lastUpdateTime) < 100*time.Millisecond {
+		b.mu.Unlock()
+		return
+	}
+	b.lastUpdateTime = now
+	b.lastUpdateStage = p.Stage
+	b.mu.Unlock()
+	b.app.Event.Emit("update:progress", p)
+}
+
+// Quit gracefully terminates the running Wails desktop application.
+func (b *EventBridge) Quit() {
 	if b.app != nil {
-		b.app.Event.Emit("update:progress", p)
+		b.app.Quit()
 	}
 }
 

@@ -201,47 +201,42 @@ func parseReleaseSignatureEnvelope(sigBytes []byte) (parsedReleaseSignature, err
 }
 
 func validateReleaseContextBinding(contextStr, expectedVersion, expectedRepo string) error {
-	foundBinding := false
-	for _, field := range strings.Fields(contextStr) {
-		if !strings.HasPrefix(field, trustedBindPrefix) {
-			continue
-		}
-		if foundBinding {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "duplicate release binding in signature context",
-			})
-		}
-		parts := strings.Split(strings.TrimPrefix(field, trustedBindPrefix), ":")
-		if len(parts) != 2 {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "malformed release binding in signature context",
-			})
-		}
-		boundVer := strings.TrimPrefix(strings.TrimSpace(parts[0]), "v")
-		boundRepo := strings.TrimSpace(parts[1])
-		if boundVer == "" || boundRepo == "" {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "empty release binding field in signature context",
-			})
-		}
-		if expectedVersion != "" {
-			expVer := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v")
-			if boundVer != expVer {
-				return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-					"reason": "signature context version mismatch",
-				})
-			}
-		}
-		if expectedRepo != "" && !strings.EqualFold(boundRepo, expectedRepo) {
-			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
-				"reason": "signature context repository mismatch",
-			})
-		}
-		foundBinding = true
+	fields := strings.Fields(contextStr)
+	if len(fields) != 1 || fields[0] != contextStr {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "signature context must be a single release binding token",
+		})
 	}
-	if (expectedVersion != "" || expectedRepo != "") && !foundBinding {
+	rest, ok := strings.CutPrefix(contextStr, trustedBindPrefix)
+	if !ok {
 		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
 			"reason": "missing release binding in signature context",
+		})
+	}
+	parts := strings.Split(rest, ":")
+	if len(parts) != 2 {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "malformed release binding in signature context",
+		})
+	}
+	boundVer := strings.TrimPrefix(strings.TrimSpace(parts[0]), "v")
+	boundRepo := strings.TrimSpace(parts[1])
+	if boundVer == "" || boundRepo == "" {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "empty release binding field in signature context",
+		})
+	}
+	if expectedVersion != "" {
+		expVer := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v")
+		if boundVer != expVer {
+			return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+				"reason": "signature context version mismatch",
+			})
+		}
+	}
+	if expectedRepo != "" && !strings.EqualFold(boundRepo, expectedRepo) {
+		return domain.NewCodedError(domain.ErrCodeSignatureInvalid, map[string]any{
+			"reason": "signature context repository mismatch",
 		})
 	}
 	return nil
