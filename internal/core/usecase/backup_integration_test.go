@@ -17,7 +17,7 @@ import (
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
-func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
+func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script password helper runs on Unix")
 	}
@@ -36,7 +36,8 @@ func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
 	if err := os.MkdirAll(srcDir, 0o700); err != nil {
 		t.Fatalf("mkdir src: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte("kura integration payload\n"), 0o600); err != nil {
+	srcFile := filepath.Join(srcDir, "hello.txt")
+	if err := os.WriteFile(srcFile, []byte("kura integration payload v1\n"), 0o600); err != nil {
 		t.Fatalf("write src file: %v", err)
 	}
 
@@ -48,11 +49,11 @@ func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
 	dbusMarker := filepath.Join(dir, "dbus-env.txt")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/kura-test-dbus")
 
-	// Fake kura binary that verifies DBUS_SESSION_BUS_ADDRESS propagation and prints the repo password.
-	fakeKura := filepath.Join(dir, "fake-kura.sh")
-	script := "#!/bin/sh\nprintf '%s' \"$DBUS_SESSION_BUS_ADDRESS\" > \"" + dbusMarker + "\"\nprintf '%s' 'integration-strong-passphrase-2026'\n"
-	if err := os.WriteFile(fakeKura, []byte(script), 0o700); err != nil {
-		t.Fatalf("write fake kura: %v", err)
+	// Password helper emitting a multiline encryption password while verifying DBUS_SESSION_BUS_ADDRESS propagation.
+	pwHelper := filepath.Join(dir, "pw-helper.sh")
+	script := "#!/bin/sh\nprintf '%s' \"$DBUS_SESSION_BUS_ADDRESS\" > \"" + dbusMarker + "\"\nprintf 'line1-multiline-passphrase\\nline2-2026-pqc\\nline3-kura'\n"
+	if err := os.WriteFile(pwHelper, []byte(script), 0o700); err != nil {
+		t.Fatalf("write pw helper: %v", err)
 	}
 
 	repoDir := filepath.Join(dir, "gdrive-repo")
@@ -87,22 +88,18 @@ func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
 		Engine:      eng,
 		Locker:      stubLocker{},
 		Inspector:   stubInspector{host: "test-host"},
-		BinaryPath:  fakeKura,
+		BinaryPath:  pwHelper,
 	})
 
-	// Act: repoDir is uninitialized; RunBackup must auto-init via real restic + real rclone and complete backup.
-	rec, err := uc.RunBackup(context.Background(), "integ", "gdrive", domain.TriggerManual)
-
-	// Assert
+	// Act 1: first backup against uninitialized rclone: repository must auto-init and succeed.
+	rec1, err := uc.RunBackup(context.Background(), "integ", "gdrive", domain.TriggerManual)
 	if err != nil {
-		t.Fatalf("RunBackup against uninitialized rclone target failed: %v", err)
+		t.Fatalf("first RunBackup failed: %v", err)
 	}
-	if rec.Status != domain.RunStatusSuccess {
-		t.Fatalf("expected success status, got %s (err=%s)", rec.Status, rec.ErrorCode)
+	if rec1.Status != domain.RunStatusSuccess || rec1.SnapshotID == "" {
+		t.Fatalf("unexpected first backup record: %+v", rec1)
 	}
-	if rec.SnapshotID == "" {
-		t.Fatal("expected non-empty snapshot ID from real restic backup")
-	}
+
 	gotDBus, err := os.ReadFile(dbusMarker)
 	if err != nil {
 		t.Fatalf("read dbus marker: %v", err)
@@ -111,6 +108,24 @@ func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
 		t.Fatalf("expected DBUS_SESSION_BUS_ADDRESS propagated to password helper, got %q", gotDBus)
 	}
 
+	// Act 2: modify file and run a second incremental backup + real maintenance check.
+	if err := os.WriteFile(srcFile, []byte("kura integration payload v2\n"), 0o600); err != nil {
+		t.Fatalf("update src file: %v", err)
+	}
+	rec2, err := uc.RunBackup(context.Background(), "integ", "gdrive", domain.TriggerManual)
+	if err != nil {
+		t.Fatalf("second RunBackup failed: %v", err)
+	}
+	if rec2.Status != domain.RunStatusSuccess || rec2.SnapshotID == "" || rec2.SnapshotID == rec1.SnapshotID {
+		t.Fatalf("unexpected second backup record: %+v", rec2)
+	}
+
+	checkRec, err := uc.RunMaintenance(context.Background(), "integ", "gdrive", "check", domain.TriggerManual)
+	if err != nil || checkRec.Status != domain.RunStatusSuccess {
+		t.Fatalf("real restic check failed: rec=%+v err=%v", checkRec, err)
+	}
+
+	// Act 3: list snapshots and restore the latest snapshot via real restic + real rclone, verifying file content.
 	provider, ok := reg.Get("gdrive")
 	if !ok || provider == nil {
 		t.Fatal("gdrive provider missing")
@@ -119,11 +134,31 @@ func TestBackupUseCase_RealResticAndRcloneAutoInitAndBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRepo: %v", err)
 	}
-	snaps, err := eng.Snapshots(context.Background(), spec, []string{fakeKura, "password-helper", "--key", secondary.PasswordKeyringKey}, nil)
+	passCmd := []string{pwHelper, "password-helper", "--key", secondary.PasswordKeyringKey}
+	snaps, err := eng.Snapshots(context.Background(), spec, passCmd, nil)
 	if err != nil {
 		t.Fatalf("real restic snapshots: %v", err)
 	}
-	if len(snaps) != 1 {
-		t.Fatalf("expected 1 snapshot in auto-initialized rclone repo, got %d", len(snaps))
+	if len(snaps) != 2 {
+		t.Fatalf("expected 2 snapshots in rclone repo, got %d", len(snaps))
+	}
+
+	restoreDir := filepath.Join(dir, "restored")
+	if err := eng.Restore(context.Background(), spec, domain.RestoreRequest{
+		PasswordCmd: passCmd,
+		SnapshotID:  rec2.SnapshotID,
+		TargetDir:   restoreDir,
+	}, nil); err != nil {
+		t.Fatalf("real restic restore: %v", err)
+	}
+
+	// Assert restored file matches v2 payload byte-for-byte.
+	restoredPath := filepath.Join(restoreDir, strings.TrimPrefix(srcFile, string(os.PathSeparator)))
+	restoredBytes, err := os.ReadFile(restoredPath)
+	if err != nil {
+		t.Fatalf("read restored file %s: %v", restoredPath, err)
+	}
+	if string(restoredBytes) != "kura integration payload v2\n" {
+		t.Fatalf("unexpected restored content: %q", restoredBytes)
 	}
 }

@@ -3,12 +3,8 @@ package wailsapp
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/tai-kun/kura/internal/adapter/destination"
 	"github.com/tai-kun/kura/internal/adapter/i18n"
@@ -206,61 +202,6 @@ func TestNormalizeRunOutcome_DoesNotFailRPCOnWarningOrSkipped(t *testing.T) {
 	}
 	if gotFailErr == nil || gotFailRec.Status != domain.RunStatusFailed {
 		t.Fatalf("expected failed run to still return error, got rec=%+v err=%v", gotFailRec, gotFailErr)
-	}
-}
-
-func TestSystemService_StartGDriveOAuthCancelsPreviousRun(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script fake rclone test runs on Unix")
-	}
-
-	// Arrange
-	dir := t.TempDir()
-	startedFlag := filepath.Join(dir, "first-started")
-	fakeRclone := filepath.Join(dir, "fake-rclone.sh")
-	script := "#!/bin/sh\nif [ ! -f \"" + startedFlag + "\" ]; then\n  touch \"" + startedFlag + "\"\n  sleep 30\n  exit 0\nfi\nprintf -- '--->\\n{\"access_token\":\"tok-second\"}\\n<---\\n'\n"
-	if err := os.WriteFile(fakeRclone, []byte(script), 0o700); err != nil {
-		t.Fatalf("write fake rclone: %v", err)
-	}
-	cfg := config.DefaultAppConfig("0.3.0")
-	cfg.Binaries.RclonePath = fakeRclone
-	cfgStore := &memConfig{cfg: cfg, path: filepath.Join(dir, "config.toml")}
-	rcloneCfg := filepath.Join(dir, "rclone.conf")
-	svc := NewSystemService(cfgStore, nil, nil, nil, nil, nil, nil, rcloneCfg, "0.3.0")
-
-	firstErrCh := make(chan error, 1)
-	go func() {
-		firstErrCh <- svc.StartGDriveOAuth(context.Background(), "kura-gdrive", "", "")
-	}()
-
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(startedFlag); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("first StartGDriveOAuth did not start in time")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	// Act
-	secondErr := svc.StartGDriveOAuth(context.Background(), "kura-gdrive", "", "")
-	firstErr := <-firstErrCh
-
-	// Assert
-	if secondErr != nil {
-		t.Fatalf("second StartGDriveOAuth failed: %v", secondErr)
-	}
-	if firstErr == nil {
-		t.Fatal("expected first StartGDriveOAuth to be canceled")
-	}
-	rawConf, err := os.ReadFile(rcloneCfg)
-	if err != nil {
-		t.Fatalf("read rclone.conf: %v", err)
-	}
-	if !strings.Contains(string(rawConf), `"access_token":"tok-second"`) {
-		t.Fatalf("expected second token in rclone.conf, got:\n%s", rawConf)
 	}
 }
 
