@@ -7,7 +7,9 @@ import { execFileSync, spawn } from "node:child_process";
 
 const repoDir = path.resolve(import.meta.dirname, "..");
 const distDir = path.join(repoDir, "frontend", "dist");
+const websiteDir = path.join(repoDir, "website");
 const outDir = path.join(repoDir, "docs", "images");
+const auditDir = path.join(outDir, "audit");
 const jaLocale = JSON.parse(fs.readFileSync(path.join(repoDir, "locales", "ja.json"), "utf8"));
 const enLocale = JSON.parse(fs.readFileSync(path.join(repoDir, "locales", "en.json"), "utf8"));
 
@@ -53,7 +55,7 @@ function findChromiumBinary() {
   );
 }
 
-function buildAppHtml(appVersion) {
+function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
   const assetsDir = path.join(distDir, "assets");
   if (!fs.existsSync(assetsDir)) {
     throw new Error("frontend/dist/assets not found. Run 'mise run build:frontend' first.");
@@ -76,11 +78,15 @@ function buildAppHtml(appVersion) {
   const js = fs.readFileSync(path.join(assetsDir, jsFile), "utf8");
 
   const mockWails = `
-    try { window.localStorage.setItem("kura:lang", "ja"); } catch {}
+    try {
+      window.localStorage.setItem("kura:lang", "ja");
+      window.localStorage.setItem("kura:theme:v1", ${JSON.stringify(theme)});
+    } catch {}
+    const DEMO_EMPTY = ${JSON.stringify(empty)};
     const DEMO_VERSION = ${JSON.stringify(appVersion)};
     const DEMO_JA = ${JSON.stringify(jaLocale)};
     const DEMO_EN = ${JSON.stringify(enLocale)};
-    const DEMO_PROFILES = [
+    const DEMO_PROFILES = DEMO_EMPTY ? [] : [
       {
         id: "work-docs",
         name: "仕事用ドキュメント",
@@ -172,7 +178,7 @@ function buildAppHtml(appVersion) {
         ],
       },
     ];
-    const DEMO_RUNS = [
+    const DEMO_RUNS = DEMO_EMPTY ? [] : [
       { id: "r1", profileId: "work-docs", targetId: "local-ssd", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T03:00:00+09:00", finishedAt: "2026-12-04T03:01:12+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
       { id: "r2", profileId: "work-docs", targetId: "gdrive-work", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T04:00:00+09:00", finishedAt: "2026-12-04T04:02:05+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
       { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1 },
@@ -198,7 +204,7 @@ function buildAppHtml(appVersion) {
             case "ProfileService.ListProfiles": return DEMO_PROFILES;
             case "BackupService.ListRuns": return DEMO_RUNS;
             case "RestoreService.ListActiveMounts":
-              return [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
+              return DEMO_EMPTY ? [] : [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
             case "RestoreService.ListSnapshots": return DEMO_SNAPSHOTS;
             case "RestoreService.ListFiles": return DEMO_FILES;
             case "SystemService.HealthCheck":
@@ -223,7 +229,7 @@ function buildAppHtml(appVersion) {
   `;
 
   return `<!doctype html>
-<html lang="ja" data-theme="light">
+<html lang="ja" data-theme="${theme}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -236,6 +242,24 @@ function buildAppHtml(appVersion) {
   <script type="module">${js}</script>
 </body>
 </html>`;
+}
+
+function buildWebsiteHtml() {
+  let html = fs.readFileSync(path.join(websiteDir, "index.html"), "utf8");
+  html = html.replace(/<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i, "");
+  const css = fs.readFileSync(path.join(websiteDir, "styles.css"), "utf8");
+  const js = fs.readFileSync(path.join(websiteDir, "main.js"), "utf8");
+  html = html.replace(/<link[^>]*href=["']\.\/styles\.css["'][^>]*>/i, `<style>${css}</style>`);
+  html = html.replace(/<script[^>]*src=["']\.\/main\.js["'][^>]*><\/script>/i, `<script>${js}</script>`);
+  html = html.replace(/\.\/images\/([a-zA-Z0-9_.-]+\.(?:png|webp|jpg|svg))/g, (match, fname) => {
+    const imgPath = path.join(outDir, fname);
+    if (!fs.existsSync(imgPath)) {
+      return match;
+    }
+    const ext = path.extname(fname).slice(1);
+    return `data:image/${ext};base64,${fs.readFileSync(imgPath).toString("base64")}`;
+  });
+  return html;
 }
 
 function connectWebSocket(wsUrl) {
@@ -348,11 +372,13 @@ async function waitForPageTarget(cdpPort) {
   throw new Error("Chromium CDP endpoint did not start in time.");
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function main() {
   const chromiumBin = findChromiumBinary();
   const appVersion = detectAppVersion();
-  const html = buildAppHtml(appVersion);
   fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(auditDir, { recursive: true });
 
   const cdpPort = 19220 + Math.floor(Math.random() * 500);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kura-screenshots-"));
@@ -393,85 +419,248 @@ async function main() {
         pending.set(id, { resolve, reject });
         ws.send(JSON.stringify({ id, method, params }));
       });
+    const run = (expr) => send("Runtime.evaluate", { expression: expr });
 
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
-    await send("Emulation.setDeviceMetricsOverride", {
-      width: 1280,
-      height: 820,
-      deviceScaleFactor: 2,
-      mobile: false,
-    });
-    await send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-color-scheme", value: "light" }],
-    });
-
     const { frameTree } = await send("Page.getFrameTree");
-    await send("Page.setDocumentContent", { frameId: frameTree.frame.id, html });
-    await new Promise((r) => setTimeout(r, 900));
+    const frameId = frameTree.frame.id;
 
-    const capture = async (filename) => {
-      const result = await send("Page.captureScreenshot", { format: "png" });
-      const targetPath = path.join(outDir, filename);
-      fs.writeFileSync(targetPath, Buffer.from(result.data, "base64"));
-      console.log(`Updated docs/images/${filename}`);
+    const loadPage = async (html, { width, height, scale = 1, mobile = false, theme = "light" }) => {
+      await send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: scale,
+        mobile,
+      });
+      await send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value: theme }],
+      });
+      await send("Page.setDocumentContent", { frameId, html });
+      await sleep(750);
     };
 
-    await capture("dashboard.png");
+    const captureTo = async (dir, filename) => {
+      const result = await send("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(dir, filename), Buffer.from(result.data, "base64"));
+      console.log(`Updated ${path.relative(repoDir, path.join(dir, filename))}`);
+    };
 
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const tabs = [...document.querySelectorAll('[role="tab"]')];
-        tabs.find((t) => t.textContent?.includes("復元・比較"))?.click();
-      })()`,
-    });
-    await new Promise((r) => setTimeout(r, 300));
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const buttons = [...document.querySelectorAll("button")];
-        buttons.find((b) => b.textContent?.includes("過去の履歴を読み込む"))?.click();
-      })()`,
-    });
-    await new Promise((r) => setTimeout(r, 400));
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const rows = [...document.querySelectorAll("tbody tr")];
-        rows[0]?.click();
-      })()`,
-    });
-    await new Promise((r) => setTimeout(r, 400));
-    await capture("restore.png");
+    const clickTab = async (label) => {
+      await run(`(() => {
+        [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.includes(${JSON.stringify(label)}))?.click();
+      })()`);
+      await sleep(250);
+    };
+    const clickButton = async (label) => {
+      await run(`(() => {
+        [...document.querySelectorAll('button')].find((b) => !b.disabled && b.textContent?.includes(${JSON.stringify(label)}))?.click();
+      })()`);
+      await sleep(250);
+    };
+    const setInputValue = async (selector, value) => {
+      await run(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return;
+        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        setter?.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await sleep(180);
+    };
 
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const tabs = [...document.querySelectorAll('[role="tab"]')];
-        tabs.find((t) => t.textContent?.includes("バックアップ設定"))?.click();
-      })()`,
+    // --- 1. Main 4 docs/images/*.png (2560x1640, 2x) ---
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), {
+      width: 1280,
+      height: 820,
+      scale: 2,
+      theme: "light",
     });
-    await new Promise((r) => setTimeout(r, 300));
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const triggers = [...document.querySelectorAll(".disclosure-trigger")];
-        triggers[0]?.click();
-      })()`,
-    });
-    await new Promise((r) => setTimeout(r, 400));
-    await capture("profiles.png");
+    await captureTo(outDir, "dashboard.png");
 
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        const tabs = [...document.querySelectorAll('[role="tab"]')];
-        tabs.find((t) => t.textContent?.includes("履歴・診断"))?.click();
-      })()`,
+    await clickTab("復元・比較");
+    await clickButton("過去の履歴を読み込む");
+    await sleep(250);
+    await run(`document.querySelector("tbody tr")?.click()`);
+    await sleep(300);
+    await captureTo(outDir, "restore.png");
+
+    await clickTab("バックアップ設定");
+    await run(`document.querySelector(".disclosure-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(outDir, "profiles.png");
+
+    await clickTab("履歴・診断");
+    await sleep(250);
+    await captureTo(outDir, "diagnostics.png");
+
+    // --- 2. Audit screenshots (1360x880, 1x) ---
+    const auditVp = { width: 1360, height: 880, scale: 1, theme: "light" };
+
+    // 01: Empty home
+    await loadPage(buildAppHtml(appVersion, { empty: true, theme: "light" }), auditVp);
+    await captureTo(auditDir, "01_home_empty.png");
+
+    // 02: Populated home (light)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await captureTo(auditDir, "02_home_populated.png");
+
+    // 03: Populated home (dark)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
+      ...auditVp,
+      theme: "dark",
     });
-    await new Promise((r) => setTimeout(r, 400));
-    await capture("diagnostics.png");
+    await captureTo(auditDir, "03_home_populated_dark.png");
+
+    // 04 & 05: Restore default & overwrite confirm dialog
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("復元・比較");
+    await clickButton("過去の履歴を読み込む");
+    await sleep(250);
+    await run(`document.querySelector("tbody tr")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "04_restore_default.png");
+
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("元の場所へ上書き復元"));
+      cb?.click();
+    })()`);
+    await sleep(200);
+    await clickButton("元の場所へ上書き復元");
+    await sleep(250);
+    await captureTo(auditDir, "05_restore_overwrite_dialog.png");
+
+    // 06, 07, 08: Profiles collapsed + retention popover, expanded editor, delete dialog
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await run(`document.querySelector(".dotted-trigger")?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "06_profiles_collapsed_retention_popover.png");
+
+    await run(`document.querySelector(".dotted-trigger")?.click()`);
+    await sleep(150);
+    await run(`document.querySelector(".disclosure-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "07_profiles_expanded_editor.png");
+
+    await clickButton("設定を削除");
+    await sleep(250);
+    await captureTo(auditDir, "08_profiles_delete_dialog.png");
+
+    // 09: Diagnostics filters open
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelector(".filters-trigger")?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "09_diagnostics_filters_open.png");
+
+    // 10-14 & 19: First-run wizard steps
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await sleep(250);
+    await clickButton("次へ");
+    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "10_wizard_step1_folders_help.png");
+    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await sleep(150);
+
+    await clickButton("次へ");
+    await setInputValue('input[placeholder*="~/Backups/kura/personal"]', "~/Documents/backup");
+    await sleep(200);
+    await captureTo(auditDir, "11_wizard_step2_dest_conflict.png");
+
+    await setInputValue('input[placeholder*="~/Backups/kura/personal"]', "~/Backups/kura/personal");
+    await clickButton("次へ");
+    await sleep(200);
+    await captureTo(auditDir, "12_wizard_step3_schedule.png");
+
+    await clickButton("次へ");
+    await run(`document.querySelector('[aria-label*="生成"]')?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "13_wizard_step4_pw_popover.png");
+
+    await run(`(() => {
+      [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("作成して入力"))?.click();
+    })()`);
+    await sleep(200);
+    await run(`document.querySelector('[aria-label*="表示"]')?.click()`);
+    await sleep(200);
+    await captureTo(auditDir, "19_wizard_step4_password_visible.png");
+
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("控えました"));
+      cb?.click();
+    })()`);
+    await sleep(150);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "14_wizard_step5_review.png");
+
+    // 15: Stress large inputs review
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await setInputValue(
+      'input[placeholder*="仕事用ドキュメント"]',
+      "研究開発・設計資料・年次会計アーカイブ（暗号化二重バックアップ構成 2026）"
+    );
+    await clickButton("次へ");
+    await setInputValue(
+      'textarea[placeholder*="~/Work"]',
+      "~/Work/2026-q4-architecture-specifications\n~/Notes/daily-engineering-logs\n~/Projects/kura/docs"
+    );
+    await clickButton("次へ");
+    await clickButton("次へ");
+    await clickButton("次へ");
+    await setInputValue('textarea[placeholder*="パスフレーズ"]', "correct-horse-battery-staple-2026-pqc");
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("控えました"));
+      cb?.click();
+    })()`);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "15_stress_large_inputs_review.png");
+
+    // 20: Connect existing repo step 2 (password)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("既存のバックアップを読み込む");
+    await sleep(250);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "20_connect_existing_step2_pw.png");
+
+    // 21: Wizard in dark mode
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
+      ...auditVp,
+      theme: "dark",
+    });
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "21_wizard_dark.png");
+
+    // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
+    const websiteHtml = buildWebsiteHtml();
+    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "light" });
+    await captureTo(auditDir, "16_website_desktop_light_hero.png");
+
+    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "dark" });
+    await captureTo(auditDir, "17_website_desktop_dark_hero.png");
+
+    await loadPage(websiteHtml, { width: 390, height: 844, scale: 2, mobile: true, theme: "light" });
+    await captureTo(auditDir, "18_website_mobile_light_hero.png");
 
     ws.close();
   } finally {
     chrome.kill();
-    await new Promise((r) => setTimeout(r, 300));
+    await sleep(300);
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     } catch {}
