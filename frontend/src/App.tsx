@@ -1292,7 +1292,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
         <section className="flex-col profile-detail-pane">
           {activeProfile ? (
-            <div className="card flex-col" style={{ marginBottom: 0 }}>
+            <div className="card flex-col profile-detail-card" style={{ marginBottom: 0 }}>
               <div className="row-between profile-detail-header">
                 <div className="row-compact">
                   <h3 style={{ margin: 0 }}>{activeProfile.name}</h3>
@@ -1619,7 +1619,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         <div className="grid-2" style={{ flexShrink: 0 }}>
           <div className="card" style={{ marginBottom: 0 }}>
             <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
-            {envRows.length > 0 && (
+            {envRows.length > 0 ? (
               <div className="table-scroll">
                 <table className="kv-table">
                   <tbody>
@@ -1632,11 +1632,20 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   </tbody>
                 </table>
               </div>
+            ) : store.serviceErrors.health ? (
+              <p className="field-hint" style={{ margin: 0 }}>
+                {ui(
+                  "動作環境情報を取得できませんでした。上の「再試行」から再取得してください。",
+                  "Unable to load environment health. Use Retry above to try again.",
+                )}
+              </p>
+            ) : (
+              <SkeletonLines />
             )}
           </div>
 
           <div className="card stack" style={{ marginBottom: 0 }}>
-            <span className="row-compact field-label-row">
+            <div className="row-compact field-label-row">
               <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
               <FieldHelp
                 buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
@@ -1647,7 +1656,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 )}
                 example="~/kura-diag.zip"
               />
-            </span>
+            </div>
             <LabeledField label={ui("保存先のファイルパス", "Output ZIP path")}>
               <Input
                 maxLength={INPUT_LIMITS.pathMaxLen}
@@ -1971,12 +1980,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               <PopoverContent className="update-popover">
                 <PopoverTitle>{optimisticUpdateStatus.release.version}</PopoverTitle>
                 {optimisticUpdateStatus.release.releaseNotes && (
-                  <div className="card-nested pre-box" style={{ margin: "8px 0", maxHeight: 160 }}>
+                  <div className="card-nested pre-box" style={{ maxHeight: 160 }}>
                     {optimisticUpdateStatus.release.releaseNotes}
                   </div>
                 )}
                 {store.updateProgress && (
-                  <div className="muted" data-testid="update-progress" style={{ margin: "8px 0" }}>
+                  <div className="muted" data-testid="update-progress">
                     {store.updateProgress.stage === "installing"
                       ? ui("インストールして再起動中...", "Installing and restarting...")
                       : ui(

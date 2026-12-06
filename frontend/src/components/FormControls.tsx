@@ -255,7 +255,7 @@ export function SettingSwitchRow(props: {
 }) {
   return (
     <label className="row-between setting-row">
-      <span className="stack" style={{ gap: 4 }}>
+      <span className="stack" style={{ gap: 4, minWidth: 0 }}>
         <span className="setting-row-title">{props.title}</span>
         <span className="setting-row-desc">{props.description}</span>
       </span>
@@ -639,7 +639,7 @@ export function PasswordField(props: {
                 </PopoverTrigger>
                 <PopoverContent
                   className="gen-popover"
-                  side="right"
+                  side="top"
                   align="start"
                   sideOffset={8}
                   collisionPadding={12}
@@ -647,7 +647,7 @@ export function PasswordField(props: {
                   <PopoverTitle>
                     {ui("パスワード生成設定", "Password generator settings")}
                   </PopoverTitle>
-                  <div className="stack" style={{ marginTop: 10, gap: 10 }}>
+                  <div className="stack" style={{ gap: 8 }}>
                     <div className="row-between">
                       <label htmlFor="pw-gen-length" style={{ fontSize: 13 }}>
                         {ui("文字数", "Length")}

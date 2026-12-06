@@ -441,6 +441,11 @@ async function main() {
       await sleep(120);
       await send("Page.setDocumentContent", { frameId, html });
       await sleep(750);
+      await send("Runtime.evaluate", {
+        expression: "document.fonts ? document.fonts.ready.then(() => true) : true",
+        awaitPromise: true,
+      });
+      await sleep(100);
     };
 
     const captureTo = async (dir, filename) => {
@@ -527,12 +532,17 @@ async function main() {
     await captureTo(auditDir, "04_restore_default.png");
 
     await run(`(() => {
+      const trigger = [...document.querySelectorAll('.disclosure-trigger')].find((el) => el.textContent?.includes("高度な復元オプション"));
+      trigger?.click();
+    })()`);
+    await sleep(250);
+    await run(`(() => {
       const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("元の場所へ上書き復元"));
       cb?.click();
     })()`);
-    await sleep(200);
-    await clickButton("元の場所へ上書き復元");
     await sleep(250);
+    await clickButton("元の場所へ上書き復元");
+    await sleep(300);
     await captureTo(auditDir, "05_restore_overwrite_dialog.png");
 
     // 06, 07, 08: Profiles collapsed + retention popover, expanded editor, delete dialog

@@ -72,12 +72,15 @@ function WizardDialog(props: {
   canNext: boolean;
   canFinish: boolean;
   onFinish: () => void;
+  compact?: boolean;
   children: ReactNode;
 }) {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogBackdrop />
-      <DialogContent className="wizard-content">
+      <DialogContent
+        className={props.compact ? "wizard-content wizard-content-compact" : "wizard-content"}
+      >
         <div className="stack wizard-header">
           <DialogTitle>{props.title}</DialogTitle>
           <DialogDescription>{props.description}</DialogDescription>
@@ -300,7 +303,7 @@ export function FirstRunWizardDialog(props: {
     [
       ui("除外パターン", "Exclusions"),
       excludePatterns.length > 0 ? excludePatterns.join("\n") : ui("指定なし", "None"),
-      true,
+      excludePatterns.length > 0,
     ],
     [
       ".gitignore",
@@ -314,7 +317,11 @@ export function FirstRunWizardDialog(props: {
     ],
     ...(destinationType === "local"
       ? ([
-          [ui("接続確認パス", "Mount check path"), mountPoint || ui("指定なし", "None"), true],
+          [
+            ui("接続確認パス", "Mount check path"),
+            mountPoint || ui("指定なし", "None"),
+            Boolean(mountPoint),
+          ],
         ] as const)
       : []),
     [ui("実行タイミング", "Schedule"), scheduleLabels[schedulePreset]],
@@ -774,6 +781,7 @@ export function ConnectExistingDialog(props: {
 
   return (
     <WizardDialog
+      compact
       open={props.open}
       onOpenChange={(open) => {
         if (!open) {

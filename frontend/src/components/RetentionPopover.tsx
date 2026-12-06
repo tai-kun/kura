@@ -88,7 +88,7 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
             <dt>{ui("月次（毎月）", "Monthly")}</dt>
             <dd>{ui(`${retention.keepMonthly} か月分`, `${retention.keepMonthly} months`)}</dd>
           </dl>
-          <p className="field-hint" style={{ marginTop: 8 }}>
+          <p className="field-hint">
             {ui(
               `最低 ${Math.max(1, retention.minKeepGuard)} 件の最新履歴は安全ガードで常に保護されます。`,
               `At least ${Math.max(1, retention.minKeepGuard)} latest snapshot is always protected.`,
