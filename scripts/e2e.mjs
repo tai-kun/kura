@@ -167,17 +167,22 @@ function connectWebSocket(wsUrl) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function waitForPageTarget(cdpPort) {
-  for (let i = 0; i < 40; i++) {
+async function waitForPageTarget(cdpPort, getStderr) {
+  for (let i = 0; i < 120; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
       const targets = await res.json();
       const page = targets.find((t) => t.type === "page");
       if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
     } catch {}
-    await sleep(120);
+    await sleep(200);
   }
-  throw new Error("Chromium CDP endpoint did not start in time.");
+  const diag = getStderr?.().trim();
+  throw new Error(
+    `Chromium CDP endpoint did not start in time.${diag ? `
+Chrome stderr:
+${diag}` : ""}`,
+  );
 }
 
 async function main() {
@@ -331,23 +336,32 @@ async function main() {
 
   const cdpPort = 19700 + Math.floor(Math.random() * 250);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kura-e2e-"));
+  const stderrChunks = [];
   const chrome = spawn(
     chromiumBin,
     [
-      "--headless",
+      "--headless=new",
       "--no-sandbox",
       "--disable-dev-shm-usage",
       "--disable-gpu",
+      "--disable-extensions",
+      "--disable-background-networking",
       "--no-first-run",
+      "--remote-debugging-address=127.0.0.1",
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${userDataDir}`,
       "about:blank",
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
+  chrome.stderr?.on("data", (chunk) => {
+    if (stderrChunks.length < 40) stderrChunks.push(chunk.toString("utf8"));
+  });
 
   try {
-    const ws = await connectWebSocket(await waitForPageTarget(cdpPort));
+    const ws = await connectWebSocket(
+      await waitForPageTarget(cdpPort, () => stderrChunks.join("")),
+    );
     let msgId = 0;
     const pending = new Map();
     const send = (method, params = {}) =>
