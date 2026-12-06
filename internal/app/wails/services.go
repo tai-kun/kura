@@ -10,6 +10,7 @@ import (
 
 	"github.com/tai-kun/kura/internal/adapter/engine"
 	"github.com/tai-kun/kura/internal/adapter/i18n"
+	"github.com/tai-kun/kura/internal/adapter/platform"
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -472,6 +473,10 @@ func isWithinDir(dir, candidate string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func (s *SystemService) GetPresetFolders(_ context.Context) []domain.PresetFolder {
+	return platform.ResolvePresetFolders()
 }
 
 func (s *SystemService) GetTranslations(ctx context.Context, lang string) map[string]string {

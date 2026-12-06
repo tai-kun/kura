@@ -6,6 +6,8 @@
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>kura</string>
+  <key>CFBundleIconFile</key>
+  <string>appicon</string>
   <key>CFBundleIdentifier</key>
   <string>app.kura.backup</string>
   <key>CFBundleInfoDictionaryVersion</key>

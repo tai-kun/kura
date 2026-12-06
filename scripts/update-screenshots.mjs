@@ -1,0 +1,672 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+
+const repoDir = path.resolve(import.meta.dirname, "..");
+const distDir = path.join(repoDir, "frontend", "dist");
+const websiteDir = path.join(repoDir, "website");
+const outDir = path.join(repoDir, "docs", "images");
+const auditDir = path.join(outDir, "audit");
+const jaLocale = JSON.parse(fs.readFileSync(path.join(repoDir, "locales", "ja.json"), "utf8"));
+const enLocale = JSON.parse(fs.readFileSync(path.join(repoDir, "locales", "en.json"), "utf8"));
+
+function detectAppVersion() {
+  if (process.env.KURA_VERSION) {
+    return process.env.KURA_VERSION.trim();
+  }
+  try {
+    return execFileSync("git", ["describe", "--tags", "--abbrev=0"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "0.2.1";
+  }
+}
+
+function findChromiumBinary() {
+  const candidates = [
+    process.env.KURA_CHROMIUM_BIN,
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  ].filter(Boolean);
+
+  for (const bin of candidates) {
+    if (bin.includes("/") && fs.existsSync(bin)) {
+      return bin;
+    }
+    try {
+      execFileSync("which", [bin], { stdio: "ignore" });
+      return bin;
+    } catch {
+      continue;
+    }
+  }
+  throw new Error(
+    "Chromium or Google Chrome was not found in PATH. Set KURA_CHROMIUM_BIN or install chromium."
+  );
+}
+
+function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
+  const assetsDir = path.join(distDir, "assets");
+  if (!fs.existsSync(assetsDir)) {
+    throw new Error("frontend/dist/assets not found. Run 'mise run build:frontend' first.");
+  }
+  const files = fs.readdirSync(assetsDir);
+  const cssFile = files.find((f) => f.startsWith("index-") && f.endsWith(".css"));
+  const jsFile = files.find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  if (!cssFile || !jsFile) {
+    throw new Error("Built frontend index CSS/JS bundles not found in frontend/dist/assets.");
+  }
+
+  let css = fs.readFileSync(path.join(assetsDir, cssFile), "utf8");
+  css = css.replace(/url\(\/assets\/([^)]+\.woff2)\)/g, (match, fname) => {
+    const fontPath = path.join(assetsDir, fname);
+    if (!fs.existsSync(fontPath)) {
+      return match;
+    }
+    return `url(data:font/woff2;base64,${fs.readFileSync(fontPath).toString("base64")})`;
+  });
+  const js = fs.readFileSync(path.join(assetsDir, jsFile), "utf8");
+
+  const mockWails = `(() => {
+    try {
+      window.localStorage.setItem("kura:lang", "ja");
+      window.localStorage.setItem("kura:theme:v1", ${JSON.stringify(theme)});
+    } catch {}
+    const DEMO_EMPTY = ${JSON.stringify(empty)};
+    const DEMO_VERSION = ${JSON.stringify(appVersion)};
+    const DEMO_JA = ${JSON.stringify(jaLocale)};
+    const DEMO_EN = ${JSON.stringify(enLocale)};
+    const DEMO_PROFILES = DEMO_EMPTY ? [] : [
+      {
+        id: "work-docs",
+        name: "仕事用ドキュメント",
+        enabled: true,
+        embedConfigInRepo: true,
+        targets: [
+          {
+            id: "local-ssd",
+            type: "local",
+            primary: true,
+            mode: "read_write",
+            enabled: true,
+            schedule: "*-*-* 03:00:00",
+            passwordKeyringKey: "kura:profile:work-docs:local-ssd",
+            options: { repo_path: "~/Backups/kura/work-docs", mount_point: "", marker_file: ".kura-target" },
+            selection: {
+              paths: ["~/Documents", "~/Projects/kura"],
+              respectGitignore: true,
+              includeGitDir: true,
+              useGlobalGitignore: false,
+              include: ["**/.env", "**/.env.local"],
+              exclude: ["**/node_modules/", "**/*.tmp", "**/target/"],
+            },
+            retention: { groupBy: "tags", keepLast: 5, keepDaily: 14, keepWeekly: 8, keepMonthly: 12, minKeepGuard: 1 },
+            maintenance: { pruneSchedule: "Sun *-*-* 03:00:00", checkSchedule: "*-*-01 04:00:00", checkReadDataSubset: "10%" },
+            recovery: { autoUnlockStaleMinutes: 30, retryMaxAttempts: 4, retryInitialDelaySec: 5, uploadLimitKiB: 0 },
+          },
+          {
+            id: "gdrive-work",
+            type: "gdrive",
+            primary: false,
+            mode: "read_write",
+            enabled: true,
+            schedule: "*-*-* 04:00:00",
+            passwordKeyringKey: "kura:profile:work-docs:gdrive-work",
+            inheritSelection: true,
+            inheritRetention: true,
+            options: { rclone_remote: "kura-gdrive", repo_subpath: "KuraBackups/work-docs", custom_client_id_enabled: false },
+            selection: { paths: [], respectGitignore: true, includeGitDir: true, useGlobalGitignore: false, include: [], exclude: [] },
+            retention: { groupBy: "tags", keepLast: 3, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, minKeepGuard: 1 },
+            maintenance: { pruneSchedule: "Sun *-*-* 04:00:00", checkSchedule: "*-*-15 04:30:00", checkReadDataSubset: "5%" },
+            recovery: { autoUnlockStaleMinutes: 30, retryMaxAttempts: 5, retryInitialDelaySec: 10, uploadLimitKiB: 4096 },
+          },
+        ],
+      },
+      {
+        id: "photo-library",
+        name: "写真ライブラリ",
+        enabled: true,
+        embedConfigInRepo: true,
+        targets: [
+          {
+            id: "local-hdd",
+            type: "local",
+            primary: true,
+            mode: "read_write",
+            enabled: true,
+            schedule: "Sun *-*-* 02:30:00",
+            passwordKeyringKey: "kura:profile:photo-library:local-hdd",
+            options: { repo_path: "/mnt/backup/kura/photos", mount_point: "/mnt/backup", marker_file: ".kura-target" },
+            selection: {
+              paths: ["~/Pictures"],
+              respectGitignore: true,
+              includeGitDir: false,
+              useGlobalGitignore: false,
+              include: [],
+              exclude: ["**/*.tmp"],
+            },
+            retention: { groupBy: "tags", keepLast: 5, keepDaily: 14, keepWeekly: 8, keepMonthly: 12, minKeepGuard: 1 },
+            maintenance: { pruneSchedule: "Sun *-*-* 03:00:00", checkSchedule: "*-*-01 04:00:00", checkReadDataSubset: "10%" },
+            recovery: { autoUnlockStaleMinutes: 30, retryMaxAttempts: 4, retryInitialDelaySec: 5, uploadLimitKiB: 0 },
+          },
+          {
+            id: "gdrive-photo",
+            type: "gdrive",
+            primary: false,
+            mode: "restore_only",
+            enabled: true,
+            schedule: "",
+            passwordKeyringKey: "kura:profile:photo-library:gdrive-photo",
+            inheritSelection: true,
+            inheritRetention: true,
+            options: { rclone_remote: "kura-gdrive", repo_subpath: "KuraBackups/photos", custom_client_id_enabled: false },
+            selection: { paths: [], respectGitignore: true, includeGitDir: false, useGlobalGitignore: false, include: [], exclude: [] },
+            retention: { groupBy: "tags", keepLast: 3, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, minKeepGuard: 1 },
+            maintenance: { pruneSchedule: "Sun *-*-* 04:00:00", checkSchedule: "*-*-15 04:30:00", checkReadDataSubset: "5%" },
+            recovery: { autoUnlockStaleMinutes: 30, retryMaxAttempts: 5, retryInitialDelaySec: 10, uploadLimitKiB: 4096 },
+          },
+        ],
+      },
+    ];
+    const DEMO_RUNS = DEMO_EMPTY ? [] : [
+      { id: "r1", profileId: "work-docs", targetId: "local-ssd", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T03:00:00+09:00", finishedAt: "2026-12-04T03:01:12+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
+      { id: "r2", profileId: "work-docs", targetId: "gdrive-work", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T04:00:00+09:00", finishedAt: "2026-12-04T04:02:05+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
+      { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1 },
+      { id: "r4", profileId: "work-docs", targetId: "local-ssd", operation: "check", triggerSource: "schedule", status: "success", startedAt: "2026-11-28T05:00:00+09:00", finishedAt: "2026-11-28T05:02:18+09:00", filesNew: 0, filesChanged: 0, filesUnmodified: 0, bytesAdded: 0, bytesProcessed: 0, skippedCount: 0 },
+    ];
+    const DEMO_SNAPSHOTS = [
+      { id: "8f2a91c4abcdef12", shortId: "8f2a91c4", time: "2026-12-04T03:00:00+09:00", hostname: "thinkpad-trixie", username: "tai", paths: ["~/Documents", "~/Projects/kura"], tags: ["kura"], size: 4294967296 },
+      { id: "5d91b7e0abcdef12", shortId: "5d91b7e0", time: "2026-12-03T03:00:00+09:00", hostname: "thinkpad-trixie", username: "tai", paths: ["~/Documents", "~/Projects/kura"], tags: ["kura"], size: 4246732800 },
+      { id: "2a74c0f8abcdef12", shortId: "2a74c0f8", time: "2026-12-02T03:00:00+09:00", hostname: "thinkpad-trixie", username: "tai", paths: ["~/Documents", "~/Projects/kura"], tags: ["kura"], size: 4187593114 },
+    ];
+    const DEMO_FILES = [
+      { path: "~/Documents/architecture-notes.md", type: "file", size: 24576, mtime: "2026-12-04T02:10:00+09:00" },
+      { path: "~/Documents/2026-tax-receipts.pdf", type: "file", size: 1887437, mtime: "2026-12-03T18:20:00+09:00" },
+      { path: "~/Documents/ssh-keys-backup.age", type: "file", size: 4096, mtime: "2026-11-29T10:05:00+09:00" },
+      { path: "~/Projects/kura/docs/spec.md", type: "file", size: 42291, mtime: "2026-12-04T01:40:00+09:00" },
+      { path: "~/Projects/kura/config.toml", type: "file", size: 2150, mtime: "2026-12-04T01:30:00+09:00" },
+    ];
+    window.wails = {
+      Call: {
+        ByName: async (method, ...args) => {
+          const short = method.split(".").slice(-2).join(".");
+          switch (short) {
+            case "ProfileService.ListProfiles": return DEMO_PROFILES;
+            case "BackupService.ListRuns": return DEMO_RUNS;
+            case "RestoreService.ListActiveMounts":
+              return DEMO_EMPTY ? [] : [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
+            case "RestoreService.ListSnapshots": return DEMO_SNAPSHOTS;
+            case "RestoreService.ListFiles": return DEMO_FILES;
+            case "SystemService.HealthCheck":
+              return {
+                healthy: true, os: "linux", arch: "amd64", appVersion: DEMO_VERSION,
+                restic: { available: true, path: "/usr/bin/restic", version: "restic 0.17.3 compiled with go1.25.0" },
+                rclone: { available: true, path: "/usr/bin/rclone", version: "rclone v1.69.1", goVersion: "go1.25.0", pqTlsReady: true, configPath: "~/.config/kura/rclone.conf" },
+                fuse: { supported: true, available: true, binary: "fusermount3" },
+                schedulerOk: true, schedulerNote: "systemd --user (active)", checkedAt: "2026-12-04T09:00:00+09:00",
+              };
+            case "SystemService.GetTranslations":
+              return args[0] === "en" ? DEMO_EN : DEMO_JA;
+            case "UpdateService.GetUpdateStatus":
+              return { currentVersion: DEMO_VERSION, available: false, skipped: false, checkEnabled: true, installMode: "user_binary" };
+            default:
+              return null;
+          }
+        },
+      },
+      Events: { On: () => () => {} },
+    };
+  })();`;
+
+  return `<!doctype html>
+<html lang="ja" data-theme="${theme}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kura</title>
+  <style>${css}</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>${mockWails}</script>
+  <script type="module">${js}</script>
+</body>
+</html>`;
+}
+
+function buildWebsiteHtml() {
+  let html = fs.readFileSync(path.join(websiteDir, "index.html"), "utf8");
+  html = html.replace(/<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i, "");
+  const css = fs.readFileSync(path.join(websiteDir, "styles.css"), "utf8");
+  const js = fs.readFileSync(path.join(websiteDir, "main.js"), "utf8");
+  html = html.replace(/<link[^>]*href=["']\.\/styles\.css["'][^>]*>/i, `<style>${css}</style>`);
+  html = html.replace(/<script[^>]*src=["']\.\/main\.js["'][^>]*><\/script>/i, `<script>${js}</script>`);
+  html = html.replace(/\.\/images\/([a-zA-Z0-9_.-]+\.(?:png|webp|jpg|svg))/g, (match, fname) => {
+    const imgPath = path.join(outDir, fname);
+    if (!fs.existsSync(imgPath)) {
+      return match;
+    }
+    const ext = path.extname(fname).slice(1);
+    return `data:image/${ext};base64,${fs.readFileSync(imgPath).toString("base64")}`;
+  });
+  return html;
+}
+
+function connectWebSocket(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(wsUrl);
+    const socket = net.connect(Number(url.port), url.hostname);
+    const key = crypto.randomBytes(16).toString("base64");
+    let upgraded = false;
+    let buffer = Buffer.alloc(0);
+    const listeners = [];
+
+    socket.on("connect", () => {
+      socket.write(
+        `GET ${url.pathname}${url.search} HTTP/1.1\r\n` +
+          `Host: ${url.host}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${key}\r\n` +
+          `Sec-WebSocket-Version: 13\r\n\r\n`
+      );
+    });
+    socket.on("error", reject);
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!upgraded) {
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd === -1) {
+          return;
+        }
+        upgraded = true;
+        buffer = buffer.subarray(headerEnd + 4);
+        resolve({
+          send(text) {
+            const payload = Buffer.from(text, "utf8");
+            const mask = crypto.randomBytes(4);
+            let header;
+            if (payload.length < 126) {
+              header = Buffer.from([0x81, 0x80 | payload.length]);
+            } else if (payload.length < 65536) {
+              header = Buffer.alloc(4);
+              header[0] = 0x81;
+              header[1] = 0x80 | 126;
+              header.writeUInt16BE(payload.length, 2);
+            } else {
+              header = Buffer.alloc(10);
+              header[0] = 0x81;
+              header[1] = 0x80 | 127;
+              header.writeBigUInt64BE(BigInt(payload.length), 2);
+            }
+            const masked = Buffer.alloc(payload.length);
+            for (let i = 0; i < payload.length; i++) {
+              masked[i] = payload[i] ^ mask[i & 3];
+            }
+            socket.write(Buffer.concat([header, mask, masked]));
+          },
+          onMessage(fn) {
+            listeners.push(fn);
+          },
+          close() {
+            socket.end();
+          },
+        });
+      }
+
+      while (buffer.length >= 2) {
+        const opcode = buffer[0] & 0x0f;
+        let len = buffer[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buffer.length < 4) {
+            return;
+          }
+          len = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buffer.length < 10) {
+            return;
+          }
+          len = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buffer.length < offset + len) {
+          return;
+        }
+        const payload = buffer.subarray(offset, offset + len);
+        buffer = buffer.subarray(offset + len);
+        if (opcode === 1) {
+          const text = payload.toString("utf8");
+          for (const fn of listeners) {
+            fn(text);
+          }
+        }
+      }
+    });
+  });
+}
+
+async function waitForPageTarget(cdpPort) {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
+      const targets = await res.json();
+      const page = targets.find((t) => t.type === "page");
+      if (page?.webSocketDebuggerUrl) {
+        return page.webSocketDebuggerUrl;
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("Chromium CDP endpoint did not start in time.");
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  const chromiumBin = findChromiumBinary();
+  const appVersion = detectAppVersion();
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(auditDir, { recursive: true });
+
+  const cdpPort = 19220 + Math.floor(Math.random() * 500);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kura-screenshots-"));
+  const chrome = spawn(
+    chromiumBin,
+    [
+      "--headless",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--no-first-run",
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
+    { stdio: "ignore" }
+  );
+
+  try {
+    const ws = await connectWebSocket(await waitForPageTarget(cdpPort));
+    let msgId = 0;
+    const pending = new Map();
+    ws.onMessage((text) => {
+      const msg = JSON.parse(text);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) {
+          reject(new Error(msg.error.message));
+        } else {
+          resolve(msg.result);
+        }
+      }
+    });
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = ++msgId;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+    const run = (expr) => send("Runtime.evaluate", { expression: expr });
+
+    await send("Page.enable");
+    await send("Runtime.enable");
+    await send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
+    const { frameTree } = await send("Page.getFrameTree");
+    const frameId = frameTree.frame.id;
+
+    const loadPage = async (html, { width, height, scale = 1, mobile = false, theme = "light" }) => {
+      await send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: scale,
+        mobile,
+      });
+      await send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value: theme }],
+      });
+      await send("Page.navigate", { url: "about:blank" });
+      await sleep(120);
+      await send("Page.setDocumentContent", { frameId, html });
+      await sleep(750);
+    };
+
+    const captureTo = async (dir, filename) => {
+      const result = await send("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(dir, filename), Buffer.from(result.data, "base64"));
+      console.log(`Updated ${path.relative(repoDir, path.join(dir, filename))}`);
+    };
+
+    const clickTab = async (label) => {
+      await run(`(() => {
+        [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.includes(${JSON.stringify(label)}))?.click();
+      })()`);
+      await sleep(250);
+    };
+    const clickButton = async (label) => {
+      await run(`(() => {
+        [...document.querySelectorAll('button')].find((b) => !b.disabled && b.textContent?.includes(${JSON.stringify(label)}))?.click();
+      })()`);
+      await sleep(250);
+    };
+    const setInputValue = async (selector, value) => {
+      await run(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return;
+        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        setter?.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await sleep(180);
+    };
+
+    // --- 1. Main 4 docs/images/*.png (2560x1640, 2x) ---
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), {
+      width: 1280,
+      height: 820,
+      scale: 2,
+      theme: "light",
+    });
+    await captureTo(outDir, "dashboard.png");
+
+    await clickTab("復元・比較");
+    await clickButton("過去の履歴を読み込む");
+    await sleep(250);
+    await run(`document.querySelector("tbody tr")?.click()`);
+    await sleep(300);
+    await captureTo(outDir, "restore.png");
+
+    await clickTab("バックアップ設定");
+    await run(`document.querySelector(".disclosure-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(outDir, "profiles.png");
+
+    await clickTab("履歴・診断");
+    await sleep(250);
+    await captureTo(outDir, "diagnostics.png");
+
+    // --- 2. Audit screenshots (1360x880, 1x) ---
+    const auditVp = { width: 1360, height: 880, scale: 1, theme: "light" };
+
+    // 01: Empty home
+    await loadPage(buildAppHtml(appVersion, { empty: true, theme: "light" }), auditVp);
+    await captureTo(auditDir, "01_home_empty.png");
+
+    // 02: Populated home (light)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await captureTo(auditDir, "02_home_populated.png");
+
+    // 03: Populated home (dark)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
+      ...auditVp,
+      theme: "dark",
+    });
+    await captureTo(auditDir, "03_home_populated_dark.png");
+
+    // 04 & 05: Restore default & overwrite confirm dialog
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("復元・比較");
+    await clickButton("過去の履歴を読み込む");
+    await sleep(250);
+    await run(`document.querySelector("tbody tr")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "04_restore_default.png");
+
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("元の場所へ上書き復元"));
+      cb?.click();
+    })()`);
+    await sleep(200);
+    await clickButton("元の場所へ上書き復元");
+    await sleep(250);
+    await captureTo(auditDir, "05_restore_overwrite_dialog.png");
+
+    // 06, 07, 08: Profiles collapsed + retention popover, expanded editor, delete dialog
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await run(`document.querySelector(".dotted-trigger")?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "06_profiles_collapsed_retention_popover.png");
+
+    await run(`document.querySelector(".dotted-trigger")?.click()`);
+    await sleep(150);
+    await run(`document.querySelector(".disclosure-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "07_profiles_expanded_editor.png");
+
+    await clickButton("設定を削除");
+    await sleep(250);
+    await captureTo(auditDir, "08_profiles_delete_dialog.png");
+
+    // 09: Diagnostics filters open
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelector(".filters-trigger")?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "09_diagnostics_filters_open.png");
+
+    // 10-14 & 19: First-run wizard steps
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await sleep(250);
+    await clickButton("次へ");
+    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "10_wizard_step1_folders_help.png");
+    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await sleep(150);
+
+    await clickButton("次へ");
+    await setInputValue('input[placeholder*="~/Backups/kura/personal"]', "~/Documents/backup");
+    await sleep(200);
+    await captureTo(auditDir, "11_wizard_step2_dest_conflict.png");
+
+    await setInputValue('input[placeholder*="~/Backups/kura/personal"]', "~/Backups/kura/personal");
+    await clickButton("次へ");
+    await sleep(200);
+    await captureTo(auditDir, "12_wizard_step3_schedule.png");
+
+    await clickButton("次へ");
+    await run(`document.querySelector('[role="dialog"] [aria-label="パスワード生成設定"]')?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "13_wizard_step4_pw_popover.png");
+
+    await run(`(() => {
+      [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("この条件で生成"))?.click();
+    })()`);
+    await sleep(200);
+    await run(`document.querySelector('[role="dialog"] [aria-label="パスワードを表示"]')?.click()`);
+    await sleep(200);
+    await captureTo(auditDir, "19_wizard_step4_password_visible.png");
+
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("控えました"));
+      cb?.click();
+    })()`);
+    await sleep(150);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "14_wizard_step5_review.png");
+
+    // 15: Stress large inputs review
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await setInputValue(
+      'input[placeholder*="仕事用ドキュメント"]',
+      "研究開発・設計資料・年次会計アーカイブ（暗号化二重バックアップ構成 2026）"
+    );
+    await clickButton("次へ");
+    await setInputValue(
+      'textarea[placeholder*="~/Work"]',
+      "~/Work/2026-q4-architecture-specifications\n~/Notes/daily-engineering-logs\n~/Projects/kura/docs"
+    );
+    await clickButton("次へ");
+    await clickButton("次へ");
+    await clickButton("次へ");
+    await setInputValue('[role="dialog"] [aria-label="暗号化パスワード"]', "correct-horse-battery-staple-2026-pqc");
+    await run(`(() => {
+      const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("控えました"));
+      cb?.click();
+    })()`);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "15_stress_large_inputs_review.png");
+
+    // 20: Connect existing repo step 2 (password)
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await clickButton("既存のバックアップを読み込む");
+    await sleep(250);
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "20_connect_existing_step2_pw.png");
+
+    // 21: Wizard in dark mode
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
+      ...auditVp,
+      theme: "dark",
+    });
+    await clickTab("バックアップ設定");
+    await clickButton("バックアップの設定");
+    await clickButton("次へ");
+    await sleep(250);
+    await captureTo(auditDir, "21_wizard_dark.png");
+
+    // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
+    const websiteHtml = buildWebsiteHtml();
+    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "light" });
+    await captureTo(auditDir, "16_website_desktop_light_hero.png");
+
+    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "dark" });
+    await captureTo(auditDir, "17_website_desktop_dark_hero.png");
+
+    await loadPage(websiteHtml, { width: 390, height: 844, scale: 2, mobile: true, theme: "light" });
+    await captureTo(auditDir, "18_website_mobile_light_hero.png");
+
+    ws.close();
+  } finally {
+    chrome.kill();
+    await sleep(300);
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+await main();

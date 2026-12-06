@@ -169,6 +169,11 @@ export interface FuseStatus {
   binary?: string;
 }
 
+export interface PresetFolder {
+  id: string;
+  path: string;
+}
+
 export interface EnvHealth {
   healthy: boolean;
   os: string;

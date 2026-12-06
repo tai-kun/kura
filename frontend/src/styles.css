@@ -314,6 +314,30 @@ code,
   gap: 12px;
 }
 
+.status-version {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.status-repo-link {
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.status-repo-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.status-repo-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .status-indicator {
   display: inline-flex;
   align-items: center;
@@ -1098,9 +1122,9 @@ td {
 .wizard-content {
   width: 760px;
   max-width: 94vw;
-  height: min(620px, 88vh);
-  min-height: min(560px, 88vh);
-  max-height: min(620px, 88vh);
+  height: auto;
+  min-height: min(440px, 84vh);
+  max-height: min(1280px, 94vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1902,7 +1926,7 @@ h3,
 .wizard-content {
   height: auto;
   min-height: min(440px, 84vh);
-  max-height: min(640px, 88vh);
+  max-height: min(1280px, 94vh);
   gap: 0;
 }
 

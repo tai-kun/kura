@@ -4,6 +4,7 @@ package wailsapp
 
 import (
 	"context"
+	_ "embed"
 	"io/fs"
 	"net/http"
 	"sync"
@@ -15,6 +16,9 @@ import (
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 )
+
+//go:embed assets/appicon.png
+var appIconPNG []byte
 
 func init() {
 	application.RegisterEvent[domain.Progress]("backup:progress")
@@ -98,9 +102,16 @@ func RunGUI(
 	onStartup func(context.Context),
 	onShutdown func(),
 ) error {
+	ensureLinuxDesktopIcon(appIconPNG)
+
 	app := application.New(application.Options{
 		Name:        "Kura",
 		Description: "Local-first encrypted desktop backup",
+		Icon:        appIconPNG,
+		Linux: application.LinuxOptions{
+			ApplicationID: "app.kura.backup",
+			ProgramName:   "app.kura.backup",
+		},
 		Services: []application.Service{
 			application.NewService(services.Profile),
 			application.NewService(services.Backup),

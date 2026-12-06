@@ -37,23 +37,25 @@ func (p *LocalProvider) Capabilities() port.DestinationCapabilities {
 }
 
 func (p *LocalProvider) ValidateOptions(opts map[string]any) error {
-	repoPath := strings.TrimSpace(stringOpt(opts, "repo_path"))
-	if repoPath == "" {
+	rawRepoPath := strings.TrimSpace(stringOpt(opts, "repo_path"))
+	if rawRepoPath == "" {
 		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
 			"field":  "options.repo_path",
 			"reason": "repo_path is required for local destination",
 		})
 	}
-	if hasControlChar(repoPath) || hasResticScheme(repoPath) || !filepath.IsAbs(repoPath) {
+	repoPath, err := domain.ExpandHomePath(rawRepoPath)
+	if err != nil || hasControlChar(repoPath) || hasResticScheme(repoPath) || !filepath.IsAbs(repoPath) {
 		return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
 			"field":  "options.repo_path",
 			"reason": "repo_path must be an absolute local filesystem path without URI scheme",
 		})
 	}
 
-	mountPoint := strings.TrimSpace(stringOpt(opts, "mount_point"))
-	if mountPoint != "" {
-		if hasControlChar(mountPoint) || !filepath.IsAbs(mountPoint) || isRootMountPoint(mountPoint) {
+	rawMountPoint := strings.TrimSpace(stringOpt(opts, "mount_point"))
+	if rawMountPoint != "" {
+		mountPoint, err := domain.ExpandHomePath(rawMountPoint)
+		if err != nil || hasControlChar(mountPoint) || !filepath.IsAbs(mountPoint) || isRootMountPoint(mountPoint) {
 			return domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{
 				"field":  "options.mount_point",
 				"reason": "mount_point must be a non-root absolute path",
@@ -83,10 +85,14 @@ func (p *LocalProvider) Preflight(ctx context.Context, target domain.TargetConfi
 	if err := p.ValidateOptions(target.Options); err != nil {
 		return err
 	}
-	mountPoint := strings.TrimSpace(stringOpt(target.Options, "mount_point"))
+	rawMountPoint := strings.TrimSpace(stringOpt(target.Options, "mount_point"))
 	markerFile := strings.TrimSpace(stringOpt(target.Options, "marker_file"))
-	if mountPoint == "" {
+	if rawMountPoint == "" {
 		return nil
+	}
+	mountPoint, err := domain.ExpandHomePath(rawMountPoint)
+	if err != nil {
+		return domain.WrapCodedError(domain.ErrCodeInvalidConfig, err, map[string]any{"field": "options.mount_point"})
 	}
 	// Fail-closed: if a mount_point guard is configured, never allow writes without an active MountChecker.
 	if p.mountChecker == nil {
@@ -99,7 +105,11 @@ func (p *LocalProvider) ResolveRepo(_ context.Context, target domain.TargetConfi
 	if err := p.ValidateOptions(target.Options); err != nil {
 		return port.RepoSpec{}, err
 	}
-	repoPath := filepath.Clean(strings.TrimSpace(stringOpt(target.Options, "repo_path")))
+	expandedRepo, err := domain.ExpandHomePath(stringOpt(target.Options, "repo_path"))
+	if err != nil {
+		return port.RepoSpec{}, domain.WrapCodedError(domain.ErrCodeInvalidConfig, err, map[string]any{"field": "options.repo_path"})
+	}
+	repoPath := filepath.Clean(expandedRepo)
 	return port.RepoSpec{
 		URI: repoPath,
 		Env: map[string]string{},

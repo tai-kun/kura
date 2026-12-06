@@ -164,3 +164,31 @@ func TestLocalProvider_RejectsRootMountPoint(t *testing.T) {
 		t.Fatalf("expected invalid config for root mount_point, got %v", err)
 	}
 }
+
+func TestLocalProvider_ExpandsLeadingTilde(t *testing.T) {
+	// Arrange
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	local := NewLocalProvider(stubMountChecker{})
+	target := domain.TargetConfig{
+		ID:      "local-home",
+		Type:    "local",
+		Options: map[string]any{"repo_path": "~/Backups/kura/personal"},
+	}
+
+	// Act
+	spec, err := local.ResolveRepo(context.Background(), target)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected tilde repo_path to validate and resolve, got %v", err)
+	}
+	want := filepath.Join(fakeHome, "Backups", "kura", "personal")
+	if spec.URI != want {
+		t.Fatalf("expected resolved URI %q, got %q", want, spec.URI)
+	}
+	if _, err := os.Stat(fakeHome); err != nil {
+		t.Fatalf("unexpected temp home stat error: %v", err)
+	}
+}

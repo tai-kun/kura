@@ -5,6 +5,7 @@ import type {
   DiffEntry,
   DryRunScanResult,
   EnvHealth,
+  PresetFolder,
   FileEntry,
   ForgetResult,
   ImportPreview,
@@ -100,6 +101,14 @@ export const embeddedCatalogs: Record<Language, Record<string, string>> = {
 
 let fallbackProfiles: Array<Profile> = [];
 let fallbackRuns: Array<RunRecord> = [];
+export const DEFAULT_PRESET_FOLDERS: Array<PresetFolder> = [
+  { id: "docs", path: "~/Documents" },
+  { id: "pics", path: "~/Pictures" },
+  { id: "desk", path: "~/Desktop" },
+  { id: "dl", path: "~/Downloads" },
+  { id: "proj", path: "~/Projects" },
+];
+
 let fallbackMounts: Array<ActiveMount> = [];
 let fallbackUpdate: UpdateStatus = {
   currentVersion: "0.1.0",
@@ -340,6 +349,10 @@ export const kuraApi = {
         [outPath, anonymizePaths],
         () => undefined,
       ),
+    getPresetFolders: () =>
+      callGo<Array<PresetFolder>>("SystemService", "GetPresetFolders", [], () => [
+        ...DEFAULT_PRESET_FOLDERS,
+      ]),
     getTranslations: (lang: Language) =>
       callGo<Record<string, string>>(
         "SystemService",
@@ -443,7 +456,7 @@ export function createSecondaryTarget(
     inheritSelection: true,
     inheritRetention: true,
     options: {
-      repo_path: `/var/backups/kura/${profileId}`,
+      repo_path: `~/Backups/kura/${profileId}`,
       mount_point: "",
       marker_file: ".kura-target",
     },

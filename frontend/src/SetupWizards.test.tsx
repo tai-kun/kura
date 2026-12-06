@@ -81,7 +81,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     const [profile, password] = onComplete.mock.calls[0];
     expect(profile.id).toBe("default");
     expect(profile.name).toBe("大切なファイル");
-    expect(profile.targets[0]?.selection.paths).toContain("/home/user/Documents");
+    expect(profile.targets[0]?.selection.paths).toContain("~/Documents");
     expect(profile.targets[0]?.selection.exclude).toEqual(["*.tmp", "**/*.log"]);
     expect(profile.targets[0]?.selection.respectGitignore).toBe(true);
     expect(profile.targets[0]?.schedule).toBe("daily");
@@ -239,8 +239,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
-    const destInput = screen.getByPlaceholderText("例：/var/backups/kura/personal");
-    fireEvent.change(destInput, { target: { value: "/home/user/Documents/backup" } });
+    const destInput = screen.getByPlaceholderText("例：~/Backups/kura/personal");
+    fireEvent.change(destInput, { target: { value: "~/Documents/backup" } });
 
     // Assert
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -319,6 +319,47 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(screen.getByRole("button", { name: /次へ/ }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("uses OS-detected presetFolders for folder choices and default selection", () => {
+    // Arrange
+    const onComplete = vi.fn();
+    render(
+      <FirstRunWizardDialog
+        open
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        presetFolders={[
+          { id: "docs", path: "~/OneDrive/Documents" },
+          { id: "pics", path: "~/ピクチャ" },
+          { id: "desk", path: String.raw`D:\Desktop` },
+        ]}
+        onComplete={onComplete}
+      />,
+    );
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    expect(screen.getByText("~/OneDrive/Documents")).toBeTruthy();
+    expect(screen.getByText("~/ピクチャ")).toBeTruthy();
+    expect(screen.getByText(String.raw`D:\Desktop`)).toBeTruthy();
+    expect(screen.getByText("~/Downloads")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.change(screen.getByLabelText("暗号化パスワード"), {
+      target: { value: "detected-presets-passphrase" },
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
+
+    // Assert
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    const [profile] = onComplete.mock.calls[0];
+    expect(profile.targets[0]?.selection.paths).toEqual(["~/OneDrive/Documents"]);
+  });
+
   it("emits backend-compatible repo_path and uses secure password input in ConnectExistingDialog", () => {
     // Arrange
     const onComplete = vi.fn();
@@ -349,7 +390,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
     const [id, _name, target, submittedPassword] = onComplete.mock.calls[0];
     expect(id).toBe("migrated");
-    expect(target.options).toEqual({ repo_path: "/mnt/backup/kura/old" });
+    expect(target.options).toEqual({ repo_path: "~/Backups/kura/old" });
     expect(submittedPassword).toBe("existing-secret-passphrase");
   });
 });
