@@ -203,6 +203,46 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
           switch (short) {
             case "ProfileService.ListProfiles": return DEMO_PROFILES;
             case "BackupService.ListRuns": return DEMO_RUNS;
+            case "BackupService.RunNow":
+            case "BackupService.RunNowWithKey": {
+              const [profileId, targetId] = args;
+              if (targetId === "gdrive-work") {
+                return {
+                  id: "r-demo-warn",
+                  profileId: profileId || "work-docs",
+                  targetId: "gdrive-work",
+                  operation: "backup",
+                  triggerSource: "manual",
+                  status: "warning",
+                  startedAt: "2026-12-06T18:10:00+09:00",
+                  finishedAt: "2026-12-06T18:14:00+09:00",
+                  filesNew: 5,
+                  filesChanged: 2,
+                  filesUnmodified: 1240,
+                  bytesAdded: 18432000,
+                  bytesProcessed: 4294967296,
+                  skippedCount: 0,
+                  errorCode: "error.lock.too_fresh",
+                  errorParams: { age_minutes: 4, threshold_minutes: 30 },
+                };
+              }
+              return {
+                id: "r-demo-ok",
+                profileId: profileId || "work-docs",
+                targetId: targetId || "local-ssd",
+                operation: "backup",
+                triggerSource: "manual",
+                status: "success",
+                startedAt: "2026-12-06T18:08:00+09:00",
+                finishedAt: "2026-12-06T18:09:12+09:00",
+                filesNew: 12,
+                filesChanged: 4,
+                filesUnmodified: 1240,
+                bytesAdded: 32505856,
+                bytesProcessed: 4294967296,
+                skippedCount: 0,
+              };
+            }
             case "RestoreService.ListActiveMounts":
               return DEMO_EMPTY ? [] : [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
             case "RestoreService.ListSnapshots": return DEMO_SNAPSHOTS;
@@ -666,6 +706,45 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "21_wizard_dark.png");
+
+    // 22: Google Drive target settings editor expanded
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("バックアップ設定");
+    await run(`(() => {
+      const triggers = [...document.querySelectorAll(".disclosure-trigger")];
+      triggers[1]?.click();
+    })()`);
+    await sleep(250);
+    await run(`(() => {
+      const pane = document.querySelector(".profile-detail-scroll");
+      const triggers = [...document.querySelectorAll(".disclosure-trigger")];
+      const gdriveTrigger = triggers[1];
+      if (pane && gdriveTrigger) {
+        const paneRect = pane.getBoundingClientRect();
+        const trigRect = gdriveTrigger.getBoundingClientRect();
+        pane.scrollTop += trigRect.top - paneRect.top - 12;
+      }
+    })()`);
+    await sleep(250);
+    await captureTo(auditDir, "22_profiles_gdrive_editor.png");
+
+    // 23 & 24: Toast notifications visible & bottom-right Notification Center popover open
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await run(`(() => {
+      const btns = [...document.querySelectorAll("button.target-row-action")];
+      btns[0]?.click();
+    })()`);
+    await sleep(250);
+    await run(`(() => {
+      const btns = [...document.querySelectorAll("button.target-row-action")];
+      btns[1]?.click();
+    })()`);
+    await sleep(450);
+    await captureTo(auditDir, "23_notifications_toast_visible.png");
+
+    await run(`document.querySelector('[data-testid="notification-center-trigger"]')?.click()`);
+    await sleep(450);
+    await captureTo(auditDir, "24_notifications_popover_open.png");
 
     // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
     const websiteHtml = buildWebsiteHtml();
