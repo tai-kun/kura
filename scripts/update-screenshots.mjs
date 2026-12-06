@@ -77,7 +77,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
   });
   const js = fs.readFileSync(path.join(assetsDir, jsFile), "utf8");
 
-  const mockWails = `
+  const mockWails = `(() => {
     try {
       window.localStorage.setItem("kura:lang", "ja");
       window.localStorage.setItem("kura:theme:v1", ${JSON.stringify(theme)});
@@ -226,7 +226,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light" } = {}) {
       },
       Events: { On: () => () => {} },
     };
-  `;
+  })();`;
 
   return `<!doctype html>
 <html lang="ja" data-theme="${theme}">
@@ -437,6 +437,8 @@ async function main() {
       await send("Emulation.setEmulatedMedia", {
         features: [{ name: "prefers-color-scheme", value: theme }],
       });
+      await send("Page.navigate", { url: "about:blank" });
+      await sleep(120);
       await send("Page.setDocumentContent", { frameId, html });
       await sleep(750);
     };
@@ -580,15 +582,15 @@ async function main() {
     await captureTo(auditDir, "12_wizard_step3_schedule.png");
 
     await clickButton("次へ");
-    await run(`document.querySelector('[aria-label*="生成"]')?.click()`);
+    await run(`document.querySelector('[role="dialog"] [aria-label="パスワード生成設定"]')?.click()`);
     await sleep(250);
     await captureTo(auditDir, "13_wizard_step4_pw_popover.png");
 
     await run(`(() => {
-      [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("作成して入力"))?.click();
+      [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("この条件で生成"))?.click();
     })()`);
     await sleep(200);
-    await run(`document.querySelector('[aria-label*="表示"]')?.click()`);
+    await run(`document.querySelector('[role="dialog"] [aria-label="パスワードを表示"]')?.click()`);
     await sleep(200);
     await captureTo(auditDir, "19_wizard_step4_password_visible.png");
 
@@ -617,7 +619,7 @@ async function main() {
     await clickButton("次へ");
     await clickButton("次へ");
     await clickButton("次へ");
-    await setInputValue('textarea[placeholder*="パスフレーズ"]', "correct-horse-battery-staple-2026-pqc");
+    await setInputValue('[role="dialog"] [aria-label="暗号化パスワード"]', "correct-horse-battery-staple-2026-pqc");
     await run(`(() => {
       const cb = [...document.querySelectorAll('[role="checkbox"]')].find((c) => c.closest("label")?.textContent?.includes("控えました"));
       cb?.click();
