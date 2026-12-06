@@ -79,3 +79,28 @@ func TestStartGDriveOAuth_PassesBase64BlobAndExtractsToken(t *testing.T) {
 		t.Fatalf("unexpected rclone args: %v", lines)
 	}
 }
+
+func TestStartGDriveOAuth_SucceedsWhenBrowserChildHoldsStdoutOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake rclone test runs on Unix")
+	}
+
+	// Arrange
+	dir := t.TempDir()
+	fakeRclone := filepath.Join(dir, "fake-rclone-child.sh")
+	script := "#!/bin/sh\nsleep 10 &\nprintf -- '--->\\n{\"access_token\":\"tok-waitdelay\"}\\n<---\\n'\nexit 0\n"
+	if err := os.WriteFile(fakeRclone, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake rclone: %v", err)
+	}
+
+	// Act
+	token, err := StartGDriveOAuth(context.Background(), fakeRclone, filepath.Join(dir, "rclone.conf"), "", "")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected OAuth to succeed despite WaitDelay, got: %v", err)
+	}
+	if token != `{"access_token":"tok-waitdelay"}` {
+		t.Fatalf("unexpected token: %q", token)
+	}
+}

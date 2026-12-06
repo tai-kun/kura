@@ -153,6 +153,13 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	if !replaced {
 		cfg.Profiles = append(cfg.Profiles, profile)
 	}
+	var seededKeys []string
+	rollbackAllSecrets := func() {
+		for _, key := range seededKeys {
+			_ = s.secrets.Delete(ctx, key)
+		}
+		rollbackSecret()
+	}
 	if s.secrets != nil {
 		seedPassword := initialPassword
 		if seedPassword == "" {
@@ -171,14 +178,15 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 					continue
 				}
 				if setErr := s.secrets.Set(ctx, tgt.PasswordKeyringKey, seedPassword); setErr != nil {
-					rollbackSecret()
+					rollbackAllSecrets()
 					return domain.Profile{}, setErr
 				}
+				seededKeys = append(seededKeys, tgt.PasswordKeyringKey)
 			}
 		}
 	}
 	if err := s.configStore.Save(ctx, cfg); err != nil {
-		rollbackSecret()
+		rollbackAllSecrets()
 		return domain.Profile{}, err
 	}
 	if s.onProfileMutated != nil {

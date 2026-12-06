@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -162,6 +163,7 @@ const (
 
 var browserLaunchEnvKeys = []string{
 	"DISPLAY",
+	"XAUTHORITY",
 	"WAYLAND_DISPLAY",
 	"DBUS_SESSION_BUS_ADDRESS",
 	"XDG_CURRENT_DESKTOP",
@@ -226,7 +228,12 @@ func StartGDriveOAuth(ctx context.Context, rclonePath, configPath, clientID, cli
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("rclone authorize failed: %w (%s)", err, strings.TrimSpace(stderrBuf.String()))
+		// When a spawned browser child keeps stdout/stderr open after rclone exits 0,
+		// os/exec returns exec.ErrWaitDelay even though the token was already written.
+		completedWithInheritedIO := errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.Success()
+		if !completedWithInheritedIO {
+			return "", fmt.Errorf("rclone authorize failed: %w (%s)", err, strings.TrimSpace(stderrBuf.String()))
+		}
 	}
 	token := extractRcloneToken(stdoutBuf.String())
 	if token == "" {
