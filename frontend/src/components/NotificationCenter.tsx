@@ -106,8 +106,11 @@ export function NotificationCenterButton({
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (next && unreadCount > 0) {
-      markAllNotificationsRead();
+    if (next) {
+      kuraToaster.dismiss();
+      if (unreadCount > 0) {
+        markAllNotificationsRead();
+      }
     }
   };
 
