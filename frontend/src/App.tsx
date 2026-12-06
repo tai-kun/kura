@@ -39,7 +39,7 @@ import {
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
-import { createSecondaryTarget, embeddedCatalogs, kuraApi } from "./api/kura";
+import { createSecondaryTarget, embeddedCatalogs, kuraApi, openExternalUrl } from "./api/kura";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { TargetEditor } from "./components/TargetEditor";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
@@ -194,22 +194,38 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const formatActionError = useCallback(
     (err: unknown): string => {
-      if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
+      const candidate =
+        err &&
+        typeof err === "object" &&
+        "cause" in err &&
+        err.cause &&
+        typeof err.cause === "object"
+          ? err.cause
+          : err;
+      if (
+        candidate &&
+        typeof candidate === "object" &&
+        "code" in candidate &&
+        typeof candidate.code === "string"
+      ) {
         let params: Record<string, string | number> | undefined;
-        if ("params" in err && err.params && typeof err.params === "object") {
+        if ("params" in candidate && candidate.params && typeof candidate.params === "object") {
           const collected: Record<string, string | number> = {};
-          for (const [k, v] of Object.entries(err.params)) {
+          for (const [k, v] of Object.entries(candidate.params)) {
             if (typeof v === "string" || typeof v === "number") {
               collected[k] = v;
             }
           }
           params = collected;
         }
-        return t(err.code, params);
+        return t(candidate.code, params);
       }
-      return err instanceof Error ? err.message : String(err);
+      if (err instanceof Error) {
+        return err.message in store.dict ? t(err.message) : err.message;
+      }
+      return String(err);
     },
-    [t],
+    [store.dict, t],
   );
 
   const runSafe = useCallback(
@@ -1756,6 +1772,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             target="_blank"
             rel="noopener noreferrer"
             aria-label={ui("GitHub リポジトリを開く", "Open GitHub repository")}
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl("https://github.com/tai-kun/kura");
+            }}
           >
             GitHub
           </a>
