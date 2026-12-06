@@ -1653,20 +1653,19 @@ th {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 10px 10px 12px;
+  padding: 10px 12px;
   border-radius: 8px;
   background: var(--surface-alt);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .notif-item-success {
-  border-left-color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
 }
 .notif-item-warning {
-  border-left-color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
 }
 .notif-item-error {
-  border-left-color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 55%, var(--border));
 }
 .notif-item-body {
   min-width: 0;
