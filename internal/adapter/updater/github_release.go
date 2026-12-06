@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	maxRedirects      = 5
-	maxDownloadBytes  = 256 * 1024 * 1024
-	maxMetadataBytes  = 4 * 1024 * 1024
-	trustedBindPrefix = "kura-release:"
+	maxRedirects     = 5
+	maxDownloadBytes = 256 * 1024 * 1024
+	maxMetadataBytes = 4 * 1024 * 1024
 )
 
 var allowedGitHubHosts = map[string]bool{
@@ -242,15 +241,6 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{"detail": err.Error()})
 	}
 	return nil
-}
-
-func hasControlChar(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *GitHubReleaseSource) downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {

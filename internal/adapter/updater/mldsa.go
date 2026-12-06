@@ -20,6 +20,7 @@ const (
 	PublicKeyPrefix = "mldsa87:"
 	// PrivateKeySeedPrefix prefixes base64-encoded 32-byte ML-DSA-87 private key seeds.
 	PrivateKeySeedPrefix = "mldsa87-seed:"
+	trustedBindPrefix    = "kura-release:"
 	maxMLDSAContextBytes = 255
 )
 
@@ -244,4 +245,13 @@ func validateReleaseContextBinding(contextStr, expectedVersion, expectedRepo str
 		})
 	}
 	return nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
