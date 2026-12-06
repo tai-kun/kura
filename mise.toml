@@ -140,6 +140,11 @@ pnpm --dir frontend run test
 description = "Run all quality gates (fmt:check, lint, test, build:headless)"
 depends = ["fmt:check", "lint", "vuln", "test", "build:headless"]
 
+[tasks."docs:screenshots"]
+description = "Regenerate docs/images/*.png screenshots from the latest frontend build"
+depends = ["build:frontend"]
+run = "node scripts/update-screenshots.mjs"
+
 [tasks.docs]
 description = "Assemble static documentation site into _site/ (matches GitHub Pages)"
 run = '''
