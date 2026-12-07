@@ -859,3 +859,124 @@ func TestBackupUseCase_ExternalLivenessPrefersInspectorAndIgnoresNonLockErrors(t
 		t.Fatalf("expected non-lock Acquire IO error not to block orphan reconciliation")
 	}
 }
+
+func TestBackupUseCase_RateLimitedBackoffAndPerRunCircuitBreaker(t *testing.T) {
+	// Arrange: rate-limited errors retry with >= 60s quota-window base backoff and recover on 3rd attempt
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	cfg := makeTestConfig(t.TempDir())
+	cfg.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 5
+	cfg.Profiles[0].Targets[0].Recovery.RetryInitialDelaySec = 10
+	rateErr := domain.NewCodedError(domain.ErrCodeRateLimited, map[string]any{"detail": "rateLimitExceeded"})
+	engRecover := &mockEngine{
+		backupErrs: []error{rateErr, rateErr, nil},
+	}
+	var sleeps []time.Duration
+	ucRecover := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      engRecover,
+	})
+	ucRecover.nowFn = func() time.Time { return now }
+	ucRecover.sleepFn = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
+
+	// Act
+	rec, err := ucRecover.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if err != nil || rec.Status != domain.RunStatusSuccess || engRecover.backupCalls != 3 {
+		t.Fatalf("expected recovery after 2 rate-limit retries, got status=%s calls=%d err=%v", rec.Status, engRecover.backupCalls, err)
+	}
+	if len(sleeps) != 2 || sleeps[0] < 60*time.Second || sleeps[0] > 75*time.Second || sleeps[1] < 120*time.Second || sleeps[1] > 150*time.Second {
+		t.Fatalf("expected quota-window backoffs [60..75s, 120..150s], got %v", sleeps)
+	}
+
+	// Arrange: exhausting retries returns ErrCodeRateLimited and records 1 breaker failure per run (opens after 3 runs)
+	cfgExhaust := makeTestConfig(t.TempDir())
+	cfgExhaust.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 2
+	engFail := &mockEngine{
+		backupErrs: []error{rateErr, rateErr, rateErr, rateErr, rateErr, rateErr, nil},
+	}
+	ucFail := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfgExhaust},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      engFail,
+	})
+	ucFail.sleepFn = func(context.Context, time.Duration) error { return nil }
+
+	// Act
+	var lastErr error
+	for range 3 {
+		_, lastErr = ucFail.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	}
+	_, fourthErr := ucFail.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if domain.ErrorCode(lastErr) != domain.ErrCodeRateLimited {
+		t.Fatalf("expected ErrCodeRateLimited after retry exhaustion, got %v", lastErr)
+	}
+	if engFail.backupCalls != 6 {
+		t.Fatalf("expected 3 runs x 2 attempts = 6 engine calls before 4th run short-circuits, got %d", engFail.backupCalls)
+	}
+	if domain.ErrorCode(fourthErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected circuit breaker open error on 4th run, got %v", fourthErr)
+	}
+}
+
+func TestBackupUseCase_NonRetryableGDriveErrorsFailFastWithoutTrippingBreaker(t *testing.T) {
+	// Arrange
+	nonRetryableCodes := []string{
+		domain.ErrCodeGDriveAuthFailed,
+		domain.ErrCodeGDriveDailyLimit,
+		domain.ErrCodeGDriveStorageFull,
+		domain.ErrCodeGDriveItemLimit,
+		domain.ErrCodeGDrivePermission,
+		domain.ErrCodeGDriveNotFound,
+		domain.ErrCodeGDriveBadRequest,
+	}
+
+	// Act & Assert
+	for _, code := range nonRetryableCodes {
+		t.Run(code, func(t *testing.T) {
+			cfg := makeTestConfig(t.TempDir())
+			cfg.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 5
+			cfg.Profiles[0].Targets[0].Recovery.RetryInitialDelaySec = 10
+			targetErr := domain.NewCodedError(code, map[string]any{"detail": "gdrive error"})
+			eng := &mockEngine{
+				backupErrs: []error{targetErr, targetErr, targetErr, targetErr},
+			}
+			sleepCount := 0
+			uc := NewBackupUseCase(BackupDeps{
+				ConfigStore: &memConfigStore{cfg: cfg},
+				History:     &memHistoryStore{},
+				Registry:    stubRegistry{provider: stubProvider{}},
+				Engine:      eng,
+			})
+			uc.sleepFn = func(context.Context, time.Duration) error {
+				sleepCount++
+				return nil
+			}
+
+			for run := range 4 {
+				rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+				if domain.ErrorCode(err) != code {
+					t.Fatalf("run %d: expected %s (no circuit open), got %v", run+1, code, err)
+				}
+				if rec.ErrorCode != code {
+					t.Fatalf("run %d: expected run record error code %s, got %q", run+1, code, rec.ErrorCode)
+				}
+			}
+			if eng.backupCalls != 4 {
+				t.Fatalf("expected 1 attempt per run (4 total, no retries), got %d", eng.backupCalls)
+			}
+			if sleepCount != 0 {
+				t.Fatalf("expected 0 retry sleeps for non-retryable %s, got %d", code, sleepCount)
+			}
+		})
+	}
+}

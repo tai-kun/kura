@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/tai-kun/kura/internal/adapter/engine"
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
 )
@@ -88,13 +89,40 @@ func (p *GDriveProvider) ResolveRepo(_ context.Context, target domain.TargetConf
 	}
 	subpath := strings.TrimPrefix(strings.TrimSpace(stringOpt(target.Options, "repo_subpath")), "/")
 
-	env := map[string]string{}
+	customClient := engine.HasGDriveCustomClientID(p.rcloneConfigPath, remote.String())
+	env := map[string]string{
+		"RESTIC_PACK_SIZE": "64",
+	}
 	if p.rcloneConfigPath != "" {
 		env["RCLONE_CONFIG"] = p.rcloneConfigPath
 	}
 
+	var connections int
+	if customClient {
+		connections = 4
+		env["RCLONE_DRIVE_CHUNK_SIZE"] = "64M"
+		env["RCLONE_TPSLIMIT"] = "8"
+		env["RCLONE_TPSLIMIT_BURST"] = "10"
+		env["RCLONE_DRIVE_PACER_MIN_SLEEP"] = "100ms"
+		env["RCLONE_DRIVE_PACER_BURST"] = "50"
+		env["RCLONE_LOW_LEVEL_RETRIES"] = "20"
+		env["RCLONE_RETRIES"] = "10"
+		env["RCLONE_RETRIES_SLEEP"] = "10s"
+	} else {
+		connections = 2
+		env["RCLONE_DRIVE_CHUNK_SIZE"] = "32M"
+		env["RCLONE_TPSLIMIT"] = "2"
+		env["RCLONE_TPSLIMIT_BURST"] = "2"
+		env["RCLONE_DRIVE_PACER_MIN_SLEEP"] = "500ms"
+		env["RCLONE_DRIVE_PACER_BURST"] = "10"
+		env["RCLONE_LOW_LEVEL_RETRIES"] = "25"
+		env["RCLONE_RETRIES"] = "10"
+		env["RCLONE_RETRIES_SLEEP"] = "15s"
+	}
+
 	return port.RepoSpec{
-		URI: fmt.Sprintf("rclone:%s:%s", remote.String(), subpath),
-		Env: env,
+		URI:               fmt.Sprintf("rclone:%s:%s", remote.String(), subpath),
+		Env:               env,
+		RcloneConnections: connections,
 	}, nil
 }

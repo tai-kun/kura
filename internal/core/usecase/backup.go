@@ -25,13 +25,15 @@ import (
 )
 
 const (
-	maxIdempotentEntries    = 256
-	progressSinkCapacity    = 64
-	progressSendTimeout     = 50 * time.Millisecond
-	activeRunFileInterval   = 250 * time.Millisecond
-	activeRunsSubdir        = "active-runs"
-	reconcileRunningLimit   = 200
-	interruptedRunDetailMsg = "interrupted: previous process terminated unexpectedly before recording completion"
+	maxIdempotentEntries         = 256
+	progressSinkCapacity         = 64
+	progressSendTimeout          = 50 * time.Millisecond
+	activeRunFileInterval        = 250 * time.Millisecond
+	activeRunsSubdir             = "active-runs"
+	reconcileRunningLimit        = 200
+	interruptedRunDetailMsg      = "interrupted: previous process terminated unexpectedly before recording completion"
+	rateLimitBaseDelay           = 60 * time.Second
+	defaultRateLimitMaxRetryTime = 45 * time.Minute
 )
 
 //declscope:shared // shared history persistence timeout across usecase workflows
@@ -56,10 +58,11 @@ type BackupUseCase struct {
 	nowFn        func() time.Time
 	sleepFn      func(ctx context.Context, d time.Duration) error
 
-	breakers     *resilience.KeyedBreakers
-	backupIdem   *resilience.IdempotencyGuard[domain.RunRecord]
-	maintIdem    *resilience.IdempotencyGuard[domain.RunRecord]
-	maxRetryTime time.Duration
+	breakers              *resilience.KeyedBreakers
+	backupIdem            *resilience.IdempotencyGuard[domain.RunRecord]
+	maintIdem             *resilience.IdempotencyGuard[domain.RunRecord]
+	maxRetryTime          time.Duration
+	rateLimitMaxRetryTime time.Duration
 
 	targetMu      *resilience.OrderedMutex
 	activeTargets map[string]struct{}
@@ -119,30 +122,31 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		bin = "kura"
 	}
 	return &BackupUseCase{
-		configStore:   deps.ConfigStore,
-		history:       deps.History,
-		registry:      deps.Registry,
-		engine:        deps.Engine,
-		locker:        deps.Locker,
-		inspector:     deps.Inspector,
-		notifier:      deps.Notifier,
-		translator:    deps.Translator,
-		locale:        deps.Locale,
-		events:        deps.Events,
-		scanner:       sc,
-		binaryPath:    bin,
-		runtimeDir:    strings.TrimSpace(deps.RuntimeDir),
-		profileCodec:  deps.ProfileCodec,
-		nowFn:         func() time.Time { return time.Now().UTC() },
-		sleepFn:       sleepWithContext,
-		breakers:      resilience.NewKeyedBreakers(3, 60*time.Second),
-		backupIdem:    resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
-		maintIdem:     resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
-		maxRetryTime:  15 * time.Minute,
-		targetMu:      resilience.NewOrderedMutex(resilience.RankTarget, "backup.targets"),
-		activeTargets: make(map[string]struct{}),
-		runMu:         resilience.NewOrderedMutex(resilience.RankRun, "backup.runs"),
-		activeRuns:    make(map[string]*activeRun),
+		configStore:           deps.ConfigStore,
+		history:               deps.History,
+		registry:              deps.Registry,
+		engine:                deps.Engine,
+		locker:                deps.Locker,
+		inspector:             deps.Inspector,
+		notifier:              deps.Notifier,
+		translator:            deps.Translator,
+		locale:                deps.Locale,
+		events:                deps.Events,
+		scanner:               sc,
+		binaryPath:            bin,
+		runtimeDir:            strings.TrimSpace(deps.RuntimeDir),
+		profileCodec:          deps.ProfileCodec,
+		nowFn:                 func() time.Time { return time.Now().UTC() },
+		sleepFn:               sleepWithContext,
+		breakers:              resilience.NewKeyedBreakers(3, 60*time.Second),
+		backupIdem:            resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
+		maintIdem:             resilience.NewIdempotencyGuard[domain.RunRecord](maxIdempotentEntries),
+		maxRetryTime:          15 * time.Minute,
+		rateLimitMaxRetryTime: defaultRateLimitMaxRetryTime,
+		targetMu:              resilience.NewOrderedMutex(resilience.RankTarget, "backup.targets"),
+		activeTargets:         make(map[string]struct{}),
+		runMu:                 resilience.NewOrderedMutex(resilience.RankRun, "backup.runs"),
+		activeRuns:            make(map[string]*activeRun),
 	}
 }
 
@@ -575,7 +579,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		backupRes, callErr = u.engine.Backup(attemptCtx, spec, req, onProgress)
 		if domain.ErrorCode(callErr) == domain.ErrCodeEngineRepoNotFound && !initedOnce {
 			if initErr := u.engine.Init(attemptCtx, spec, passwordCmd); initErr != nil {
-				if domain.ErrorCode(initErr) != domain.ErrCodeEngineTransient {
+				if !isRetryableCode(domain.ErrorCode(initErr)) {
 					initedOnce = true
 				}
 				return initErr
@@ -763,6 +767,10 @@ func (u *BackupUseCase) ManualUnlock(ctx context.Context, profileID, targetID st
 	return err
 }
 
+func isRetryableCode(code string) bool {
+	return code == domain.ErrCodeEngineTransient || code == domain.ErrCodeRateLimited
+}
+
 func (u *BackupUseCase) executeWithRecovery(
 	ctx context.Context,
 	spec port.RepoSpec,
@@ -775,7 +783,7 @@ func (u *BackupUseCase) executeWithRecovery(
 		func() error {
 			return u.executeAttemptsWithRecovery(ctx, spec, passwordCmd, recCfg, fn)
 		},
-		func(callErr error) bool { return domain.ErrorCode(callErr) == domain.ErrCodeEngineTransient },
+		func(callErr error) bool { return isRetryableCode(domain.ErrorCode(callErr)) },
 	)
 	if errors.Is(err, resilience.ErrCircuitOpen) {
 		return domain.WrapCodedError(domain.ErrCodeEngineTransient, err, map[string]any{"detail": "circuit breaker open for target"})
@@ -802,7 +810,11 @@ func (u *BackupUseCase) executeAttemptsWithRecovery(
 		baseDelay = 5 * time.Second
 	}
 
-	var retryDeadline time.Time
+	var (
+		retryStart    time.Time
+		retryDeadline time.Time
+		lastErrCode   string
+	)
 	unlockedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -811,8 +823,12 @@ func (u *BackupUseCase) executeAttemptsWithRecovery(
 			}
 			return domain.WrapCodedError(domain.ErrCodeCanceled, err, nil)
 		}
-		if attempt >= 1 && u.maxRetryTime > 0 && !retryDeadline.IsZero() && u.nowFn().After(retryDeadline) {
-			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
+		if attempt >= 1 && !retryDeadline.IsZero() && u.nowFn().After(retryDeadline) {
+			budgetCode := domain.ErrCodeEngineTransient
+			if lastErrCode == domain.ErrCodeRateLimited {
+				budgetCode = domain.ErrCodeRateLimited
+			}
+			return domain.NewCodedError(budgetCode, map[string]any{"detail": "retry liveness budget exceeded"})
 		}
 		err := fn(ctx)
 		if err == nil {
@@ -829,14 +845,29 @@ func (u *BackupUseCase) executeAttemptsWithRecovery(
 			continue
 		}
 
-		if code != domain.ErrCodeEngineTransient || attempt == maxAttempts-1 {
+		if !isRetryableCode(code) || attempt == maxAttempts-1 {
 			return err
 		}
-		if retryDeadline.IsZero() && u.maxRetryTime > 0 {
-			retryDeadline = u.nowFn().Add(u.maxRetryTime)
+		lastErrCode = code
+		now := u.nowFn()
+		if retryStart.IsZero() {
+			retryStart = now
+		}
+		budget := u.maxRetryTime
+		if code == domain.ErrCodeRateLimited && u.rateLimitMaxRetryTime > budget {
+			budget = u.rateLimitMaxRetryTime
+		}
+		if budget > 0 {
+			if candidate := retryStart.Add(budget); candidate.After(retryDeadline) {
+				retryDeadline = candidate
+			}
 		}
 
-		backoff := computeBackoff(baseDelay, attempt)
+		effectiveBase := baseDelay
+		if code == domain.ErrCodeRateLimited && effectiveBase < rateLimitBaseDelay {
+			effectiveBase = rateLimitBaseDelay
+		}
+		backoff := computeBackoff(effectiveBase, attempt)
 		if sleepErr := u.sleepFn(ctx, backoff); sleepErr != nil {
 			if errors.Is(sleepErr, context.DeadlineExceeded) {
 				return domain.WrapCodedError(domain.ErrCodeEngineTransient, sleepErr, map[string]any{"detail": sleepErr.Error()})
