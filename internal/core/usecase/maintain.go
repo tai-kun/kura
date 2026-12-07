@@ -115,7 +115,11 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 			return u.engine.Prune(attemptCtx, spec, passwordCmd)
 		})
 		if err != nil {
-			return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+			status := domain.RunStatusFailed
+			if isRunCanceled(runCtx, err) {
+				status = domain.RunStatusCanceled
+			}
+			return u.finishRun(ctx, cfg, rec, status, err)
 		}
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
 	}
@@ -143,7 +147,11 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 	})
 	rec.DetailLog = checkRes.DetailLog
 	if err != nil {
-		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+		status := domain.RunStatusFailed
+		if isRunCanceled(runCtx, err) {
+			status = domain.RunStatusCanceled
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
 	}
 
 	if u.history != nil && strings.Contains(nextSubset, "/") {

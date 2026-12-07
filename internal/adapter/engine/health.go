@@ -102,10 +102,14 @@ func checkBinary(ctx context.Context, bin, arg string) domain.BinaryStatus {
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		errMsg := strings.TrimSpace(string(out))
+		if errMsg == "" {
+			errMsg = err.Error()
+		}
 		return domain.BinaryStatus{
 			Available: false,
 			Path:      resolved,
-			Error:     strings.TrimSpace(string(out)),
+			Error:     errMsg,
 		}
 	}
 	firstLine := strings.TrimSpace(string(out))

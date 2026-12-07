@@ -143,7 +143,7 @@ interface RestoreState {
 
 const EMPTY_RESTORE: RestoreState = {
   profileId: "",
-  targetId: "local",
+  targetId: "",
   snapshots: [],
   selectedId: "",
   compareId: "",
@@ -432,6 +432,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const selectedPathSet = useMemo(() => new Set(restore.selectedPaths), [restore.selectedPaths]);
   const effectiveSelectedProfileId = selectedProfileId || optimisticProfiles[0]?.id || "";
   const effectiveRestoreProfileId = restore.profileId || optimisticProfiles[0]?.id || "";
+  const effectiveRestoreTargets = profileMap.get(effectiveRestoreProfileId)?.targets ?? [];
+  const effectiveRestoreTargetId = effectiveRestoreTargets.some((t) => t.id === restore.targetId)
+    ? restore.targetId
+    : (effectiveRestoreTargets.find((t) => t.primary)?.id ?? effectiveRestoreTargets[0]?.id ?? "");
   const selectedProfile =
     profileMap.get(effectiveSelectedProfileId) ?? optimisticProfiles[0] ?? null;
   const activeProfile =
@@ -439,7 +443,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       ? draftProfile
       : selectedProfile;
   const hasUnsavedChanges = Boolean(
-    draftProfile && selectedProfile && draftProfile.id === selectedProfile.id,
+    draftProfile &&
+    selectedProfile &&
+    draftProfile.id === selectedProfile.id &&
+    dirtyTargetIds.size > 0,
   );
 
   const filteredFiles = useMemo(() => {
@@ -484,10 +491,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       () => applyOptimisticProfiles(optimisticList),
       async () => {
         const saved = await kuraApi.profile.save(profile, initialPassword, initRepo);
+        const latestProfiles = getKuraSnapshot().profiles;
+        const latestExists = latestProfiles.some((p) => p.id === saved.id);
         setStoreProfiles(
-          exists
-            ? store.profiles.map((p) => (p.id === saved.id ? saved : p))
-            : [...store.profiles, saved],
+          latestExists
+            ? latestProfiles.map((p) => (p.id === saved.id ? saved : p))
+            : [...latestProfiles, saved],
         );
         setSelectedProfileId(saved.id);
         if (clearDraft) {
@@ -505,7 +514,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       () => applyOptimisticProfiles(nextList),
       async () => {
         await kuraApi.profile.remove(profileId);
-        setStoreProfiles(nextList);
+        setStoreProfiles(getKuraSnapshot().profiles.filter((p) => p.id !== profileId));
       },
     );
   };
@@ -538,7 +547,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         ),
       async () => {
         const saved = await kuraApi.profile.save(updatedPersisted, "", false);
-        setStoreProfiles(store.profiles.map((p) => (p.id === saved.id ? saved : p)));
+        const latestProfiles = getKuraSnapshot().profiles;
+        const latestExists = latestProfiles.some((p) => p.id === saved.id);
+        setStoreProfiles(
+          latestExists
+            ? latestProfiles.map((p) => (p.id === saved.id ? saved : p))
+            : [...latestProfiles, saved],
+        );
       },
       () => setDraftProfile(prevDraft),
     );
@@ -641,14 +656,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     if (busy.restore) {
       return;
     }
-    const slot = `restore:${effectiveRestoreProfileId}:${restore.targetId}:${restore.selectedId}`;
+    const slot = `restore:${effectiveRestoreProfileId}:${effectiveRestoreTargetId}:${restore.selectedId}`;
     const idempotencyKey = acquireIdempotencyKey(slot);
     setBusyKey("restore", true);
     try {
       await runSafe(async () => {
         const out = await kuraApi.restore.restoreFiles(
           effectiveRestoreProfileId,
-          restore.targetId,
+          effectiveRestoreTargetId,
           restore.selectedId,
           restore.destDir.trim(),
           restore.selectedPaths,
@@ -987,34 +1002,57 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           ariaLabel="Restore profile"
           value={effectiveRestoreProfileId}
           options={optimisticProfiles.map((p) => [p.id, p.name] as const)}
-          onChange={(profileId) =>
+          onChange={(profileId) => {
+            reqIdRef.current.snapshots += 1;
+            reqIdRef.current.files += 1;
+            setBusyKey("snapshots", false);
+            setBusyKey("files", false);
+            const nextTargets = profileMap.get(profileId)?.targets ?? [];
+            const nextTargetId =
+              nextTargets.find((tgt) => tgt.primary)?.id ?? nextTargets[0]?.id ?? "";
             setRestore({
               ...EMPTY_RESTORE,
               profileId,
-              targetId: profileMap.get(profileId)?.targets[0]?.id ?? "local",
+              targetId: nextTargetId,
               destDir: restore.destDir,
               overwrite: restore.overwrite,
-            })
-          }
+            });
+          }}
         />
         <SelectBox
           ariaLabel="Restore target"
-          value={restore.targetId}
-          options={(profileMap.get(effectiveRestoreProfileId)?.targets ?? []).map(
+          value={effectiveRestoreTargetId}
+          options={effectiveRestoreTargets.map(
             (tgt) => [tgt.id, `${t(`provider.${tgt.type}.name`)} (${tgt.id})`] as const,
           )}
-          onChange={(targetId) => patchRestore({ targetId })}
+          onChange={(targetId) => {
+            reqIdRef.current.snapshots += 1;
+            reqIdRef.current.files += 1;
+            setBusyKey("snapshots", false);
+            setBusyKey("files", false);
+            patchRestore({
+              targetId,
+              snapshots: [],
+              selectedId: "",
+              compareId: "",
+              files: [],
+              selectedPaths: [],
+              diff: [],
+            });
+          }}
         />
         <Button
           data-variant="solid"
-          disabled={!effectiveRestoreProfileId || busy.snapshots}
+          disabled={!effectiveRestoreProfileId || !effectiveRestoreTargetId || busy.snapshots}
           onClick={() =>
             effectiveRestoreProfileId &&
+            effectiveRestoreTargetId &&
             void loadWithSwr(
               "snapshots",
               snapshotCacheRef.current,
-              `${effectiveRestoreProfileId}:${restore.targetId}`,
-              () => kuraApi.restore.listSnapshots(effectiveRestoreProfileId, restore.targetId),
+              `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}`,
+              () =>
+                kuraApi.restore.listSnapshots(effectiveRestoreProfileId, effectiveRestoreTargetId),
               (snapshots) => patchRestore({ snapshots }),
             )
           }
@@ -1024,10 +1062,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </Button>
         {store.health?.fuse.supported && (
           <Button
-            disabled={!store.health.fuse.available || !effectiveRestoreProfileId || busy.mount}
+            disabled={
+              !store.health.fuse.available ||
+              !effectiveRestoreProfileId ||
+              !effectiveRestoreTargetId ||
+              busy.mount
+            }
             onClick={() =>
               runBusy("mount", async () => {
-                const m = await kuraApi.restore.mount(effectiveRestoreProfileId, restore.targetId);
+                const m = await kuraApi.restore.mount(
+                  effectiveRestoreProfileId,
+                  effectiveRestoreTargetId,
+                );
                 pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
                 setStoreMounts(await kuraApi.restore.listMounts());
               })
@@ -1080,11 +1126,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           void loadWithSwr(
                             "files",
                             fileCacheRef.current,
-                            `${effectiveRestoreProfileId}:${restore.targetId}:${s.id}`,
+                            `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}:${s.id}`,
                             () =>
                               kuraApi.restore.listFiles(
                                 effectiveRestoreProfileId,
-                                restore.targetId,
+                                effectiveRestoreTargetId,
                                 s.id,
                               ),
                             (files) => patchRestore({ files }),
@@ -1130,7 +1176,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           patchRestore({
                             diff: await kuraApi.restore.diff(
                               effectiveRestoreProfileId,
-                              restore.targetId,
+                              effectiveRestoreTargetId,
                               restore.compareId,
                               restore.selectedId,
                             ),
@@ -1576,17 +1622,19 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                 if (!savedTarget) {
                                   return;
                                 }
-                                setDraftProfile({
-                                  ...activeProfile,
-                                  targets: activeProfile.targets.map((x) =>
-                                    x.id === tgt.id ? savedTarget : x,
-                                  ),
-                                });
-                                setDirtyTargetIds((prev) => {
-                                  const next = new Set(prev);
-                                  next.delete(tgt.id);
-                                  return next;
-                                });
+                                const nextDirty = new Set(dirtyTargetIds);
+                                nextDirty.delete(tgt.id);
+                                setDirtyTargetIds(nextDirty);
+                                if (nextDirty.size === 0) {
+                                  setDraftProfile(null);
+                                } else {
+                                  setDraftProfile({
+                                    ...activeProfile,
+                                    targets: activeProfile.targets.map((x) =>
+                                      x.id === tgt.id ? savedTarget : x,
+                                    ),
+                                  });
+                                }
                               }}
                             />
                           </CollapsiblePanel>

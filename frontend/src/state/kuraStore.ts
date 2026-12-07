@@ -63,7 +63,8 @@ let notificationSeq = 0;
 const listeners = new Set<() => void>();
 let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
-let revalidateInFlight: Promise<void> | null = null;
+let revalidateInFlight: { promise: Promise<void>; includeCritical: boolean } | null = null;
+let revalidateInFlightCount = 0;
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
 function tryStorage(op: () => void): void {
@@ -261,6 +262,7 @@ function applyServiceError(
 }
 
 function fetchAndMerge(includeCritical: boolean): Promise<void> {
+  revalidateInFlightCount += 1;
   updateSnapshot((prev) => ({ ...prev, revalidating: true }));
   const task = Promise.allSettled([
     includeCritical ? kuraApi.profile.list() : Promise.resolve(null),
@@ -273,6 +275,7 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
   ])
     .then(
       ([profilesRes, runsRes, healthRes, presetsRes, mountsRes, gdriveRemotesRes, updateRes]) => {
+        revalidateInFlightCount = Math.max(0, revalidateInFlightCount - 1);
         updateSnapshot((prev) => {
           const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
             ? {}
@@ -292,7 +295,7 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
           return {
             ...prev,
             initialized: includeCritical ? true : prev.initialized,
-            revalidating: false,
+            revalidating: revalidateInFlightCount > 0,
             profiles:
               includeCritical &&
               profilesRes.status === "fulfilled" &&
@@ -329,11 +332,13 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
       },
     )
     .finally(() => {
-      if (revalidateInFlight === task) {
+      if (revalidateInFlight?.promise === task) {
         revalidateInFlight = null;
       }
     });
-  revalidateInFlight = task;
+  if (includeCritical || revalidateInFlight === null) {
+    revalidateInFlight = { promise: task, includeCritical };
+  }
   return task;
 }
 
@@ -370,7 +375,10 @@ export function getInitialLoadPromise(): Promise<void> {
 }
 
 export function refreshKuraData(): Promise<void> {
-  return revalidateInFlight ?? fetchAndMerge(true);
+  if (revalidateInFlight?.includeCritical) {
+    return revalidateInFlight.promise;
+  }
+  return fetchAndMerge(true);
 }
 
 function clearNotificationTimer(id: string): void {
@@ -567,6 +575,7 @@ export function resetKuraStoreForTest(): void {
   listeners.clear();
   initialLoadPromise = null;
   revalidateInFlight = null;
+  revalidateInFlightCount = 0;
   tryStorage(() => {
     localStorage.removeItem(LEGACY_SWR_STORAGE_KEY);
     localStorage.removeItem(THEME_STORAGE_KEY);

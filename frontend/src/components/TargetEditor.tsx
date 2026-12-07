@@ -128,24 +128,30 @@ export function TargetEditor(props: {
     onReset,
     onSaveDefaultExclude,
   } = props;
-  const [savedDefault, setSavedDefault] = useState(false);
-  const [syncKey, setSyncKey] = useState(`${target.id}:${String(isDirty)}`);
-  const [pathsText, setPathsText] = useState(target.selection.paths.join("\n"));
-  const [excludeText, setExcludeText] = useState(target.selection.exclude.join("\n"));
-  const [includeText, setIncludeText] = useState(target.selection.include.join("\n"));
+  const inheritSelection = !target.primary && (target.inheritSelection ?? true);
+  const nextPathsText = target.selection.paths.join("\n");
+  const nextExcludeText = target.selection.exclude.join("\n");
+  const nextIncludeText = target.selection.include.join("\n");
+  const currentSyncKey = `${target.id}:${String(isDirty)}:${String(inheritSelection)}:${nextPathsText}\0${nextExcludeText}\0${nextIncludeText}`;
 
-  const currentSyncKey = `${target.id}:${String(isDirty)}`;
+  const [savedDefault, setSavedDefault] = useState(false);
+  const [syncKey, setSyncKey] = useState(currentSyncKey);
+  const [prevInheritSelection, setPrevInheritSelection] = useState(inheritSelection);
+  const [pathsText, setPathsText] = useState(nextPathsText);
+  const [excludeText, setExcludeText] = useState(nextExcludeText);
+  const [includeText, setIncludeText] = useState(nextIncludeText);
+
   if (currentSyncKey !== syncKey) {
+    const disabledInherit = prevInheritSelection && !inheritSelection;
     setSyncKey(currentSyncKey);
-    if (!isDirty) {
-      setPathsText(target.selection.paths.join("\n"));
-      setExcludeText(target.selection.exclude.join("\n"));
-      setIncludeText(target.selection.include.join("\n"));
+    setPrevInheritSelection(inheritSelection);
+    if (!isDirty || disabledInherit) {
+      setPathsText(nextPathsText);
+      setExcludeText(nextExcludeText);
+      setIncludeText(nextIncludeText);
     }
   }
   const ui = (ja: string, en: string) => (lang === "ja" ? ja : en);
-
-  const inheritSelection = !target.primary && (target.inheritSelection ?? true);
   const inheritRetention = !target.primary && (target.inheritRetention ?? true);
   const effectiveSelection = inheritSelection && primary ? primary.selection : target.selection;
   const effectiveRetention = inheritRetention && primary ? primary.retention : target.retention;

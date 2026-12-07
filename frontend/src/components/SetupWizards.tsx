@@ -47,14 +47,16 @@ const PRESET_FOLDERS = [
 ] as const;
 
 const MIN_PASSWORD_LENGTH = 12;
+const MAX_PROFILE_ID_LENGTH = 64;
 
 function toProfileId(name: string, fallback: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replaceAll(/[^a-z0-9]+/g, "-")
-      .replaceAll(/^-+|-+$/g, "") || fallback
-  );
+  const normalized = name
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/^-+|-+$/g, "")
+    .slice(0, MAX_PROFILE_ID_LENGTH)
+    .replaceAll(/[-_]+$/g, "");
+  return normalized || fallback;
 }
 
 function WizardDialog(props: {

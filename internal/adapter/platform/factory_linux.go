@@ -31,10 +31,14 @@ func NewBundle() (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	home, _ := os.UserHomeDir()
+	cfgBase := os.Getenv("XDG_CONFIG_HOME")
+	if cfgBase == "" {
+		home, _ := os.UserHomeDir()
+		cfgBase = filepath.Join(home, ".config")
+	}
 	return &Bundle{
 		Paths:            paths,
-		Scheduler:        &systemdScheduler{unitDir: filepath.Join(home, ".config", "systemd", "user")},
+		Scheduler:        &systemdScheduler{unitDir: filepath.Join(cfgBase, "systemd", "user")},
 		SecretStore:      newLinuxSecretStore(),
 		MountChecker:     &linuxMountChecker{mountInfoPath: "/proc/self/mountinfo"},
 		Notifier:         &dbusNotifier{},
@@ -84,7 +88,15 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		if !strings.HasPrefix(name, "kura-") {
 			continue
 		}
-		base := strings.TrimSuffix(strings.TrimSuffix(name, ".service"), ".timer")
+		var base string
+		switch {
+		case strings.HasSuffix(name, ".service"):
+			base = strings.TrimSuffix(name, ".service")
+		case strings.HasSuffix(name, ".timer"):
+			base = strings.TrimSuffix(name, ".timer")
+		default:
+			continue
+		}
 		if _, ok := desired[base]; !ok {
 			if strings.HasSuffix(name, ".timer") && systemctlErr == nil {
 				_ = exec.CommandContext(ctx, systemctlBin, "--user", "disable", "--now", "--", name).Run() //nolint:gosec // fixed system systemctl with -- separator
