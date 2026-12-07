@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -781,7 +782,7 @@ func TestParseSnapshotsAndForgetJSON_FallbacksAndDiagnostics(t *testing.T) {
 	// Act
 	snaps, errSnap := parseSnapshotsJSON(snapWithNoise)
 	forgetRes, errForget := parseForgetJSON(forgetNDJSON)
-	_, errBad := parseForgetJSONWithMeta(badJSON, true)
+	_, errBad := parseForgetJSON(badJSON)
 
 	// Assert
 	if errSnap != nil || len(snaps) != 1 || snaps[0].ID != "11111111" {
@@ -794,7 +795,7 @@ func TestParseSnapshotsAndForgetJSON_FallbacksAndDiagnostics(t *testing.T) {
 		t.Fatalf("expected ErrCodeEngineFailed for bad JSON, got %v", errBad)
 	}
 	detail := domain.ErrorDetail(errBad)
-	if !strings.Contains(detail, "parse restic forget JSON") || !strings.Contains(detail, "truncated=true") || strings.Contains(detail, "ya29.secretPreviewLeak") {
+	if !strings.Contains(detail, "parse restic forget JSON") || !strings.Contains(detail, "bytes=") || strings.Contains(detail, "ya29.secretPreviewLeak") {
 		t.Fatalf("expected subcmd, truncated flag, and redacted preview in detail, got %q", detail)
 	}
 }
@@ -816,7 +817,7 @@ func TestLimitedBufferTruncatedAndClassifyContext(t *testing.T) {
 		t.Fatalf("expected subcommand and exit code context in detail, got %q", detail)
 	}
 	corruptLockErr := classifyResticErrorWithContext("cat", nil, 1, "ciphertext verification failed", errors.New("exit status 1"))
-	truncatedUTF8 := wrapJSONParseError("snapshots", []byte(strings.Repeat("あ", 120)+" token="+"ya29."+"tailSecret"), false, errors.New("unexpected end of JSON input"))
+	truncatedUTF8 := wrapStreamJSONParseError("snapshots", 512, []byte(strings.Repeat("あ", 120)+" token="+"ya29."+"tailSecret"), errors.New("unexpected end of JSON input"))
 	snapArrayLine, snapArrayErr := parseSnapshotsJSON([]byte("notice: ok\n" + `[{"id":"33333333","short_id":"33333333"}]` + "\n"))
 	if !isDisappearedLockError(lockMissingErr) {
 		t.Fatalf("expected disappeared lock error to be recognized")
@@ -829,5 +830,183 @@ func TestLimitedBufferTruncatedAndClassifyContext(t *testing.T) {
 	}
 	if snapArrayErr != nil || len(snapArrayLine) != 1 || snapArrayLine[0].ID != "33333333" {
 		t.Fatalf("expected snapshots array-line fallback to succeed, got len=%d err=%v", len(snapArrayLine), snapArrayErr)
+	}
+}
+
+type chunkedStreamReader struct {
+	chunks [][]byte
+	idx    int
+	off    int
+}
+
+func (c *chunkedStreamReader) Read(p []byte) (int, error) {
+	for c.idx < len(c.chunks) {
+		cur := c.chunks[c.idx]
+		if c.off >= len(cur) {
+			c.idx++
+			c.off = 0
+			continue
+		}
+		n := copy(p, cur[c.off:])
+		c.off += n
+		return n, nil
+	}
+	return 0, io.EOF
+}
+
+type repeatedPathJSONReader struct {
+	prefix    []byte
+	item      []byte
+	suffix    []byte
+	remaining int
+	stage     int
+	off       int
+}
+
+func newLargePathsStream(prefix, item, suffix string, count int) *repeatedPathJSONReader {
+	return &repeatedPathJSONReader{
+		prefix:    []byte(prefix),
+		item:      []byte(item),
+		suffix:    []byte(suffix),
+		remaining: count,
+	}
+}
+
+func (r *repeatedPathJSONReader) Read(p []byte) (int, error) {
+	total := 0
+	for total < len(p) {
+		switch r.stage {
+		case 0:
+			n := copy(p[total:], r.prefix[r.off:])
+			total += n
+			r.off += n
+			if r.off >= len(r.prefix) {
+				r.stage = 1
+				r.off = 0
+			}
+		case 1:
+			if r.remaining <= 0 {
+				r.stage = 2
+				r.off = 0
+				continue
+			}
+			n := copy(p[total:], r.item[r.off:])
+			total += n
+			r.off += n
+			if r.off >= len(r.item) {
+				r.remaining--
+				r.off = 0
+			}
+		case 2:
+			if r.off >= len(r.suffix) {
+				if total == 0 {
+					return 0, io.EOF
+				}
+				return total, nil
+			}
+			n := copy(p[total:], r.suffix[r.off:])
+			total += n
+			r.off += n
+		}
+	}
+	return total, nil
+}
+
+func TestParseForgetAndSnapshotsStream_HandlesOver64MiBAndCapsPaths(t *testing.T) {
+	// Arrange: generate >70 MiB JSON streams with huge paths arrays
+	const pathItem = `"/home/user/projects/deep/nested/directory/structure/file_0123456789abcdef.txt",`
+	const repeatCount = 920_000
+
+	forgetStream := newLargePathsStream(
+		`[{"tags":["profile:work"],"host":"desk","paths":null,"keep":[{"id":"aaaa1111bbbb2222","short_id":"aaaa1111","time":"2026-12-07T08:00:00Z","paths":[`,
+		pathItem,
+		`"/home/user/last.txt"],"tags":["profile:work"]}],"remove":[{"id":"cccc3333dddd4444","short_id":"cccc3333","time":"2026-12-06T08:00:00Z","paths":["/only/one.txt"]}]}]`,
+		repeatCount,
+	)
+	snapStream := newLargePathsStream(
+		`[{"id":"eeee5555ffff6666","short_id":"eeee5555","time":"2026-12-07T09:00:00Z","paths":[`,
+		pathItem,
+		`"/home/user/final.txt"],"summary":{"total_bytes_processed":4096}}]`,
+		repeatCount,
+	)
+
+	// Act
+	forgetRes, forgetErr := parseForgetJSONStream(forgetStream)
+	snaps, snapErr := parseSnapshotsJSONStream(snapStream)
+
+	// Assert
+	if forgetErr != nil {
+		t.Fatalf("parseForgetJSONStream(>70MiB) failed: %v", forgetErr)
+	}
+	if len(forgetRes.KeptSnapshots) != 1 || len(forgetRes.RemovedSnapshots) != 1 {
+		t.Fatalf("unexpected forget counts: kept=%d removed=%d", len(forgetRes.KeptSnapshots), len(forgetRes.RemovedSnapshots))
+	}
+	if len(forgetRes.KeptSnapshots[0].Paths) != maxSnapshotPaths {
+		t.Fatalf("expected kept snapshot paths capped at %d, got %d", maxSnapshotPaths, len(forgetRes.KeptSnapshots[0].Paths))
+	}
+	if snapErr != nil {
+		t.Fatalf("parseSnapshotsJSONStream(>70MiB) failed: %v", snapErr)
+	}
+	if len(snaps) != 1 || snaps[0].ID != "eeee5555ffff6666" || snaps[0].Size != 4096 {
+		t.Fatalf("unexpected snapshot decoded: %+v", snaps)
+	}
+	if len(snaps[0].Paths) != maxSnapshotPaths {
+		t.Fatalf("expected snapshot paths capped at %d, got %d", maxSnapshotPaths, len(snaps[0].Paths))
+	}
+}
+
+func TestParseStreamEdgeCases_EmptyNullNoiseAndListFiles(t *testing.T) {
+	// Arrange & Act
+	emptySnaps, errEmptySnaps := parseSnapshotsJSONStream(strings.NewReader("   \n"))
+	nullSnaps, errNullSnaps := parseSnapshotsJSONStream(strings.NewReader("null\n"))
+	emptyForget, errEmptyForget := parseForgetJSONStream(strings.NewReader(""))
+	nullForget, errNullForget := parseForgetJSONStream(strings.NewReader("null"))
+	_, errNoiseOnly := parseForgetJSONStream(strings.NewReader("not json at all\n"))
+	lsEntries, errLS := parseListFilesNDJSONStream(&chunkedStreamReader{
+		chunks: [][]byte{
+			[]byte(`{"struct_type":"node","name":"a.txt","type":"file","path":"/a.txt","size":12}` + "\n"),
+			[]byte(`{"message_type":"summary"}` + "\n"),
+		},
+	})
+
+	// Assert
+	if errEmptySnaps != nil || len(emptySnaps) != 0 || errNullSnaps != nil || len(nullSnaps) != 0 {
+		t.Fatalf("expected empty/null snapshots to succeed cleanly: err=%v/%v", errEmptySnaps, errNullSnaps)
+	}
+	if errEmptyForget != nil || len(emptyForget.KeptSnapshots) != 0 || errNullForget != nil || len(nullForget.KeptSnapshots) != 0 {
+		t.Fatalf("expected empty/null forget to succeed cleanly: err=%v/%v", errEmptyForget, errNullForget)
+	}
+	if domain.ErrorCode(errNoiseOnly) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected non-JSON noise-only stream to fail, got %v", errNoiseOnly)
+	}
+	if errLS != nil || len(lsEntries) != 1 || lsEntries[0].Path != "/a.txt" {
+		t.Fatalf("unexpected ListFiles stream result: %+v err=%v", lsEntries, errLS)
+	}
+}
+
+func TestParseStream_BracketAndNullWarningsTrailingLogsNullElementsAndTruncatedPEM(t *testing.T) {
+	// Arrange
+	snapsWithLogs := "[WARN] cache lock busy\nnull pointer warning\n" +
+		`[null,{"id":"12345678","short_id":"12345678"}]` +
+		"\n[INFO] finished cleanly\n"
+	forgetWithLogs := "[INFO] applying policy\n" +
+		`[{"keep":[null,{"id":"87654321","short_id":"87654321"}],"remove":[null]}]` +
+		"\nwarning: trailing summary line\n"
+	truncPEM := "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw_TRUNCATED"
+
+	// Act
+	snaps, errSnaps := parseSnapshotsJSONStream(strings.NewReader(snapsWithLogs))
+	forgetRes, errForget := parseForgetJSONStream(strings.NewReader(forgetWithLogs))
+	pemErr := wrapStreamJSONParseError("forget", 1024, []byte(truncPEM), io.ErrUnexpectedEOF)
+
+	// Assert
+	if errSnaps != nil || len(snaps) != 1 || snaps[0].ID != "12345678" {
+		t.Fatalf("expected [WARN]/null-line skipped, null element dropped, and trailing log tolerated; got snaps=%+v err=%v", snaps, errSnaps)
+	}
+	if errForget != nil || len(forgetRes.KeptSnapshots) != 1 || forgetRes.KeptSnapshots[0].ID != "87654321" || len(forgetRes.RemovedSnapshots) != 0 {
+		t.Fatalf("expected forget stream to skip [INFO], drop null entries, and tolerate trailing log; got res=%+v err=%v", forgetRes, errForget)
+	}
+	if detail := domain.ErrorDetail(pemErr); strings.Contains(detail, "MIIEvQIBADAN") || !strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("expected truncated PEM private key masked in preview, got %q", detail)
 	}
 }
