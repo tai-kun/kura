@@ -9,8 +9,11 @@ import {
 import type { EnvHealth, Progress, RunRecord } from "../types/kura";
 import {
   DIAGNOSTICS_READ_STORAGE_KEY,
+  FAST_SYNC_INTERVAL_MS,
+  FOCUS_SYNC_THROTTLE_MS,
   LOW_SEVERITY_HISTORY_TTL_MS,
   buildHealthIssueKey,
+  cancelBackupRun,
   changeStoreTheme,
   clearNotifications,
   computeUnreadDiagnostics,
@@ -20,12 +23,15 @@ import {
   kuraToaster,
   markAllNotificationsRead,
   markDiagnosticsRead,
+  notifyProfileMutated,
   pushNotification,
   refreshKuraData,
   resetKuraStoreForTest,
+  runBackupTarget,
   setOptimisticProgress,
   setStoreProfiles,
   subscribeKuraStore,
+  syncActiveBackupState,
 } from "./kuraStore";
 
 afterEach(() => {
@@ -545,5 +551,192 @@ describe("kuraApi parseKuraError & target upload limit defaults", () => {
     expect(secondaryGDrive.recovery.uploadLimitKiB).toBe(1220);
     expect(secondaryGDrive.recovery.uploadLimitValue).toBe(10);
     expect(secondaryGDrive.recovery.uploadLimitUnit).toBe("Mbps");
+  });
+});
+
+describe("kuraStore declarative backup actions, deduplicated notifications & adaptive sync", () => {
+  it("runs and cancels backups via store actions, deduplicates completion notifications across event and RPC", async () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([profile]);
+    let completedCb: ((rec: RunRecord) => void) | undefined;
+    vi.spyOn(kuraApi.events, "onBackupCompleted").mockImplementation((cb) => {
+      completedCb = cb;
+      return () => {};
+    });
+    const unsubscribe = subscribeKuraStore(() => {});
+    try {
+      const completedRec = makeRun({
+        id: "run-dedup-1",
+        profileId: "work",
+        targetId: "local",
+        status: "success",
+      });
+      let resolveRun: ((rec: RunRecord) => void) | undefined;
+      const runSpy = vi.spyOn(kuraApi.backup, "runNow").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveRun = resolve;
+          }),
+      );
+      vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([completedRec]);
+
+      // Act
+      const firstPromise = runBackupTarget("work", "local");
+      const duplicateResult = await runBackupTarget("work", "local");
+
+      // Assert
+      expect(duplicateResult).toBeNull();
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(getKuraSnapshot().activeProgress["work:local"]?.runId).toBe("pending:work:local");
+
+      // Act
+      completedCb?.(completedRec);
+      resolveRun?.(completedRec);
+      await firstPromise;
+
+      // Assert
+      expect(getKuraSnapshot().notifications).toHaveLength(1);
+      expect(getKuraSnapshot().notifications[0]?.title).toContain("仕事用");
+      expect(getKuraSnapshot().activeProgress["work:local"]).toBeUndefined();
+
+      // Act
+      await syncActiveBackupState();
+      const cancelSpy = vi.spyOn(kuraApi.backup, "cancel").mockResolvedValueOnce(true);
+      const liveCancelProgress: Progress = {
+        runId: "run-live-cancel",
+        profileId: "work",
+        targetId: "local",
+        percent: 25,
+        bytesDone: 250,
+        bytesTotal: 1000,
+        currentFile: "a.txt",
+        speedBps: 500,
+      };
+      vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValue([liveCancelProgress]);
+      setOptimisticProgress("work:local", liveCancelProgress);
+      const canceled = await cancelBackupRun("run-live-cancel");
+
+      // Assert
+      expect(canceled).toBe(true);
+      expect(cancelSpy).toHaveBeenCalledWith("run-live-cancel");
+      expect(getKuraSnapshot().cancelingRunIds).toContain("run-live-cancel");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("polls rapidly after notifyProfileMutated, detects external running-to-completed transitions, and throttles focus sync", async () => {
+    // Arrange
+    vi.useFakeTimers();
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([profile]);
+    const nowIso = new Date().toISOString();
+    const runningRec = makeRun({
+      id: "ext-run-1",
+      profileId: "work",
+      targetId: "local",
+      status: "running",
+      startedAt: nowIso,
+      finishedAt: undefined,
+    });
+    const finishedRec = makeRun({
+      id: "ext-run-1",
+      profileId: "work",
+      targetId: "local",
+      status: "success",
+      startedAt: nowIso,
+      finishedAt: nowIso,
+    });
+    const listRunsSpy = vi
+      .spyOn(kuraApi.backup, "listRuns")
+      .mockResolvedValueOnce([runningRec])
+      .mockResolvedValue([finishedRec]);
+    vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValue([]);
+
+    const unsubscribe = subscribeKuraStore(() => {});
+    try {
+      // Act
+      notifyProfileMutated();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Assert
+      expect(getKuraSnapshot().runs[0]?.status).toBe("running");
+
+      // Act
+      await vi.advanceTimersByTimeAsync(FAST_SYNC_INTERVAL_MS);
+
+      // Assert
+      expect(getKuraSnapshot().runs[0]?.status).toBe("success");
+      expect(getKuraSnapshot().notifications).toHaveLength(1);
+
+      // Act
+      const callsBeforeFocus = listRunsSpy.mock.calls.length;
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listRunsSpy.mock.calls.length).toBe(callsBeforeFocus);
+
+      await vi.advanceTimersByTimeAsync(FOCUS_SYNC_THROTTLE_MS);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listRunsSpy.mock.calls.length).toBeGreaterThan(callsBeforeFocus);
+
+      await syncActiveBackupState();
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
+  it("notifies completion when a run was tracked only in activeProgress and discards stale sync results after reset", async () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([profile]);
+    setOptimisticProgress("work:local", {
+      runId: "live-only-1",
+      profileId: "work",
+      targetId: "local",
+      percent: 60,
+      bytesDone: 600,
+      bytesTotal: 1000,
+      currentFile: "doc.pdf",
+      speedBps: 500,
+      external: true,
+    });
+    const completedRec = makeRun({
+      id: "live-only-1",
+      profileId: "work",
+      targetId: "local",
+      status: "success",
+    });
+    vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValueOnce([]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValueOnce([completedRec]);
+
+    // Act
+    await syncActiveBackupState();
+
+    // Assert
+    expect(getKuraSnapshot().notifications).toHaveLength(1);
+    expect(getKuraSnapshot().notifications[0]?.title).toContain("仕事用");
+
+    // Arrange: start an in-flight sync, then reset store before it resolves
+    let resolveRuns: ((runs: Array<RunRecord>) => void) | undefined;
+    vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValueOnce([]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRuns = resolve;
+        }),
+    );
+
+    // Act
+    const staleSync = syncActiveBackupState();
+    resetKuraStoreForTest();
+    resolveRuns?.([makeRun({ id: "stale-after-reset", status: "failed" })]);
+    await staleSync;
+
+    // Assert
+    expect(getKuraSnapshot().runs).toHaveLength(0);
+    expect(getKuraSnapshot().notifications).toHaveLength(0);
   });
 });

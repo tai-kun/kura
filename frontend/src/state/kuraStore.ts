@@ -3,6 +3,7 @@ import {
   DEFAULT_PRESET_FOLDERS,
   embeddedCatalogs,
   kuraApi,
+  parseKuraError,
   resetFallbackApiForTest,
 } from "../api/kura";
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
@@ -22,6 +23,7 @@ import type {
   UpdateProgress,
   UpdateStatus,
 } from "../types/kura";
+import { selectActiveJobs } from "./kuraSelectors";
 
 export interface KuraSnapshot {
   initialized: boolean;
@@ -39,6 +41,7 @@ export interface KuraSnapshot {
   updateStatus: UpdateStatus | null;
   updateProgress: UpdateProgress | null;
   activeProgress: Record<string, Progress>;
+  cancelingRunIds: ReadonlyArray<string>;
   notifications: Array<NotificationItem>;
   diagnosticsRead: DiagnosticsReadState;
   serviceErrors: Partial<Record<ServiceKey, string>>;
@@ -57,8 +60,14 @@ const THEME_STORAGE_KEY = "kura:theme:v1";
 const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
 export const DIAGNOSTICS_READ_STORAGE_KEY = "kura:diagnostics-read:v1";
 export const LOW_SEVERITY_HISTORY_TTL_MS = 5 * 60 * 1000;
+export const FAST_SYNC_INTERVAL_MS = 2500;
+export const IDLE_SYNC_INTERVAL_MS = 30_000;
+export const POST_SAVE_WATCH_MS = 30_000;
+export const FOCUS_SYNC_THROTTLE_MS = 3000;
+
 const MAX_NOTIFICATION_HISTORY = 50;
 const MAX_SEEN_RUN_IDS = 100;
+const MAX_NOTIFIED_RUN_IDS = 200;
 const TOAST_DURATION_MS: Record<NotificationSeverity, number> = {
   info: 4500,
   success: 4500,
@@ -66,17 +75,44 @@ const TOAST_DURATION_MS: Record<NotificationSeverity, number> = {
   error: Number.POSITIVE_INFINITY,
 };
 
+const WARNING_ERROR_CODES = new Set([
+  "error.lock.too_fresh",
+  "error.lock.active_same_host",
+  "error.lock.active_other_host",
+  "error.retention.min_keep_guard",
+  "error.target.unmounted",
+  "error.process.locked",
+]);
+
+const STATUS_JA = new Map<string, string>([
+  ["success", "成功"],
+  ["warning", "警告"],
+  ["failed", "失敗"],
+  ["skipped", "スキップ"],
+  ["canceled", "キャンセル"],
+  ["running", "実行中"],
+]);
+
 export const kuraToaster = createToaster({ duration: 4500 });
 
 const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let notificationSeq = 0;
+
+const notifiedRunIds = new Set<string>();
+const inFlightBackupKeys = new Map<string, string>();
 
 const listeners = new Set<() => void>();
 let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
 let revalidateInFlight: { promise: Promise<void>; includeCritical: boolean } | null = null;
 let revalidateInFlightCount = 0;
+let activeSyncInFlight: Promise<void> | null = null;
+let lastActiveSyncAt = 0;
+let postSaveWatchUntil = 0;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let currentPollIntervalMs: number | null = null;
 let fetchSeq = 0;
+let storeEpoch = 0;
 let diagnosticsTabActive = false;
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
@@ -88,6 +124,104 @@ function tryStorage(op: () => void): void {
   } catch {
     return;
   }
+}
+
+function createIdempotencyKey(prefix: string): string {
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}:${id}`;
+}
+
+function translateFromStore(key: string, params?: Record<string, string | number>): string {
+  let msg = snapshot.dict[key] ?? embeddedCatalogs.en[key] ?? key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      msg = msg.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return msg;
+}
+
+function formatRunErrorDetailFromStore(rec: RunRecord): string | undefined {
+  if (!rec.errorCode) {
+    return undefined;
+  }
+  const params: Record<string, string | number> = {};
+  if (rec.errorParams) {
+    for (const [k, v] of Object.entries(rec.errorParams)) {
+      if (typeof v === "string" || typeof v === "number") {
+        params[k] = v;
+      }
+    }
+  }
+  if (!("detail" in params) && rec.detailLog) {
+    const firstLine = rec.detailLog
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    if (firstLine) {
+      params.detail = firstLine;
+    }
+  }
+  return translateFromStore(rec.errorCode, params);
+}
+
+function recordNotifiedRunId(runId: string): boolean {
+  if (notifiedRunIds.has(runId)) {
+    return false;
+  }
+  notifiedRunIds.add(runId);
+  if (notifiedRunIds.size > MAX_NOTIFIED_RUN_IDS) {
+    const oldest = notifiedRunIds.values().next().value;
+    if (oldest !== undefined) {
+      notifiedRunIds.delete(oldest);
+    }
+  }
+  return true;
+}
+
+function notifyRunCompleted(rec: RunRecord): void {
+  if (rec.status === "running") {
+    return;
+  }
+  if (!recordNotifiedRunId(rec.id)) {
+    return;
+  }
+  const profile = snapshot.profiles.find((p) => p.id === rec.profileId);
+  const profileName = profile?.name || rec.profileId;
+  const target = profile?.targets.find((tgt) => tgt.id === rec.targetId);
+  const targetLabel = target ? translateFromStore(`provider.${target.type}.name`) : rec.targetId;
+  const statusText =
+    snapshot.lang === "ja" ? (STATUS_JA.get(rec.status) ?? rec.status) : rec.status;
+  const severity: NotificationSeverity =
+    rec.status === "failed"
+      ? "error"
+      : rec.status === "warning" || rec.status === "skipped"
+        ? "warning"
+        : "success";
+
+  pushNotification({
+    title: `${profileName}（${targetLabel}）: ${statusText}`,
+    description: formatRunErrorDetailFromStore(rec),
+    detail: rec.detailLog,
+    errorCode: rec.errorCode,
+    severity,
+  });
+}
+
+function pushStoreActionError(error: unknown): void {
+  const fallback = snapshot.lang === "ja" ? "操作に失敗しました" : "Operation failed";
+  const parsed = parseKuraError(error, translateFromStore, fallback);
+  const severity: NotificationSeverity =
+    parsed.code && WARNING_ERROR_CODES.has(parsed.code) ? "warning" : "error";
+  pushNotification({
+    title: parsed.summary,
+    detail: parsed.detail,
+    errorCode: parsed.code,
+    severity,
+  });
 }
 
 function sanitizePatterns(items: ReadonlyArray<unknown>): Array<string> {
@@ -274,6 +408,18 @@ function mergeActiveProgress(
   return merged;
 }
 
+function pruneCancelingRunIds(
+  cancelingRunIds: ReadonlyArray<string>,
+  activeProgress: KuraSnapshot["activeProgress"],
+): ReadonlyArray<string> {
+  if (cancelingRunIds.length === 0) {
+    return cancelingRunIds;
+  }
+  const activeRunIds = new Set(Object.values(activeProgress).map((p) => p.runId));
+  const next = cancelingRunIds.filter((id) => activeRunIds.has(id));
+  return next.length === cancelingRunIds.length ? cancelingRunIds : next;
+}
+
 const toErrorMessage = (reason: unknown): string =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -297,6 +443,7 @@ function createInitialSnapshot(): KuraSnapshot {
     updateStatus: null,
     updateProgress: null,
     activeProgress: {},
+    cancelingRunIds: [],
     notifications: [],
     diagnosticsRead: readStoredDiagnosticsRead(),
     serviceErrors: {},
@@ -304,8 +451,43 @@ function createInitialSnapshot(): KuraSnapshot {
   };
 }
 
+function stopAdaptivePoll(): void {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  currentPollIntervalMs = null;
+}
+
+function rescheduleAdaptivePoll(): void {
+  if (listeners.size === 0) {
+    stopAdaptivePoll();
+    return;
+  }
+  if (typeof document !== "undefined" && document.hidden) {
+    stopAdaptivePoll();
+    return;
+  }
+  const now = Date.now();
+  const hasActiveJobs =
+    Object.keys(selectActiveJobs(snapshot.runs, snapshot.activeProgress, now)).length > 0;
+  const inPostSaveWatch = now < postSaveWatchUntil;
+  const desiredMs =
+    hasActiveJobs || inPostSaveWatch ? FAST_SYNC_INTERVAL_MS : IDLE_SYNC_INTERVAL_MS;
+
+  if (currentPollIntervalMs === desiredMs && pollTimer !== null) {
+    return;
+  }
+  stopAdaptivePoll();
+  currentPollIntervalMs = desiredMs;
+  pollTimer = setInterval(() => {
+    void syncActiveBackupState();
+  }, desiredMs);
+}
+
 function updateSnapshot(updater: (prev: KuraSnapshot) => KuraSnapshot): void {
   snapshot = updater(snapshot);
+  rescheduleAdaptivePoll();
   for (const listener of listeners) {
     listener();
   }
@@ -322,7 +504,7 @@ function attachRuntimeEvents(): void {
         activeProgress: { ...prev.activeProgress, [`${p.profileId}:${p.targetId}`]: p },
       })),
     ),
-    kuraApi.events.onBackupCompleted((rec) =>
+    kuraApi.events.onBackupCompleted((rec) => {
       updateSnapshot((prev) => {
         const activeProgress = { ...prev.activeProgress };
         delete activeProgress[`${rec.profileId}:${rec.targetId}`];
@@ -330,11 +512,13 @@ function attachRuntimeEvents(): void {
         return {
           ...prev,
           activeProgress,
+          cancelingRunIds: prev.cancelingRunIds.filter((id) => id !== rec.id),
           runs: nextRuns,
           diagnosticsRead: syncDiagnosticsReadIfActive(nextRuns, prev.health, prev.diagnosticsRead),
         };
-      }),
-    ),
+      });
+      notifyRunCompleted(rec);
+    }),
     kuraApi.events.onMountChanged((mounts) => updateSnapshot((prev) => ({ ...prev, mounts }))),
     kuraApi.events.onUpdateAvailable((rel) =>
       updateSnapshot((prev) => ({
@@ -368,7 +552,27 @@ function attachRuntimeEvents(): void {
     offs.push(() => mq.removeEventListener("change", onMediaChange));
   }
 
+  const handleForegroundSync = () => {
+    const isHidden = typeof document !== "undefined" && document.hidden;
+    rescheduleAdaptivePoll();
+    if (!isHidden && Date.now() - lastActiveSyncAt >= FOCUS_SYNC_THROTTLE_MS) {
+      void syncActiveBackupState();
+    }
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", handleForegroundSync);
+    offs.push(() => window.removeEventListener("focus", handleForegroundSync));
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleForegroundSync);
+    offs.push(() => document.removeEventListener("visibilitychange", handleForegroundSync));
+  }
+
+  rescheduleAdaptivePoll();
+
   detachEvents = () => {
+    stopAdaptivePoll();
     for (const off of offs) {
       off();
     }
@@ -437,6 +641,7 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
           );
           return;
         }
+        lastActiveSyncAt = Date.now();
         updateSnapshot((prev) => {
           const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
             ? {}
@@ -458,6 +663,10 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
               ? runsRes.value
               : prev.runs;
           const nextHealth = healthRes.status === "fulfilled" ? healthRes.value : prev.health;
+          const nextActiveProgress =
+            activeProgressRes.status === "fulfilled" && Array.isArray(activeProgressRes.value)
+              ? mergeActiveProgress(prev.activeProgress, activeProgressRes.value)
+              : prev.activeProgress;
           return {
             ...prev,
             initialized: includeCritical ? true : prev.initialized,
@@ -494,10 +703,8 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
               includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
                 ? updateRes.value
                 : prev.updateStatus,
-            activeProgress:
-              activeProgressRes.status === "fulfilled" && Array.isArray(activeProgressRes.value)
-                ? mergeActiveProgress(prev.activeProgress, activeProgressRes.value)
-                : prev.activeProgress,
+            activeProgress: nextActiveProgress,
+            cancelingRunIds: pruneCancelingRunIds(prev.cancelingRunIds, nextActiveProgress),
             serviceErrors: nextErrors,
             lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
           };
@@ -552,6 +759,180 @@ export function refreshKuraData(): Promise<void> {
     return revalidateInFlight.promise;
   }
   return fetchAndMerge(true);
+}
+
+/** Lightweight sync of active progress and run history to detect external or background jobs. */
+export function syncActiveBackupState(): Promise<void> {
+  if (activeSyncInFlight !== null) {
+    return activeSyncInFlight;
+  }
+  const epoch = storeEpoch;
+  const prevRunningIds = new Set<string>();
+  for (const run of snapshot.runs) {
+    if (run.status === "running") {
+      prevRunningIds.add(run.id);
+    }
+  }
+  for (const prog of Object.values(snapshot.activeProgress)) {
+    if (!prog.runId.startsWith("pending:")) {
+      prevRunningIds.add(prog.runId);
+    }
+  }
+  lastActiveSyncAt = Date.now();
+  const task = Promise.allSettled([
+    kuraApi.backup.listActiveProgress(),
+    kuraApi.backup.listRuns({ limit: 1000 }),
+  ])
+    .then(([activeProgressRes, runsRes]) => {
+      if (epoch !== storeEpoch) {
+        return;
+      }
+      const completedExternalRuns: Array<RunRecord> = [];
+      updateSnapshot((prev) => {
+        const nextRuns =
+          runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
+            ? runsRes.value
+            : prev.runs;
+        const nextActiveProgress =
+          activeProgressRes.status === "fulfilled" && Array.isArray(activeProgressRes.value)
+            ? mergeActiveProgress(prev.activeProgress, activeProgressRes.value)
+            : prev.activeProgress;
+        const nextErrors = { ...prev.serviceErrors };
+        applyServiceError(nextErrors, "runs", runsRes);
+
+        if (runsRes.status === "fulfilled" && Array.isArray(runsRes.value)) {
+          for (const rec of nextRuns) {
+            if (rec.status !== "running" && prevRunningIds.has(rec.id)) {
+              completedExternalRuns.push(rec);
+            }
+          }
+        }
+
+        return {
+          ...prev,
+          runs: nextRuns,
+          activeProgress: nextActiveProgress,
+          cancelingRunIds: pruneCancelingRunIds(prev.cancelingRunIds, nextActiveProgress),
+          diagnosticsRead: reconcileDiagnosticsRead(
+            nextRuns,
+            prev.health,
+            false,
+            prev.diagnosticsRead,
+          ),
+          serviceErrors: nextErrors,
+        };
+      });
+      for (const rec of completedExternalRuns) {
+        notifyRunCompleted(rec);
+      }
+    })
+    .finally(() => {
+      if (epoch !== storeEpoch) {
+        return;
+      }
+      if (activeSyncInFlight === task) {
+        activeSyncInFlight = null;
+      }
+      rescheduleAdaptivePoll();
+    });
+  activeSyncInFlight = task;
+  return task;
+}
+
+/** Opens a short high-frequency sync window after profile changes so scheduler-triggered runs appear promptly. */
+export function notifyProfileMutated(): void {
+  postSaveWatchUntil = Date.now() + POST_SAVE_WATCH_MS;
+  rescheduleAdaptivePoll();
+  void syncActiveBackupState();
+}
+
+/** Triggers a manual backup for a target through the centralized store lifecycle with double-run protection. */
+export async function runBackupTarget(
+  profileId: string,
+  targetId: string,
+): Promise<RunRecord | null> {
+  const key = `${profileId}:${targetId}`;
+  const activeJobs = selectActiveJobs(snapshot.runs, snapshot.activeProgress);
+  if (activeJobs[key] || inFlightBackupKeys.has(key)) {
+    return null;
+  }
+
+  const idempotencyKey = createIdempotencyKey(`backup:${key}`);
+  inFlightBackupKeys.set(key, idempotencyKey);
+
+  const pendingRunId = `pending:${key}`;
+  setOptimisticProgress(key, {
+    runId: pendingRunId,
+    profileId,
+    targetId,
+    percent: 0,
+    bytesDone: 0,
+    bytesTotal: 0,
+    currentFile: snapshot.lang === "ja" ? "準備中…" : "Preparing…",
+    speedBps: 0,
+  });
+
+  try {
+    const rec = await kuraApi.backup.runNow(profileId, targetId, idempotencyKey);
+    updateSnapshot((prev) => {
+      const activeProgress = { ...prev.activeProgress };
+      const current = activeProgress[key];
+      if (current && (current.runId === pendingRunId || current.runId === rec.id)) {
+        delete activeProgress[key];
+      }
+      const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500);
+      return {
+        ...prev,
+        activeProgress,
+        cancelingRunIds: prev.cancelingRunIds.filter((id) => id !== rec.id),
+        runs: nextRuns,
+        diagnosticsRead: syncDiagnosticsReadIfActive(nextRuns, prev.health, prev.diagnosticsRead),
+      };
+    });
+    notifyRunCompleted(rec);
+    void syncActiveBackupState();
+    return rec;
+  } catch (error) {
+    updateSnapshot((prev) => {
+      const activeProgress = { ...prev.activeProgress };
+      if (activeProgress[key]?.runId === pendingRunId) {
+        delete activeProgress[key];
+      }
+      return { ...prev, activeProgress };
+    });
+    pushStoreActionError(error);
+    return null;
+  } finally {
+    inFlightBackupKeys.delete(key);
+  }
+}
+
+/** Requests cancellation of an in-process backup run and tracks canceling state in the store. */
+export async function cancelBackupRun(runId: string): Promise<boolean> {
+  if (!runId || runId.startsWith("pending:") || snapshot.cancelingRunIds.includes(runId)) {
+    return false;
+  }
+  updateSnapshot((prev) => ({
+    ...prev,
+    cancelingRunIds: [...prev.cancelingRunIds, runId],
+  }));
+  try {
+    const canceled = await kuraApi.backup.cancel(runId);
+    if (!canceled) {
+      updateSnapshot((prev) => ({
+        ...prev,
+        cancelingRunIds: prev.cancelingRunIds.filter((id) => id !== runId),
+      }));
+    }
+    return canceled;
+  } catch (error) {
+    updateSnapshot((prev) => ({
+      ...prev,
+      cancelingRunIds: prev.cancelingRunIds.filter((id) => id !== runId),
+    }));
+    pushStoreActionError(error);
+    return false;
+  }
 }
 
 function buildNextDiagnosticsReadState(
@@ -864,14 +1245,21 @@ export function saveStoreDefaultExcludePatterns(patterns: ReadonlyArray<string>)
 
 export function resetKuraStoreForTest(): void {
   clearAllNotificationTimers();
+  stopAdaptivePoll();
   kuraToaster.dismiss();
   detachEvents?.();
   detachEvents = null;
   listeners.clear();
+  notifiedRunIds.clear();
+  inFlightBackupKeys.clear();
   initialLoadPromise = null;
   revalidateInFlight = null;
   revalidateInFlightCount = 0;
+  activeSyncInFlight = null;
+  lastActiveSyncAt = 0;
+  postSaveWatchUntil = 0;
   fetchSeq += 1;
+  storeEpoch += 1;
   diagnosticsTabActive = false;
   tryStorage(() => {
     localStorage.removeItem(LEGACY_SWR_STORAGE_KEY);
