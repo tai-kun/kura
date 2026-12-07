@@ -1,10 +1,10 @@
-name: Reusable Release Build
+name: Reusable Release Pipeline
 
 on:
   workflow_call:
     inputs:
       release_tag:
-        description: SemVer release tag to embed into binaries (e.g. v0.2.5 or v0.0.0-dryrun.1)
+        description: SemVer release tag to embed into binaries (e.g. v0.3.1 or v0.0.0-dryrun.1)
         required: true
         type: string
       dry_run:
@@ -22,8 +22,56 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: ${{ inputs.dry_run && 'Dry-Run' || 'Release' }} Verify Readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate release tag format
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag format: ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ inputs.dry_run }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install restic, rclone, and fuse3 for integration tests
+        run: sudo apt-get update && sudo apt-get install -y restic rclone fuse3
+      - name: Verify Go formatting and tests
+        run: |
+          test -z "$(gofmt -s -l .)"
+          go vet -tags headless ./...
+          go test -race -tags headless ./...
+      - name: Verify frontend quality gates and E2E
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend run fmt:check
+          pnpm --dir frontend run lint
+          pnpm --dir frontend run typecheck
+          pnpm --dir frontend run test
+          pnpm --dir frontend run build
+          go mod download github.com/wailsapp/wails/v3
+          node scripts/e2e.mjs
+
   build:
     name: ${{ inputs.dry_run && 'Dry-Run' || 'Release' }} (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: verify
     timeout-minutes: 20
     permissions:
       contents: read
@@ -90,7 +138,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          mkdir -p dist .tmp-release-build/keys .tmp-release-build/extract
+          mkdir -p dist .tmp-release-build/keys
           if [ "${DRY_RUN}" = "true" ]; then
             go run ./cmd/kura-sign keygen \
               -pub-out .tmp-release-build/keys/dummy.pub \
@@ -107,7 +155,8 @@ jobs:
           VERSION="${RELEASE_TAG}"
           COMMIT="${COMMIT_SHA::7}"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          BIN="dist/kura_${MATRIX_GOOS}_${MATRIX_GOARCH}${MATRIX_EXT}"
+          BIN_NAME="kura_${MATRIX_GOOS}_${MATRIX_GOARCH}${MATRIX_EXT}"
+          BIN="dist/${BIN_NAME}"
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${DATE} -X main.releasePublicKey=${PUBLIC_KEY}"
           go build -ldflags "${LDFLAGS}" -o "${BIN}" .
 
@@ -143,29 +192,13 @@ jobs:
           fi
 
           if [ "${DRY_RUN}" = "true" ]; then
-            (cd dist && sha256sum -- "${ARCHIVE}" > SHA256SUMS)
-            go run ./cmd/kura-sign sign \
-              -in dist/SHA256SUMS \
-              -out dist/SHA256SUMS.mldsa87.sig \
-              -key-file .tmp-release-build/keys/dummy.key \
-              -context "kura-release:${VERSION}:tai-kun/kura"
-            go run ./cmd/kura-sign verify \
-              -in dist/SHA256SUMS \
-              -sig dist/SHA256SUMS.mldsa87.sig \
-              -pub "${PUBLIC_KEY}" \
-              -version "${VERSION}" \
-              -repo "tai-kun/kura"
-            (cd dist && sha256sum -c SHA256SUMS)
-
-            if [ "${MATRIX_GOOS}" = "windows" ]; then
-              powershell.exe -NoProfile -Command "Expand-Archive -Path 'dist/${ARCHIVE}' -DestinationPath '.tmp-release-build/extract' -Force"
-            else
-              tar -xzf "dist/${ARCHIVE}" -C .tmp-release-build/extract
-            fi
-            EXTRACTED=".tmp-release-build/extract/kura_${MATRIX_GOOS}_${MATRIX_GOARCH}${MATRIX_EXT}"
-            EXTRACTED_INFO="$(go version -m "${EXTRACTED}")"
-            grep -Fq -- "-X main.version=${VERSION}" <<< "${EXTRACTED_INFO}"
-            grep -Fq -- "-X main.releasePublicKey=mldsa87:" <<< "${EXTRACTED_INFO}"
+            SIGNING_KEY="$(tr -d '\r\n' < .tmp-release-build/keys/dummy.key)"
+            ARTIFACTS_DIR="dist" \
+            RELEASE_TAG="${VERSION}" \
+            KURA_RELEASE_SIGNING_KEY="${SIGNING_KEY}" \
+            KURA_RELEASE_PUBLIC_KEY="${PUBLIC_KEY}" \
+            EXPECT_BINARIES="${BIN_NAME}" \
+              bash scripts/release-sign-and-verify.sh
           fi
       - name: Upload release archive artifact (release builds only)
         if: ${{ !inputs.dry_run }}

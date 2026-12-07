@@ -13,52 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify Release Readiness
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate release tag format
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "error: invalid release tag format: ${RELEASE_TAG}" >&2
-            exit 1
-          fi
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.26.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - name: Verify Go formatting and tests
-        run: |
-          test -z "$(gofmt -s -l .)"
-          go vet -tags headless ./...
-          go test -race -tags headless ./...
-      - name: Verify frontend quality gates and E2E
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend run fmt:check
-          pnpm --dir frontend run lint
-          pnpm --dir frontend run typecheck
-          pnpm --dir frontend run test
-          pnpm --dir frontend run build
-          go mod download github.com/wailsapp/wails/v3
-          node scripts/e2e.mjs
-
-  build:
-    name: Build Release Binaries
-    needs: verify
+  pipeline:
+    name: Verify and Build Release Binaries
     uses: ./.github/workflows/release-build.yml # zizmor: ignore[self-repository]
     with:
       release_tag: ${{ github.ref_name }}
@@ -69,7 +25,7 @@ jobs:
 
   publish:
     name: Sign, Attest, and Publish Release
-    needs: build
+    needs: pipeline
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -89,51 +45,14 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS and sign with ML-DSA-87
+      - name: Generate SHA256SUMS, sign with ML-DSA-87, and verify archives
         env:
+          ARTIFACTS_DIR: artifacts
+          RELEASE_TAG: ${{ github.ref_name }}
           KURA_RELEASE_SIGNING_KEY: ${{ secrets.KURA_RELEASE_SIGNING_KEY }}
           KURA_RELEASE_PUBLIC_KEY: ${{ vars.KURA_RELEASE_PUBLIC_KEY }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [ -z "${KURA_RELEASE_SIGNING_KEY}" ]; then
-            echo "error: secrets.KURA_RELEASE_SIGNING_KEY must be configured" >&2
-            exit 1
-          fi
-          if [ -z "${KURA_RELEASE_PUBLIC_KEY}" ]; then
-            echo "error: vars.KURA_RELEASE_PUBLIC_KEY must be configured" >&2
-            exit 1
-          fi
-          (cd artifacts && sha256sum -- *.tar.gz *.zip > SHA256SUMS)
-          go run ./cmd/kura-sign sign \
-            -in artifacts/SHA256SUMS \
-            -out artifacts/SHA256SUMS.mldsa87.sig \
-            -context "kura-release:${RELEASE_TAG}:tai-kun/kura"
-          go run ./cmd/kura-sign verify \
-            -in artifacts/SHA256SUMS \
-            -sig artifacts/SHA256SUMS.mldsa87.sig \
-            -version "${RELEASE_TAG}" \
-            -repo "tai-kun/kura"
-      - name: Verify signed release archive integrity and embedded version
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          (cd artifacts && sha256sum -c SHA256SUMS)
-          VERIFY_DIR="$(mktemp -d)"
-          trap 'rm -rf "${VERIFY_DIR}"' EXIT
-          tar -xzf artifacts/kura_linux_amd64.tar.gz -C "${VERIFY_DIR}"
-          tar -xzf artifacts/kura_darwin_arm64.tar.gz -C "${VERIFY_DIR}"
-          unzip -q artifacts/kura_windows_amd64.zip -d "${VERIFY_DIR}"
-          for bin in kura_linux_amd64 kura_darwin_arm64 kura_windows_amd64.exe; do
-            BUILD_INFO="$(go version -m "${VERIFY_DIR}/${bin}")"
-            if ! grep -Fq -- "-X main.version=${RELEASE_TAG}" <<< "${BUILD_INFO}"; then
-              echo "error: signed archive ${bin} missing main.version=${RELEASE_TAG}" >&2
-              exit 1
-            fi
-            if ! grep -Fq -- "-X main.releasePublicKey=mldsa87:" <<< "${BUILD_INFO}"; then
-              echo "error: signed archive ${bin} missing ML-DSA-87 release public key" >&2
-              exit 1
-            fi
-          done
+          EXPECT_BINARIES: "kura_linux_amd64 kura_darwin_arm64 kura_windows_amd64.exe"
+        run: bash scripts/release-sign-and-verify.sh
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
