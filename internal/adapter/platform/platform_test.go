@@ -466,3 +466,64 @@ func TestParseSchtasksKuraNames_FiltersOnlyKuraTasks(t *testing.T) {
 		t.Fatalf("unexpected parsed Kura task names: %v", names)
 	}
 }
+
+func TestSystemdScheduler_TimerChangeRefreshesStampWhileServiceOnlyPreservesStamp(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	unitDir := filepath.Join(tmp, "units")
+	stampDir := filepath.Join(tmp, "stamps")
+	logFile := filepath.Join(tmp, "systemctl.log")
+	stubBin := filepath.Join(tmp, "systemctl")
+
+	script := "#!/bin/sh\n" +
+		"echo \"$*\" >> " + logFile + "\n" +
+		"if [ \"$2\" = \"is-enabled\" ]; then\n" +
+		"  echo enabled\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(stubBin, []byte(script), 0o700); err != nil {
+		t.Fatalf("write stub systemctl: %v", err)
+	}
+
+	t0 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	now := t0
+	sched := &systemdScheduler{
+		unitDir:       unitDir,
+		timerStampDir: stampDir,
+		nowFn:         func() time.Time { return now },
+		systemctlBin:  stubBin,
+	}
+	job := domain.ScheduleJob{ID: "backup-work-local", OnCalendar: "hourly", Command: []string{"/usr/bin/kura", "run"}, Persistent: true}
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{job}); err != nil {
+		t.Fatalf("initial Sync: %v", err)
+	}
+	stampPath := filepath.Join(stampDir, "stamp-kura-backup-work-local.timer")
+
+	// Act 1: changing only the .service command must NOT refresh the existing timer stamp
+	now = t0.Add(2 * time.Hour)
+	serviceUpdated := job
+	serviceUpdated.Command = []string{"/usr/local/bin/kura", "run"}
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{serviceUpdated}); err != nil {
+		t.Fatalf("service-only Sync: %v", err)
+	}
+	infoSvcOnly, err := os.Stat(stampPath)
+
+	// Act 2: changing the .timer schedule MUST refresh the stamp to current time before restart
+	t2 := t0.Add(4 * time.Hour)
+	now = t2
+	timerUpdated := serviceUpdated
+	timerUpdated.OnCalendar = "daily 03:30"
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{timerUpdated}); err != nil {
+		t.Fatalf("timer-change Sync: %v", err)
+	}
+	infoTimerChanged, err2 := os.Stat(stampPath)
+
+	// Assert
+	if err != nil || !infoSvcOnly.ModTime().Equal(t0) {
+		t.Fatalf("expected service-only change to preserve original stamp %v, got %v err=%v", t0, infoSvcOnly.ModTime(), err)
+	}
+	if err2 != nil || !infoTimerChanged.ModTime().Equal(t2) {
+		t.Fatalf("expected timer schedule change to refresh stamp to %v before restart, got %v err=%v", t2, infoTimerChanged.ModTime(), err2)
+	}
+}

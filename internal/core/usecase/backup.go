@@ -2,6 +2,9 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,9 +25,13 @@ import (
 )
 
 const (
-	maxIdempotentEntries = 256
-	progressSinkCapacity = 64
-	progressSendTimeout  = 50 * time.Millisecond
+	maxIdempotentEntries    = 256
+	progressSinkCapacity    = 64
+	progressSendTimeout     = 50 * time.Millisecond
+	activeRunFileInterval   = 250 * time.Millisecond
+	activeRunsSubdir        = "active-runs"
+	reconcileRunningLimit   = 200
+	interruptedRunDetailMsg = "interrupted: previous process terminated unexpectedly before recording completion"
 )
 
 //declscope:shared // shared history persistence timeout across usecase workflows
@@ -43,6 +51,7 @@ type BackupUseCase struct {
 	events       port.EventSink
 	scanner      *scanner.Scanner
 	binaryPath   string
+	runtimeDir   string
 	profileCodec ProfileCodec
 	nowFn        func() time.Time
 	sleepFn      func(ctx context.Context, d time.Duration) error
@@ -57,6 +66,23 @@ type BackupUseCase struct {
 
 	runMu      *resilience.OrderedMutex
 	activeRuns map[string]*activeRun
+	activeWG   sync.WaitGroup
+}
+
+type externalActiveRunState struct {
+	RunID         string               `json:"runId"`
+	ProfileID     string               `json:"profileId"`
+	TargetID      string               `json:"targetId"`
+	Operation     domain.RunOperation  `json:"operation"`
+	TriggerSource domain.TriggerSource `json:"triggerSource"`
+	PID           int                  `json:"pid"`
+	StartedAt     time.Time            `json:"startedAt"`
+	UpdatedAt     time.Time            `json:"updatedAt"`
+	Percent       float64              `json:"percent"`
+	BytesDone     int64                `json:"bytesDone"`
+	BytesTotal    int64                `json:"bytesTotal"`
+	CurrentFile   string               `json:"currentFile"`
+	SpeedBps      int64                `json:"speedBps"`
 }
 
 type activeRun struct {
@@ -78,6 +104,7 @@ type BackupDeps struct {
 	Events       port.EventSink
 	Scanner      *scanner.Scanner
 	BinaryPath   string
+	RuntimeDir   string
 	ProfileCodec ProfileCodec
 }
 
@@ -104,6 +131,7 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		events:        deps.Events,
 		scanner:       sc,
 		binaryPath:    bin,
+		runtimeDir:    strings.TrimSpace(deps.RuntimeDir),
 		profileCodec:  deps.ProfileCodec,
 		nowFn:         func() time.Time { return time.Now().UTC() },
 		sleepFn:       sleepWithContext,
@@ -142,18 +170,184 @@ func (u *BackupUseCase) ActiveJobCount() int {
 	return len(u.activeRuns)
 }
 
-// ListActiveProgress returns the latest progress snapshot for each currently active run.
+// ListActiveProgress returns the latest progress snapshot for all active in-process and live external runs.
 func (u *BackupUseCase) ListActiveProgress() []domain.Progress {
 	u.runMu.Lock()
-	defer u.runMu.Unlock()
 	out := make([]domain.Progress, 0, len(u.activeRuns))
+	seenTargets := make(map[string]struct{}, len(u.activeRuns))
 	for _, ar := range u.activeRuns {
 		out = append(out, ar.progress)
+		if ar.progress.ProfileID != "" && ar.progress.TargetID != "" {
+			seenTargets[ar.progress.ProfileID+":"+ar.progress.TargetID] = struct{}{}
+		}
 	}
+	u.runMu.Unlock()
+
+	out = append(out, u.readLiveExternalRuns(context.Background(), seenTargets)...)
 	slices.SortFunc(out, func(a, b domain.Progress) int {
 		return strings.Compare(a.RunID, b.RunID)
 	})
 	return out
+}
+
+// WaitActiveRuns waits up to timeout for all active in-process backup/maintenance runs to finish cleanup and persistence.
+func (u *BackupUseCase) WaitActiveRuns(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		u.activeWG.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// ReconcileStaleRunningRuns marks orphaned running history records as failed without disturbing live in-process or external runs.
+func (u *BackupUseCase) ReconcileStaleRunningRuns(ctx context.Context) error {
+	if u.history == nil {
+		return nil
+	}
+	running, err := u.history.QueryRuns(ctx, domain.RunFilter{
+		Status: domain.RunStatusRunning,
+		Limit:  reconcileRunningLimit,
+	})
+	if err != nil || len(running) == 0 {
+		return err
+	}
+
+	targetActive := make(map[string]bool)
+	keptLatest := make(map[string]bool)
+	now := u.nowFn()
+	for _, rec := range running {
+		targetKey := rec.ProfileID + ":" + rec.TargetID
+		active, checked := targetActive[targetKey]
+		if !checked {
+			active = u.isTargetCurrentlyRunning(ctx, targetKey)
+			targetActive[targetKey] = active
+		}
+		if active && !keptLatest[targetKey] {
+			keptLatest[targetKey] = true
+			continue
+		}
+		finished := now
+		if finished.Before(rec.StartedAt) {
+			finished = rec.StartedAt
+		}
+		rec.Status = domain.RunStatusFailed
+		rec.FinishedAt = &finished
+		if rec.ErrorCode == "" {
+			rec.ErrorCode = domain.ErrCodeEngineFailed
+		}
+		appendDetailLog(&rec, interruptedRunDetailMsg)
+		if err := u.history.RecordRun(ctx, rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WatchExternalRuns polls shared active-run state files and bridges external CLI/scheduler progress and completion into EventSink.
+func (u *BackupUseCase) WatchExternalRuns(ctx context.Context, interval time.Duration) {
+	if u.events == nil || u.runtimeDir == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+	prevExternal := make(map[string]domain.Progress)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	poll := func() {
+		u.runMu.Lock()
+		localTargets := make(map[string]struct{}, len(u.activeRuns))
+		for _, ar := range u.activeRuns {
+			if ar.progress.ProfileID != "" && ar.progress.TargetID != "" {
+				localTargets[ar.progress.ProfileID+":"+ar.progress.TargetID] = struct{}{}
+			}
+		}
+		u.runMu.Unlock()
+
+		currentList := u.readLiveExternalRuns(ctx, localTargets)
+		current := make(map[string]domain.Progress, len(currentList))
+		for _, p := range currentList {
+			current[p.RunID] = p
+			if old, existed := prevExternal[p.RunID]; !existed || old != p {
+				u.events.EmitBackupProgress(p)
+			}
+		}
+		for runID, prev := range prevExternal {
+			if _, stillRunning := current[runID]; stillRunning {
+				continue
+			}
+			u.emitExternalCompletion(ctx, prev)
+		}
+		prevExternal = current
+	}
+
+	poll()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			poll()
+		}
+	}
+}
+
+func (u *BackupUseCase) emitExternalCompletion(ctx context.Context, prev domain.Progress) {
+	if u.events == nil {
+		return
+	}
+	if u.history != nil {
+		if rec, ok := u.findTerminalRunRecord(ctx, prev); ok {
+			u.events.EmitBackupCompleted(rec)
+			return
+		}
+		_ = u.ReconcileStaleRunningRuns(ctx)
+		if rec, ok := u.findTerminalRunRecord(ctx, prev); ok {
+			u.events.EmitBackupCompleted(rec)
+			return
+		}
+	}
+	now := u.nowFn()
+	u.events.EmitBackupCompleted(domain.RunRecord{
+		ID:         prev.RunID,
+		ProfileID:  prev.ProfileID,
+		TargetID:   prev.TargetID,
+		Operation:  domain.RunOpBackup,
+		Status:     domain.RunStatusFailed,
+		StartedAt:  now,
+		FinishedAt: &now,
+		ErrorCode:  domain.ErrCodeEngineFailed,
+	})
+}
+
+func (u *BackupUseCase) findTerminalRunRecord(ctx context.Context, prev domain.Progress) (domain.RunRecord, bool) {
+	runs, err := u.history.QueryRuns(ctx, domain.RunFilter{
+		ProfileID: prev.ProfileID,
+		TargetID:  prev.TargetID,
+		Limit:     10,
+	})
+	if err != nil {
+		return domain.RunRecord{}, false
+	}
+	for _, r := range runs {
+		if r.ID == prev.RunID && r.Status != domain.RunStatusRunning {
+			return r, true
+		}
+	}
+	return domain.RunRecord{}, false
 }
 
 // CancelRun cancels a running backup or maintenance job by runID.
@@ -169,6 +363,7 @@ func (u *BackupUseCase) CancelRun(runID string) bool {
 
 func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
+	u.activeWG.Add(1)
 	u.runMu.Lock()
 	u.activeRuns[runID] = &activeRun{
 		cancel:   cancel,
@@ -180,6 +375,7 @@ func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Con
 		u.runMu.Lock()
 		delete(u.activeRuns, runID)
 		u.runMu.Unlock()
+		u.activeWG.Done()
 	}
 }
 
@@ -255,11 +451,6 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
-	u.updateRunProgress(domain.Progress{
-		RunID:     runID,
-		ProfileID: profileID,
-		TargetID:  targetID,
-	})
 
 	if u.locker != nil {
 		lockKey := fmt.Sprintf("%s:%s", profileID, targetID)
@@ -269,6 +460,37 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		}
 		defer func() { _ = release() }()
 	}
+
+	var progressSink *resilience.BackpressureSink[domain.Progress]
+	var droppedProgress atomic.Int64
+	if u.events != nil {
+		progressSink = resilience.NewBackpressureSink(progressSinkCapacity, progressSendTimeout, u.events.EmitBackupProgress)
+		defer progressSink.Close()
+	}
+
+	initialProgress := domain.Progress{
+		RunID:     runID,
+		ProfileID: profileID,
+		TargetID:  targetID,
+	}
+	u.updateRunProgress(initialProgress)
+	if progressSink != nil {
+		if sendErr := progressSink.Send(runCtx, initialProgress); sendErr != nil {
+			droppedProgress.Add(1)
+		}
+	}
+	lastFileWrite := u.nowFn()
+	u.writeActiveRunFile(externalActiveRunState{
+		RunID:         runID,
+		ProfileID:     profileID,
+		TargetID:      targetID,
+		Operation:     domain.RunOpBackup,
+		TriggerSource: trigger,
+		PID:           os.Getpid(),
+		StartedAt:     startedAt,
+		UpdatedAt:     lastFileWrite,
+	})
+	defer u.removeActiveRunFile(profileID, targetID, runID)
 
 	if err := provider.Preflight(runCtx, target); err != nil {
 		status := domain.RunStatusFailed
@@ -310,13 +532,6 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	passwordCmd := u.passwordCommand(target.PasswordKeyringKey)
 	tags := []string{"profile:" + profile.ID}
 
-	var progressSink *resilience.BackpressureSink[domain.Progress]
-	var droppedProgress atomic.Int64
-	if u.events != nil {
-		progressSink = resilience.NewBackpressureSink(progressSinkCapacity, progressSendTimeout, u.events.EmitBackupProgress)
-		defer progressSink.Close()
-	}
-
 	var backupRes domain.BackupResult
 	initedOnce := false
 	err = u.executeWithRecovery(runCtx, spec, passwordCmd, target.Recovery, func(attemptCtx context.Context) error {
@@ -331,6 +546,25 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 			p.ProfileID = profileID
 			p.TargetID = targetID
 			u.updateRunProgress(p)
+			now := u.nowFn()
+			if p.Percent >= 100 || now.Sub(lastFileWrite) >= activeRunFileInterval {
+				lastFileWrite = now
+				u.writeActiveRunFile(externalActiveRunState{
+					RunID:         runID,
+					ProfileID:     profileID,
+					TargetID:      targetID,
+					Operation:     domain.RunOpBackup,
+					TriggerSource: trigger,
+					PID:           os.Getpid(),
+					StartedAt:     startedAt,
+					UpdatedAt:     now,
+					Percent:       p.Percent,
+					BytesDone:     p.BytesDone,
+					BytesTotal:    p.BytesTotal,
+					CurrentFile:   p.CurrentFile,
+					SpeedBps:      p.SpeedBps,
+				})
+			}
 			if progressSink != nil {
 				if sendErr := progressSink.Send(attemptCtx, p); sendErr != nil {
 					droppedProgress.Add(1)
@@ -834,4 +1068,170 @@ func (u *BackupUseCase) releaseInProcessTarget(key string) {
 	u.targetMu.Lock()
 	defer u.targetMu.Unlock()
 	delete(u.activeTargets, key)
+}
+
+func (u *BackupUseCase) isTargetActiveInProcess(key string) bool {
+	u.targetMu.Lock()
+	defer u.targetMu.Unlock()
+	_, exists := u.activeTargets[key]
+	return exists
+}
+
+func (u *BackupUseCase) isTargetCurrentlyRunning(ctx context.Context, targetKey string) bool {
+	if u.isTargetActiveInProcess(targetKey) {
+		return true
+	}
+	if u.locker == nil {
+		return false
+	}
+	release, err := u.locker.Acquire(ctx, targetKey)
+	if err != nil {
+		return domain.ErrorCode(err) == domain.ErrCodeProcessLocked
+	}
+	if release != nil {
+		_ = release()
+	}
+	return false
+}
+
+func (u *BackupUseCase) activeRunsDir() string {
+	if u.runtimeDir == "" {
+		return ""
+	}
+	return filepath.Join(u.runtimeDir, activeRunsSubdir)
+}
+
+func activeRunFileName(profileID, targetID string) string {
+	sum := sha256.Sum256([]byte(profileID + "\x00" + targetID))
+	suffix := "-" + hex.EncodeToString(sum[:4]) + ".json"
+	var b strings.Builder
+	raw := profileID + "_" + targetID
+	b.Grow(len(raw) + len(suffix))
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	b.WriteString(suffix)
+	return b.String()
+}
+
+func (u *BackupUseCase) writeActiveRunFile(state externalActiveRunState) {
+	dir := u.activeRunsDir()
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".active-*.json.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	dstPath := filepath.Join(dir, activeRunFileName(state.ProfileID, state.TargetID))
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
+
+func (u *BackupUseCase) removeActiveRunFile(profileID, targetID, runID string) {
+	dir := u.activeRunsDir()
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, activeRunFileName(profileID, targetID))
+	raw, err := os.ReadFile(path) //nolint:gosec // app-managed active-run state file in 0700 runtime dir
+	if err != nil {
+		return
+	}
+	var state externalActiveRunState
+	if json.Unmarshal(raw, &state) == nil && state.RunID != "" && state.RunID != runID {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func (u *BackupUseCase) readLiveExternalRuns(ctx context.Context, skipTargets map[string]struct{}) []domain.Progress {
+	dir := u.activeRunsDir()
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []domain.Progress
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		fullPath := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(fullPath) //nolint:gosec // app-managed active-run state file in 0700 runtime dir
+		if err != nil {
+			continue
+		}
+		var state externalActiveRunState
+		if err := json.Unmarshal(raw, &state); err != nil || state.RunID == "" || state.ProfileID == "" || state.TargetID == "" {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		targetKey := state.ProfileID + ":" + state.TargetID
+		if _, skip := skipTargets[targetKey]; skip {
+			continue
+		}
+		if !u.isExternalStateAlive(ctx, targetKey, state.PID) {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		out = append(out, domain.Progress{
+			RunID:       state.RunID,
+			ProfileID:   state.ProfileID,
+			TargetID:    state.TargetID,
+			Percent:     state.Percent,
+			BytesDone:   state.BytesDone,
+			BytesTotal:  state.BytesTotal,
+			CurrentFile: state.CurrentFile,
+			SpeedBps:    state.SpeedBps,
+			External:    true,
+		})
+	}
+	return out
+}
+
+func (u *BackupUseCase) isExternalStateAlive(ctx context.Context, targetKey string, pid int) bool {
+	if pid > 0 && u.inspector != nil {
+		return u.inspector.IsProcessAlive(pid)
+	}
+	if u.locker != nil {
+		release, err := u.locker.Acquire(ctx, targetKey)
+		if err != nil {
+			return domain.ErrorCode(err) == domain.ErrCodeProcessLocked
+		}
+		if release != nil {
+			_ = release()
+		}
+		return false
+	}
+	return false
 }

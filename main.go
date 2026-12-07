@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/tai-kun/kura/internal/adapter/destination"
 	"github.com/tai-kun/kura/internal/adapter/engine"
@@ -141,6 +142,7 @@ func run(args []string) int {
 		Events:       eventBridge,
 		Scanner:      scanner.New(),
 		BinaryPath:   binaryPath,
+		RuntimeDir:   plat.Paths.RuntimeDir,
 		ProfileCodec: tomlProfileCodec{},
 	})
 
@@ -230,9 +232,13 @@ func run(args []string) int {
 		return 1
 	}
 
+	_ = backupUC.ReconcileStaleRunningRuns(ctx)
+
 	if err := wailsapp.RunGUI(ctx, distFS, services, eventBridge, func(startupCtx context.Context) {
+		go backupUC.WatchExternalRuns(startupCtx, time.Second)
 		_, _ = updateUC.CheckUpdateOnStartup(startupCtx)
 	}, func() {
+		backupUC.WaitActiveRuns(5 * time.Second)
 		_ = restoreUC.UnmountAll()
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "GUI exited with error: %v\n", err)

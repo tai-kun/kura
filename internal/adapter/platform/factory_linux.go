@@ -66,9 +66,10 @@ type systemdScheduler struct {
 }
 
 type syncedTimerState struct {
-	existed    bool
-	changed    bool
-	persistent bool
+	existed      bool
+	changed      bool
+	timerChanged bool
+	persistent   bool
 }
 
 func (s *systemdScheduler) resolveTimerStampDir() string {
@@ -143,14 +144,16 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		oldService, svcErr := os.ReadFile(servicePath) //nolint:gosec // app-managed systemd unit in user unitDir
 		oldTimer, tmrErr := os.ReadFile(timerPath)     //nolint:gosec // app-managed systemd unit in user unitDir
 		existed := tmrErr == nil
-		changed := svcErr != nil || tmrErr != nil || !bytes.Equal(oldService, []byte(serviceContent)) || !bytes.Equal(oldTimer, []byte(timerContent))
+		serviceChanged := svcErr != nil || !bytes.Equal(oldService, []byte(serviceContent))
+		timerChanged := tmrErr != nil || !bytes.Equal(oldTimer, []byte(timerContent))
+		changed := serviceChanged || timerChanged
 
-		if svcErr != nil || !bytes.Equal(oldService, []byte(serviceContent)) {
+		if serviceChanged {
 			if err := os.WriteFile(servicePath, []byte(serviceContent), 0o600); err != nil {
 				return err
 			}
 		}
-		if tmrErr != nil || !bytes.Equal(oldTimer, []byte(timerContent)) {
+		if timerChanged {
 			if err := os.WriteFile(timerPath, []byte(timerContent), 0o600); err != nil {
 				return err
 			}
@@ -159,9 +162,10 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 			anyUnitModified = true
 		}
 		desired[unitBase] = syncedTimerState{
-			existed:    existed,
-			changed:    changed,
-			persistent: job.Persistent,
+			existed:      existed,
+			changed:      changed,
+			timerChanged: timerChanged,
+			persistent:   job.Persistent,
 		}
 	}
 
@@ -220,6 +224,10 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 			}
 			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
 		case isAlreadyEnabled && st.changed:
+			// Refresh the persistent timer stamp before restarting a modified .timer unit so systemd does not fire immediately for past calendar times.
+			if st.timerChanged && st.persistent {
+				_ = s.ensureTimerStamp(base)
+			}
 			_ = exec.CommandContext(ctx, systemctlBin, "--user", "restart", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
 		case !isAlreadyEnabled && st.changed:
 			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name

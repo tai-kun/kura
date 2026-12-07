@@ -6,8 +6,10 @@ import (
 	"archive/zip"
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -621,5 +623,239 @@ func TestIsRunCanceled_SeparatesDeadlineExceeded(t *testing.T) {
 	}
 	if !isRunCanceled(canceledCtx, context.Canceled) {
 		t.Fatalf("expected context.Canceled to be treated as cancellation")
+	}
+}
+
+type recordingEventSink struct {
+	mu        sync.Mutex
+	progress  []domain.Progress
+	completed []domain.RunRecord
+}
+
+func (s *recordingEventSink) EmitBackupProgress(p domain.Progress) {
+	s.mu.Lock()
+	s.progress = append(s.progress, p)
+	s.mu.Unlock()
+}
+
+func (s *recordingEventSink) EmitBackupCompleted(rec domain.RunRecord) {
+	s.mu.Lock()
+	s.completed = append(s.completed, rec)
+	s.mu.Unlock()
+}
+
+func (s *recordingEventSink) EmitMountChanged([]domain.ActiveMount)    {}
+func (s *recordingEventSink) EmitUpdateAvailable(domain.ReleaseInfo)   {}
+func (s *recordingEventSink) EmitUpdateProgress(domain.UpdateProgress) {}
+
+type keyedStubLocker struct {
+	mu     sync.Mutex
+	locked map[string]bool
+}
+
+func (l *keyedStubLocker) Acquire(_ context.Context, key string) (func() error, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.locked[key] {
+		return nil, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": key})
+	}
+	return func() error { return nil }, nil
+}
+
+func TestBackupUseCase_InitialProgressEventSharedStateAndExternalWatch(t *testing.T) {
+	// Arrange
+	runtimeDir := t.TempDir()
+	sink := &recordingEventSink{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	eng := &detailMockEngine{
+		backupFn: func(_ context.Context, onProgress func(domain.Progress)) (domain.BackupResult, error) {
+			close(started)
+			<-release
+			onProgress(domain.Progress{Percent: 100, BytesDone: 100, BytesTotal: 100})
+			return domain.BackupResult{SnapshotID: "snap-init"}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+		Events:      sink,
+		RuntimeDir:  runtimeDir,
+	})
+
+	// Act
+	done := make(chan error, 1)
+	go func() {
+		_, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+		done <- err
+	}()
+	<-started
+
+	stateFile := filepath.Join(runtimeDir, activeRunsSubdir, activeRunFileName("work", "local"))
+	_, statDuringErr := os.Stat(stateFile)
+	sink.mu.Lock()
+	initialEvents := len(sink.progress)
+	sink.mu.Unlock()
+
+	close(release)
+	waited := uc.WaitActiveRuns(2 * time.Second)
+	runErr := <-done
+	_, statAfterErr := os.Stat(stateFile)
+
+	// Assert
+	if runErr != nil || !waited {
+		t.Fatalf("expected clean backup and WaitActiveRuns=true, got err=%v waited=%v", runErr, waited)
+	}
+	if initialEvents < 1 {
+		t.Fatalf("expected immediate initial EmitBackupProgress before engine emits progress, got %d", initialEvents)
+	}
+	if statDuringErr != nil {
+		t.Fatalf("expected shared active-run state file while running, got %v", statDuringErr)
+	}
+	if !os.IsNotExist(statAfterErr) {
+		t.Fatalf("expected shared active-run state file removed after completion, got %v", statAfterErr)
+	}
+}
+
+func TestBackupUseCase_WatchExternalRunsAndCleanupDeadStateFiles(t *testing.T) {
+	// Arrange
+	runtimeDir := t.TempDir()
+	hist := &memHistoryStore{}
+	locker := &keyedStubLocker{locked: map[string]bool{"work:local": true}}
+	sink := &recordingEventSink{}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      &mockEngine{},
+		Locker:      locker,
+		Events:      sink,
+		RuntimeDir:  runtimeDir,
+	})
+
+	now := time.Now().UTC()
+	uc.writeActiveRunFile(externalActiveRunState{
+		RunID: "ext-live-1", ProfileID: "work", TargetID: "local",
+		Operation: domain.RunOpBackup, TriggerSource: domain.TriggerSchedule,
+		PID: 99999, StartedAt: now, UpdatedAt: now, Percent: 35,
+	})
+	uc.writeActiveRunFile(externalActiveRunState{
+		RunID: "ext-dead-1", ProfileID: "work", TargetID: "gdrive",
+		Operation: domain.RunOpBackup, TriggerSource: domain.TriggerSchedule,
+		PID: 88888, StartedAt: now, UpdatedAt: now, Percent: 10,
+	})
+
+	// Act: ListActiveProgress includes live external run and deletes dead orphan file
+	listed := uc.ListActiveProgress()
+	deadPath := filepath.Join(runtimeDir, activeRunsSubdir, activeRunFileName("work", "gdrive"))
+	_, deadStatErr := os.Stat(deadPath)
+
+	watchCtx, cancelWatch := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	go func() {
+		uc.WatchExternalRuns(watchCtx, 20*time.Millisecond)
+		close(watchDone)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	finished := now.Add(time.Minute)
+	_ = hist.RecordRun(context.Background(), domain.RunRecord{
+		ID: "ext-live-1", ProfileID: "work", TargetID: "local",
+		Operation: domain.RunOpBackup, TriggerSource: domain.TriggerSchedule,
+		Status: domain.RunStatusSuccess, StartedAt: now, FinishedAt: &finished,
+	})
+	locker.mu.Lock()
+	delete(locker.locked, "work:local")
+	locker.mu.Unlock()
+	uc.removeActiveRunFile("work", "local", "ext-live-1")
+	time.Sleep(60 * time.Millisecond)
+	cancelWatch()
+	<-watchDone
+
+	// Assert
+	if len(listed) != 1 || listed[0].RunID != "ext-live-1" || listed[0].Percent != 35 || !listed[0].External {
+		t.Fatalf("expected only live external run with External=true in ListActiveProgress, got %+v", listed)
+	}
+	if activeRunFileName("a_b", "c") == activeRunFileName("a", "b_c") {
+		t.Fatalf("expected distinct active-run file names for colliding underscore pairs")
+	}
+	if !os.IsNotExist(deadStatErr) {
+		t.Fatalf("expected dead external state file cleaned up, got err=%v", deadStatErr)
+	}
+	sink.mu.Lock()
+	progCount := len(sink.progress)
+	compCount := len(sink.completed)
+	sink.mu.Unlock()
+	if progCount == 0 || compCount == 0 {
+		t.Fatalf("expected WatchExternalRuns to emit progress and completion, got progress=%d completed=%d", progCount, compCount)
+	}
+}
+
+func TestBackupUseCase_ReconcileStaleRunningRunsRespectsLiveLocks(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	hist := &memHistoryStore{
+		runs: []domain.RunRecord{
+			{ID: "live-latest", ProfileID: "work", TargetID: "local", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerSchedule, Status: domain.RunStatusRunning, StartedAt: now.Add(-2 * time.Minute)},
+			{ID: "live-older-orphan", ProfileID: "work", TargetID: "local", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerSchedule, Status: domain.RunStatusRunning, StartedAt: now.Add(-2 * time.Hour)},
+			{ID: "dead-orphan", ProfileID: "work", TargetID: "gdrive", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerManual, Status: domain.RunStatusRunning, StartedAt: now.Add(-1 * time.Hour)},
+		},
+	}
+	locker := &keyedStubLocker{locked: map[string]bool{"work:local": true}}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      &mockEngine{},
+		Locker:      locker,
+	})
+	uc.nowFn = func() time.Time { return now }
+
+	// Act
+	if err := uc.ReconcileStaleRunningRuns(context.Background()); err != nil {
+		t.Fatalf("ReconcileStaleRunningRuns: %v", err)
+	}
+
+	// Assert
+	updated := make(map[string]domain.RunRecord)
+	for _, r := range hist.runs {
+		updated[r.ID] = r
+	}
+	if updated["live-latest"].Status != domain.RunStatusRunning {
+		t.Fatalf("expected latest running record on locked target preserved, got %s", updated["live-latest"].Status)
+	}
+	if updated["live-older-orphan"].Status != domain.RunStatusFailed || updated["live-older-orphan"].FinishedAt == nil {
+		t.Fatalf("expected older duplicate running record reconciled to failed, got %+v", updated["live-older-orphan"])
+	}
+	if updated["dead-orphan"].Status != domain.RunStatusFailed || !strings.Contains(updated["dead-orphan"].DetailLog, "interrupted:") {
+		t.Fatalf("expected unlocked orphan running record reconciled to failed with detail, got %+v", updated["dead-orphan"])
+	}
+}
+
+func TestBackupUseCase_ExternalLivenessPrefersInspectorAndIgnoresNonLockErrors(t *testing.T) {
+	// Arrange
+	ioErrLocker := stubLocker{err: domain.IOError(nil, "permission denied")}
+	ucWithInspector := NewBackupUseCase(BackupDeps{
+		Locker:    ioErrLocker,
+		Inspector: stubInspector{host: "h", alive: map[int]bool{4242: true, 4343: false}},
+	})
+	ucNoInspector := NewBackupUseCase(BackupDeps{
+		Locker: ioErrLocker,
+	})
+
+	// Act & Assert
+	if !ucWithInspector.isExternalStateAlive(context.Background(), "work:local", 4242) {
+		t.Fatalf("expected inspector alive PID to report external state alive without acquiring lock")
+	}
+	if ucWithInspector.isExternalStateAlive(context.Background(), "work:local", 4343) {
+		t.Fatalf("expected inspector dead PID to report external state dead")
+	}
+	if ucNoInspector.isExternalStateAlive(context.Background(), "work:local", 0) {
+		t.Fatalf("expected non-lock Acquire IO error not to be treated as active lock")
+	}
+	if ucNoInspector.isTargetCurrentlyRunning(context.Background(), "work:local") {
+		t.Fatalf("expected non-lock Acquire IO error not to block orphan reconciliation")
 	}
 }

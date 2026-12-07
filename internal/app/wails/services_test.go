@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tai-kun/kura/internal/adapter/destination"
 	"github.com/tai-kun/kura/internal/adapter/i18n"
@@ -398,5 +399,71 @@ func TestProfileService_SaveProfileNormalizesAndValidatesUploadLimit(t *testing.
 	// Assert
 	if domain.ErrorCode(excessiveErr) != domain.ErrCodeInvalidConfig {
 		t.Fatalf("expected invalid config for excessive UploadLimitValue, got %v", excessiveErr)
+	}
+}
+
+type memHistoryForSvc struct {
+	runs []domain.RunRecord
+}
+
+func (m *memHistoryForSvc) RecordRun(_ context.Context, rec domain.RunRecord) error {
+	for i := range m.runs {
+		if m.runs[i].ID == rec.ID {
+			m.runs[i] = rec
+			return nil
+		}
+	}
+	m.runs = append(m.runs, rec)
+	return nil
+}
+
+func (m *memHistoryForSvc) QueryRuns(_ context.Context, filter domain.RunFilter) ([]domain.RunRecord, error) {
+	var out []domain.RunRecord
+	for _, r := range m.runs {
+		if filter.Status != "" && r.Status != filter.Status {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (m *memHistoryForSvc) GetCursor(context.Context, string) (string, error) { return "", nil }
+func (m *memHistoryForSvc) SetCursor(context.Context, string, string) error   { return nil }
+func (m *memHistoryForSvc) GetUpdateCache(context.Context) (*domain.UpdateCacheRecord, error) {
+	return nil, nil
+}
+func (m *memHistoryForSvc) SetUpdateCache(context.Context, domain.UpdateCacheRecord) error {
+	return nil
+}
+
+func TestBackupService_ListRunsReconcilesOrphanedRunningRecords(t *testing.T) {
+	// Arrange
+	hist := &memHistoryForSvc{
+		runs: []domain.RunRecord{
+			{
+				ID:            "stale-run-1",
+				ProfileID:     "work",
+				TargetID:      "local",
+				Operation:     domain.RunOpBackup,
+				TriggerSource: domain.TriggerManual,
+				Status:        domain.RunStatusRunning,
+				StartedAt:     time.Now().UTC().Add(-10 * time.Minute),
+			},
+		},
+	}
+	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
+		History: hist,
+	})
+	svc := NewBackupService(backupUC, hist)
+
+	// Act
+	runs, err := svc.ListRuns(context.Background(), domain.RunFilter{Limit: 10})
+
+	// Assert
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRuns: len=%d err=%v", len(runs), err)
+	}
+	if runs[0].Status != domain.RunStatusFailed || runs[0].FinishedAt == nil {
+		t.Fatalf("expected orphaned running record reconciled on ListRuns, got %+v", runs[0])
 	}
 }
