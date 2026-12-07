@@ -309,8 +309,12 @@ func (a *App) runVersion() int {
 
 func (a *App) formatError(ctx context.Context, err error) string {
 	code := domain.ErrorCode(err)
+	detail := domain.ErrorDetail(err)
 	if code == "" || a.Translator == nil {
-		return err.Error()
+		if code != "" && detail != "" {
+			return fmt.Sprintf("%s\ndetail: %s", code, detail)
+		}
+		return domain.RedactSecrets(err.Error())
 	}
 	lang := "en"
 	if a.Locale != nil {
@@ -318,7 +322,11 @@ func (a *App) formatError(ctx context.Context, err error) string {
 			lang = detected
 		}
 	}
-	return a.Translator.T(lang, code, domain.ErrorParams(err))
+	summary := a.Translator.T(lang, code, domain.RedactErrorParams(domain.ErrorParams(err)))
+	if detail != "" && !strings.Contains(summary, detail) {
+		return fmt.Sprintf("%s\ndetail: %s", summary, detail)
+	}
+	return summary
 }
 
 func (a *App) printUsage() {

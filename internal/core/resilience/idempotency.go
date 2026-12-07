@@ -1,6 +1,9 @@
 package resilience
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 const defaultIdempotencyMaxEntries = 256
 
@@ -14,16 +17,28 @@ type IdempotencyGuard[T any] struct {
 	order   []string
 }
 
-// NewIdempotencyGuard creates an IdempotencyGuard with a bounded FIFO cache.
+// NewIdempotencyGuard creates an IdempotencyGuard with a bounded FIFO cache and no artificial flight timeout.
 func NewIdempotencyGuard[T any](maxEntries int) *IdempotencyGuard[T] {
 	if maxEntries <= 0 {
 		maxEntries = defaultIdempotencyMaxEntries
 	}
-	return &IdempotencyGuard[T]{
+	g := &IdempotencyGuard[T]{
 		maxEntries: maxEntries,
 		mu:         NewOrderedMutex(RankIdempotency, "idempotency.results"),
 		results:    make(map[string]T),
 	}
+	g.flight.SetTimeout(0)
+	return g
+}
+
+// SetFlightTimeout overrides the underlying FlightGroup timeout (<= 0 disables timeout).
+func (g *IdempotencyGuard[T]) SetFlightTimeout(timeout time.Duration) {
+	g.flight.SetTimeout(timeout)
+}
+
+// SetBaseContext configures the lifecycle context whose cancellation aborts in-flight idempotent executions.
+func (g *IdempotencyGuard[T]) SetBaseContext(ctx context.Context) {
+	g.flight.SetBaseContext(ctx)
 }
 
 // OrderedLock returns the OrderedMutex guarding this idempotency cache.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -244,5 +245,32 @@ func TestCLI_PasswordHelperFallsBackToPrimaryTargetSecret(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("expected zero stderr output, got %q", stderr.String())
+	}
+}
+
+type stubTranslator struct{}
+
+func (stubTranslator) T(_ string, key string, _ map[string]any) string {
+	return "translated:" + key
+}
+
+func (stubTranslator) AvailableLanguages() []string { return []string{"en", "ja"} }
+
+func TestCLI_FormatErrorIncludesRedactedDetail(t *testing.T) {
+	// Arrange
+	app := &App{Translator: stubTranslator{}}
+	err := domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+		"detail": "upload failed token=ya29.secretToken999",
+	})
+
+	// Act
+	formatted := app.formatError(context.Background(), err)
+
+	// Assert
+	if !strings.Contains(formatted, "translated:error.engine.failed") {
+		t.Fatalf("expected translated summary, got %q", formatted)
+	}
+	if !strings.Contains(formatted, "detail: upload failed") || strings.Contains(formatted, "ya29.secretToken999") {
+		t.Fatalf("expected redacted detail in formatted error, got %q", formatted)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -24,8 +25,12 @@ import (
 var _ port.SnapshotEngine = (*ResticEngine)(nil)
 
 const (
-	maxDetailLogBytes = 256 * 1024
-	maxStdoutBytes    = 64 * 1024 * 1024
+	detailLogHeadBytes    = 64 * 1024
+	detailLogTailBytes    = 192 * 1024
+	maxDetailLogBytes     = detailLogHeadBytes + detailLogTailBytes
+	maxStdoutBytes        = 64 * 1024 * 1024
+	resticCancelWaitDelay = 10 * time.Second
+	rcloneTimeoutOption   = "rclone.timeout=5m"
 )
 
 var (
@@ -90,22 +95,21 @@ func (e *ResticEngine) Backup(
 	}
 
 	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
+	configureResticCancel(cmd)
 	cmd.Env = buildResticEnv(spec)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
+		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
 	}
-	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return domain.BackupResult{}, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
 	}
 
-	var (
-		res       domain.BackupResult
-		detailLog strings.Builder
-	)
+	var res domain.BackupResult
+	detailLog := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -131,10 +135,7 @@ func (e *ResticEngine) Backup(
 			res.BytesProcessed = ev.summary.BytesProcessed
 		case backupEventError:
 			res.SkippedCount++
-			if detailLog.Len() < maxDetailLogBytes {
-				detailLog.WriteString(ev.errorMsg)
-				detailLog.WriteByte('\n')
-			}
+			_, _ = detailLog.Write([]byte(domain.RedactSecrets(ev.errorMsg) + "\n"))
 		}
 	}
 	scanErr := sc.Err()
@@ -149,16 +150,10 @@ func (e *ResticEngine) Backup(
 			}
 			return true
 		})
-		if detailLog.Len() < maxDetailLogBytes {
-			if detailLog.Len() > 0 {
-				detailLog.WriteByte('\n')
-			}
-			s := strings.TrimSpace(stderrBuf.String())
-			if rem := maxDetailLogBytes - detailLog.Len(); len(s) > rem {
-				s = s[:rem]
-			}
-			detailLog.WriteString(s)
+		if detailLog.Len() > 0 {
+			_, _ = detailLog.Write([]byte("\n"))
 		}
+		_, _ = detailLog.Write([]byte(domain.RedactSecrets(strings.TrimSpace(stderrBuf.String()))))
 	}
 	res.DetailLog = strings.TrimSpace(detailLog.String())
 
@@ -268,7 +263,7 @@ func (e *ResticEngine) Check(
 		subArgs = append(subArgs, "--read-data-subset="+subset.String())
 	}
 	stdout, stderr, runErr := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
-	detail := strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(stderr))
+	detail := domain.RedactSecrets(strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(stderr)))
 	if len(detail) > maxDetailLogBytes {
 		detail = detail[:maxDetailLogBytes]
 	}
@@ -458,7 +453,7 @@ func (e *ResticEngine) Mount(
 
 	cmd := exec.Command(e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separator and sanitized env
 	cmd.Env = buildResticEnv(spec)
-	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
 	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
 		return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
@@ -532,21 +527,25 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 	if len(passwordCmd) > 0 {
 		args = append(args, "--password-command="+shellQuoteJoin(passwordCmd))
 	}
-	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
-		// restic parses -o with pflag CSV (StringSlice) and splits rclone.program using POSIX-style quoting.
-		rcloneProg := strings.ReplaceAll(e.rclonePath, "\\", "/")
-		opt := "rclone.program=" + shellQuoteJoinForOS([]string{rcloneProg}, "linux")
-		args = append(args, "-o", quotePflagCSV(opt))
+	if strings.HasPrefix(spec.URI, "rclone:") {
+		args = append(args, "-o", rcloneTimeoutOption)
+		if e.rclonePath != "" {
+			// restic parses -o with pflag CSV (StringSlice) and splits rclone.program using POSIX-style quoting.
+			rcloneProg := strings.ReplaceAll(e.rclonePath, "\\", "/")
+			opt := "rclone.program=" + shellQuoteJoinForOS([]string{rcloneProg}, "linux")
+			args = append(args, "-o", quotePflagCSV(opt))
+		}
 	}
 	return append(args, subArgs...), nil
 }
 
 func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []string) ([]byte, string, error) {
 	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
+	configureResticCancel(cmd)
 	cmd.Env = buildResticEnv(spec)
 
 	stdoutBuf := newLimitedBuffer(maxStdoutBytes)
-	stderrBuf := newLimitedBuffer(maxDetailLogBytes)
+	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
@@ -578,6 +577,146 @@ func (l *limitedBuffer) Bytes() []byte  { return l.buf.Bytes() }
 func (l *limitedBuffer) String() string { return l.buf.String() }
 func (l *limitedBuffer) Len() int       { return l.buf.Len() }
 
+func configureResticCancel(cmd *exec.Cmd) {
+	cmd.WaitDelay = resticCancelWaitDelay
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if runtime.GOOS == "windows" {
+			return cmd.Process.Kill()
+		}
+		return cmd.Process.Signal(os.Interrupt)
+	}
+}
+
+type headTailBuffer struct {
+	headLimit int
+	tailLimit int
+	head      []byte
+	tail      []byte
+	tailPos   int
+	tailFull  bool
+	omitted   int64
+}
+
+func newHeadTailBuffer(headLimit, tailLimit int) *headTailBuffer {
+	return &headTailBuffer{
+		headLimit: headLimit,
+		tailLimit: tailLimit,
+	}
+}
+
+func (b *headTailBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if len(b.head) < b.headLimit {
+		take := min(len(p), b.headLimit-len(b.head))
+		b.head = append(b.head, p[:take]...)
+		p = p[take:]
+	}
+	if len(p) == 0 {
+		return total, nil
+	}
+	if b.tailLimit <= 0 {
+		b.omitted += int64(len(p))
+		return total, nil
+	}
+	if len(p) >= b.tailLimit {
+		if b.tailFull {
+			b.omitted += int64(b.tailLimit)
+		} else {
+			b.omitted += int64(len(b.tail))
+		}
+		drop := len(p) - b.tailLimit
+		b.omitted += int64(drop)
+		b.tail = append(b.tail[:0], p[drop:]...)
+		b.tailPos = 0
+		b.tailFull = true
+		return total, nil
+	}
+	if !b.tailFull {
+		space := b.tailLimit - len(b.tail)
+		if len(p) <= space {
+			b.tail = append(b.tail, p...)
+			if len(b.tail) == b.tailLimit {
+				b.tailFull = true
+				b.tailPos = 0
+			}
+			return total, nil
+		}
+		b.tail = append(b.tail, p[:space]...)
+		p = p[space:]
+		b.tailFull = true
+		b.tailPos = 0
+	}
+	for len(p) > 0 {
+		n := copy(b.tail[b.tailPos:], p)
+		b.tailPos = (b.tailPos + n) % b.tailLimit
+		b.omitted += int64(n)
+		p = p[n:]
+	}
+	return total, nil
+}
+
+func (b *headTailBuffer) Len() int {
+	if b.tailFull {
+		return len(b.head) + b.tailLimit
+	}
+	return len(b.head) + len(b.tail)
+}
+
+func (b *headTailBuffer) Bytes() []byte {
+	if b.omitted == 0 {
+		out := make([]byte, 0, len(b.head)+len(b.tail))
+		out = append(out, b.head...)
+		out = append(out, b.tail...)
+		return out
+	}
+	head := trimIncompleteUTF8Suffix(b.head)
+	tail := make([]byte, 0, b.tailLimit)
+	if b.tailFull {
+		tail = append(tail, b.tail[b.tailPos:]...)
+		tail = append(tail, b.tail[:b.tailPos]...)
+	} else {
+		tail = append(tail, b.tail...)
+	}
+	tail = trimIncompleteUTF8Prefix(tail)
+	marker := fmt.Sprintf("\n... [truncated %d bytes] ...\n", b.omitted)
+	out := make([]byte, 0, len(head)+len(marker)+len(tail))
+	out = append(out, head...)
+	out = append(out, marker...)
+	out = append(out, tail...)
+	return out
+}
+
+func (b *headTailBuffer) String() string {
+	return string(b.Bytes())
+}
+
+func trimIncompleteUTF8Suffix(data []byte) []byte {
+	for i := 1; i <= 4 && i <= len(data); i++ {
+		r, size := utf8.DecodeLastRune(data)
+		if r != utf8.RuneError || size != 1 {
+			return data
+		}
+		if utf8.Valid(data[len(data)-i:]) {
+			return data
+		}
+		start := len(data) - i
+		if utf8.RuneStart(data[start]) {
+			return data[:start]
+		}
+	}
+	return data
+}
+
+func trimIncompleteUTF8Prefix(data []byte) []byte {
+	for len(data) > 0 && !utf8.RuneStart(data[0]) {
+		data = data[1:]
+	}
+	return data
+}
+
 func isValidGroupBy(groupBy string) bool {
 	if groupBy == "" {
 		return false
@@ -599,6 +738,8 @@ var allowedParentEnvKeys = map[string]bool{
 	"DBUS_SESSION_BUS_ADDRESS": true,
 	"SYSTEMROOT":               true, "APPDATA": true, "LOCALAPPDATA": true, "USERPROFILE": true,
 	"GODEBUG": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true,
 }
 
 //declscope:shared // shared sanitized parent environment builder across engine tools
@@ -795,11 +936,25 @@ func writeFilesList(runtimeDir string, files []string) (string, func(), error) {
 }
 
 func classifyResticError(ctxErr error, exitCode int, stderr string, cause error) error {
-	if errors.Is(ctxErr, context.Canceled) || errors.Is(ctxErr, context.DeadlineExceeded) || exitCode == 130 {
-		return domain.WrapCodedError(domain.ErrCodeCanceled, cause, nil)
+	trimmed := strings.TrimSpace(domain.RedactSecrets(stderr))
+	if errors.Is(ctxErr, context.Canceled) || exitCode == 130 {
+		var params map[string]any
+		if trimmed != "" {
+			params = map[string]any{"detail": trimmed}
+		}
+		return domain.WrapCodedError(domain.ErrCodeCanceled, cause, params)
 	}
-	lower := strings.ToLower(stderr)
-	trimmed := strings.TrimSpace(stderr)
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		detail := trimmed
+		if detail == "" && cause != nil {
+			detail = domain.RedactSecrets(cause.Error())
+		}
+		if detail == "" {
+			detail = context.DeadlineExceeded.Error()
+		}
+		return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": detail})
+	}
+	lower := strings.ToLower(trimmed)
 	if exitCode == 10 || strings.Contains(lower, "is there a repository at the following location") || strings.Contains(lower, "repository does not exist") {
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoNotFound, cause, map[string]any{"detail": trimmed})
 	}
@@ -809,13 +964,16 @@ func classifyResticError(ctxErr error, exitCode int, stderr string, cause error)
 	for _, needle := range []string{
 		"429", "502", "503", "504", "timeout", "timed out",
 		"connection reset", "no such host", "tls handshake", "temporary failure", "eof",
+		"ratelimitexceeded", "userratelimitexceeded", "broken pipe",
+		"closed network connection", "stream error", "i/o timeout",
+		"unexpected eof", "backend error",
 	} {
 		if strings.Contains(lower, needle) {
 			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": trimmed})
 		}
 	}
 	if trimmed == "" && cause != nil {
-		trimmed = cause.Error()
+		trimmed = domain.RedactSecrets(cause.Error())
 	}
 	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": trimmed})
 }

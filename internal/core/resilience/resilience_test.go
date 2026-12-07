@@ -233,3 +233,69 @@ func TestCircuitBreaker_ExecuteClassifiedDoesNotResetOnNonTransientError(t *test
 		t.Fatalf("expected breaker to open after 2 transient failures across a non-transient error, got %s", cb.State())
 	}
 }
+
+func TestFlightGroup_ConfigurableTimeoutAndBaseContextCancellation(t *testing.T) {
+	t.Run("unlimited timeout omits deadline", func(t *testing.T) {
+		// Arrange
+		var fg FlightGroup[bool]
+		fg.SetTimeout(0)
+
+		// Act
+		hasDeadline, err := fg.Do(context.Background(), "unlimited", func(fnCtx context.Context) (bool, error) {
+			_, ok := fnCtx.Deadline()
+			return ok, nil
+		})
+
+		// Assert
+		if err != nil || hasDeadline {
+			t.Fatalf("expected no deadline for unlimited FlightGroup, got hasDeadline=%v err=%v", hasDeadline, err)
+		}
+	})
+
+	t.Run("custom positive timeout enforces deadline", func(t *testing.T) {
+		// Arrange
+		var fg FlightGroup[string]
+		fg.SetTimeout(30 * time.Millisecond)
+
+		// Act
+		_, err := fg.Do(context.Background(), "short", func(fnCtx context.Context) (string, error) {
+			<-fnCtx.Done()
+			return "", fnCtx.Err()
+		})
+
+		// Assert
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	})
+
+	t.Run("baseCtx cancellation aborts in-flight execution", func(t *testing.T) {
+		// Arrange
+		baseCtx, cancelBase := context.WithCancel(context.Background())
+		idem := NewIdempotencyGuard[string](8)
+		idem.SetBaseContext(baseCtx)
+		started := make(chan struct{})
+
+		// Act
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := idem.Do(context.Background(), "long-job", func(fnCtx context.Context) (string, error) {
+				if _, hasDeadline := fnCtx.Deadline(); hasDeadline {
+					return "", errors.New("unexpected deadline on IdempotencyGuard")
+				}
+				close(started)
+				<-fnCtx.Done()
+				return "", fnCtx.Err()
+			})
+			errCh <- err
+		}()
+		<-started
+		cancelBase()
+		err := <-errCh
+
+		// Assert
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on baseCtx cancel, got %v", err)
+		}
+	})
+}

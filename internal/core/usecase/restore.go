@@ -75,6 +75,11 @@ func NewRestoreUseCase(
 	}
 }
 
+// SetBaseContext binds an application lifecycle context to idempotent restore executions.
+func (u *RestoreUseCase) SetBaseContext(ctx context.Context) {
+	u.restoreIdem.SetBaseContext(ctx)
+}
+
 // OrderedLocks returns all production OrderedMutex locks owned by RestoreUseCase in ascending rank order.
 func (u *RestoreUseCase) OrderedLocks() []*resilience.OrderedMutex {
 	return []*resilience.OrderedMutex{
@@ -265,7 +270,11 @@ func (u *RestoreUseCase) RestoreFiles(
 		}
 		rec.Status = domain.RunStatusFailed
 		rec.ErrorCode = domain.ErrorCode(err)
-		rec.DetailLog = err.Error()
+		if rec.ErrorCode == "" {
+			rec.ErrorCode = domain.ErrCodeEngineFailed
+		}
+		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(err))
+		rec.DetailLog = domain.RedactSecrets(formatRunErrorDetail(err))
 	} else {
 		rec.Status = domain.RunStatusSuccess
 	}
