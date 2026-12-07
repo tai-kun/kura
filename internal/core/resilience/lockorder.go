@@ -126,7 +126,15 @@ func AcquireOrdered(locks ...*OrderedMutex) func() {
 	if len(locks) == 0 {
 		return func() {}
 	}
-	ordered := slices.Clone(locks)
+	ordered := make([]*OrderedMutex, 0, len(locks))
+	for _, m := range locks {
+		if m != nil {
+			ordered = append(ordered, m)
+		}
+	}
+	if len(ordered) == 0 {
+		return func() {}
+	}
 	slices.SortFunc(ordered, func(a, b *OrderedMutex) int {
 		if a.rank != b.rank {
 			if a.rank < b.rank {
@@ -144,9 +152,6 @@ func AcquireOrdered(locks ...*OrderedMutex) func() {
 	})
 	unique := make([]*OrderedMutex, 0, len(ordered))
 	for _, m := range ordered {
-		if m == nil {
-			continue
-		}
 		if len(unique) > 0 && unique[len(unique)-1] == m {
 			continue
 		}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -181,7 +183,18 @@ func (u *RestoreUseCase) RestoreFilesWithKey(
 	if err != nil {
 		return "", err
 	}
-	return u.restoreIdem.Do(ctx, key.String(), func(callCtx context.Context) (string, error) {
+	sortedIncludes := slices.Clone(includePaths)
+	slices.Sort(sortedIncludes)
+	scopedKey := strings.Join([]string{
+		profileID,
+		targetID,
+		snapshotID,
+		destDir,
+		strconv.FormatBool(overwrite),
+		strings.Join(sortedIncludes, "\x01"),
+		key.String(),
+	}, "\x00")
+	return u.restoreIdem.Do(ctx, scopedKey, func(callCtx context.Context) (string, error) {
 		return u.RestoreFiles(callCtx, profileID, targetID, snapshotID, destDir, includePaths, overwrite)
 	})
 }

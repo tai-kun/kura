@@ -314,7 +314,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
 		}
 		status := domain.RunStatusFailed
-		if domain.ErrorCode(err) == domain.ErrCodeCanceled || errors.Is(err, context.Canceled) {
+		if isRunCanceled(runCtx, err) {
 			status = domain.RunStatusCanceled
 		}
 		return u.finishRun(ctx, cfg, rec, status, err)

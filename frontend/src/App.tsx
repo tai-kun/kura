@@ -263,7 +263,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const snapshotCacheRef = useRef<Map<string, Array<SnapshotInfo>>>(new Map());
   const fileCacheRef = useRef<Map<string, Array<FileEntry>>>(new Map());
-  const reqIdRef = useRef({ snapshots: 0, files: 0 });
+  const reqIdRef = useRef({ snapshots: 0, files: 0, diff: 0 });
   const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
   const isJa = store.lang === "ja";
@@ -499,7 +499,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             : [...latestProfiles, saved],
         );
         setSelectedProfileId(saved.id);
-        if (clearDraft) {
+        if (clearDraft || (draftProfile && draftProfile.id !== saved.id)) {
           setDraftProfile(null);
           setDirtyTargetIds(new Set());
         }
@@ -515,6 +515,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       async () => {
         await kuraApi.profile.remove(profileId);
         setStoreProfiles(getKuraSnapshot().profiles.filter((p) => p.id !== profileId));
+        if (draftProfile?.id === profileId || selectedProfile?.id === profileId) {
+          setDraftProfile(null);
+          setDirtyTargetIds(new Set());
+        }
       },
     );
   };
@@ -1005,8 +1009,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           onChange={(profileId) => {
             reqIdRef.current.snapshots += 1;
             reqIdRef.current.files += 1;
+            reqIdRef.current.diff += 1;
             setBusyKey("snapshots", false);
             setBusyKey("files", false);
+            setBusyKey("diff", false);
             const nextTargets = profileMap.get(profileId)?.targets ?? [];
             const nextTargetId =
               nextTargets.find((tgt) => tgt.primary)?.id ?? nextTargets[0]?.id ?? "";
@@ -1028,8 +1034,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           onChange={(targetId) => {
             reqIdRef.current.snapshots += 1;
             reqIdRef.current.files += 1;
+            reqIdRef.current.diff += 1;
             setBusyKey("snapshots", false);
             setBusyKey("files", false);
+            setBusyKey("diff", false);
             patchRestore({
               targetId,
               snapshots: [],
@@ -1122,7 +1130,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           }
                         }}
                         onClick={() => {
-                          patchRestore({ selectedId: s.id });
+                          patchRestore(
+                            restore.selectedId === s.id
+                              ? { selectedId: s.id }
+                              : { selectedId: s.id, selectedPaths: [] },
+                          );
                           void loadWithSwr(
                             "files",
                             fileCacheRef.current,
@@ -1171,18 +1183,35 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     />
                     <Button
                       disabled={!restore.selectedId || !restore.compareId || busy.diff}
-                      onClick={() =>
-                        runBusy("diff", async () =>
-                          patchRestore({
-                            diff: await kuraApi.restore.diff(
+                      onClick={() => {
+                        const reqId = ++reqIdRef.current.diff;
+                        setBusyKey("diff", true);
+                        void (async () => {
+                          try {
+                            const diff = await kuraApi.restore.diff(
                               effectiveRestoreProfileId,
                               effectiveRestoreTargetId,
                               restore.compareId,
                               restore.selectedId,
-                            ),
-                          }),
-                        )
-                      }
+                            );
+                            if (reqIdRef.current.diff !== reqId) {
+                              return;
+                            }
+                            patchRestore({ diff });
+                          } catch (error) {
+                            if (reqIdRef.current.diff === reqId) {
+                              pushNotification(
+                                formatActionError(error),
+                                resolveActionSeverity(error),
+                              );
+                            }
+                          } finally {
+                            if (reqIdRef.current.diff === reqId) {
+                              setBusyKey("diff", false);
+                            }
+                          }
+                        })();
+                      }}
                     >
                       {busy.diff ? ui("比較中…", "Comparing…") : t("restore.diff")}
                     </Button>
@@ -1383,7 +1412,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     type="button"
                     className="row-between profile-nav-item"
                     aria-current={selectedProfile?.id === p.id ? "true" : undefined}
-                    onClick={() => setSelectedProfileId(p.id)}
+                    onClick={() => {
+                      if (selectedProfile?.id !== p.id) {
+                        setDraftProfile(null);
+                        setDirtyTargetIds(new Set());
+                      }
+                      setSelectedProfileId(p.id);
+                    }}
                   >
                     <span className="truncate-text">{p.name}</span>
                     <span className="badge mono">{p.targets.length}</span>

@@ -115,7 +115,7 @@ func TestRound3_RunMaintenanceWithKey_ScopesKeyByProfileTargetAndMode(t *testing
 		Engine:      eng,
 	})
 
-	const sharedKey = "maint-key-2026-12-07"
+	const sharedKey = "idem-maint-1"
 
 	// Act
 	recCheckA, err := uc.RunMaintenanceWithKey(context.Background(), "prof-a", "local", "check", domain.TriggerManual, sharedKey)

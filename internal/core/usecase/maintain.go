@@ -24,7 +24,8 @@ func (u *BackupUseCase) RunMaintenanceWithKey(ctx context.Context, profileID, ta
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	return u.maintIdem.Do(ctx, key.String(), func(callCtx context.Context) (domain.RunRecord, error) {
+	scopedKey := profileID + "\x00" + targetID + "\x00" + mode + "\x00" + key.String()
+	return u.maintIdem.Do(ctx, scopedKey, func(callCtx context.Context) (domain.RunRecord, error) {
 		return u.RunMaintenance(callCtx, profileID, targetID, mode, trigger)
 	})
 }

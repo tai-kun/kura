@@ -105,7 +105,11 @@ export function generateStrongPassword(options: PasswordGenOptions): string {
 }
 
 function normalizePath(p: string): string {
-  return p.trim().replaceAll("\\", "/").replaceAll(/\/+/g, "/").replaceAll(/\/$/g, "");
+  const collapsed = p.trim().replaceAll("\\", "/").replaceAll(/\/+/g, "/");
+  if (collapsed === "/" || /^[a-zA-Z]:\/$/.test(collapsed)) {
+    return collapsed;
+  }
+  return collapsed.replace(/\/$/, "");
 }
 
 export function isSameOrSubpath(source: string, candidate: string): boolean {
@@ -114,5 +118,6 @@ export function isSameOrSubpath(source: string, candidate: string): boolean {
   if (!src || !dst) {
     return false;
   }
-  return dst === src || dst.startsWith(`${src}/`);
+  const prefix = src.endsWith("/") ? src : `${src}/`;
+  return dst === src || dst.startsWith(prefix);
 }

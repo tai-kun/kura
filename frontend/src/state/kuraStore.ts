@@ -65,6 +65,7 @@ let detachEvents: (() => void) | null = null;
 let initialLoadPromise: Promise<void> | null = null;
 let revalidateInFlight: { promise: Promise<void>; includeCritical: boolean } | null = null;
 let revalidateInFlightCount = 0;
+let fetchSeq = 0;
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
 function tryStorage(op: () => void): void {
@@ -262,6 +263,7 @@ function applyServiceError(
 }
 
 function fetchAndMerge(includeCritical: boolean): Promise<void> {
+  const seq = ++fetchSeq;
   revalidateInFlightCount += 1;
   updateSnapshot((prev) => ({ ...prev, revalidating: true }));
   const task = Promise.allSettled([
@@ -276,6 +278,14 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
     .then(
       ([profilesRes, runsRes, healthRes, presetsRes, mountsRes, gdriveRemotesRes, updateRes]) => {
         revalidateInFlightCount = Math.max(0, revalidateInFlightCount - 1);
+        if (seq !== fetchSeq) {
+          updateSnapshot((prev) =>
+            prev.revalidating === revalidateInFlightCount > 0
+              ? prev
+              : { ...prev, revalidating: revalidateInFlightCount > 0 },
+          );
+          return;
+        }
         updateSnapshot((prev) => {
           const nextErrors: Partial<Record<ServiceKey, string>> = includeCritical
             ? {}
@@ -576,6 +586,7 @@ export function resetKuraStoreForTest(): void {
   initialLoadPromise = null;
   revalidateInFlight = null;
   revalidateInFlightCount = 0;
+  fetchSeq += 1;
   tryStorage(() => {
     localStorage.removeItem(LEGACY_SWR_STORAGE_KEY);
     localStorage.removeItem(THEME_STORAGE_KEY);
