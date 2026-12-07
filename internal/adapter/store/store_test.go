@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -194,7 +195,11 @@ func TestTOMLConfigStore_RejectsDeepNestingAndOversizedProfile(t *testing.T) {
 
 func TestSQLiteHistoryStore_SpecialCharsPathAndInvariants(t *testing.T) {
 	// Arrange
-	dbPath := filepath.Join(t.TempDir(), "dir#1?test", "history.db")
+	specialDir := "dir#1?test"
+	if runtime.GOOS == "windows" {
+		specialDir = "dir#1%20test"
+	}
+	dbPath := filepath.Join(t.TempDir(), specialDir, "history.db")
 	st, err := NewSQLiteHistoryStore(context.Background(), dbPath)
 	if err != nil {
 		t.Fatalf("NewSQLiteHistoryStore with # and ? in path failed: %v", err)

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,9 @@ const (
 	progressSinkCapacity = 64
 	progressSendTimeout  = 50 * time.Millisecond
 )
+
+//declscope:shared // shared history persistence timeout across usecase workflows
+const historyRecordTimeout = 5 * time.Second
 
 // BackupUseCase coordinates backups, dry-runs, auto-unlock, retries, and cancellation.
 type BackupUseCase struct {
@@ -159,7 +163,8 @@ func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetI
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	return u.backupIdem.Do(ctx, key.String(), func(callCtx context.Context) (domain.RunRecord, error) {
+	scopedKey := profileID + "\x00" + targetID + "\x00" + key.String()
+	return u.backupIdem.Do(ctx, scopedKey, func(callCtx context.Context) (domain.RunRecord, error) {
 		return u.RunBackup(callCtx, profileID, targetID, trigger)
 	})
 }
@@ -305,11 +310,11 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	})
 	if err != nil {
 		if dropped := droppedProgress.Load(); dropped > 0 {
-			appendDetailLog(&rec, err.Error())
+			appendDetailLog(&rec, formatRunErrorDetail(err))
 			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
 		}
 		status := domain.RunStatusFailed
-		if domain.ErrorCode(err) == domain.ErrCodeCanceled || errors.Is(err, context.Canceled) {
+		if isRunCanceled(runCtx, err) {
 			status = domain.RunStatusCanceled
 		}
 		return u.finishRun(ctx, cfg, rec, status, err)
@@ -352,6 +357,22 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		finalStatus = domain.RunStatusWarning
 	}
 	return u.finishRun(ctx, cfg, rec, finalStatus, nil)
+}
+
+func isRunCanceled(ctx context.Context, err error) bool {
+	return domain.ErrorCode(err) == domain.ErrCodeCanceled ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(ctx.Err(), context.Canceled)
+}
+
+func formatRunErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	if detail, ok := domain.ErrorParams(err)["detail"].(string); ok && detail != "" {
+		return fmt.Sprintf("%s: %s", err.Error(), detail)
+	}
+	return err.Error()
 }
 
 func appendDetailLog(rec *domain.RunRecord, msg string) {
@@ -580,13 +601,15 @@ func (u *BackupUseCase) finishRun(
 			rec.ErrorCode = domain.ErrCodeEngineFailed
 		}
 		rec.ErrorParams = domain.ErrorParams(runErr)
-		if rec.DetailLog == "" {
-			rec.DetailLog = runErr.Error()
+		if errMsg := formatRunErrorDetail(runErr); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
+			appendDetailLog(&rec, errMsg)
 		}
 	}
 
 	if u.history != nil {
-		_ = u.history.RecordRun(ctx, rec)
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyRecordTimeout)
+		defer cancel()
+		_ = u.history.RecordRun(recordCtx, rec)
 	}
 	if u.events != nil {
 		u.events.EmitBackupCompleted(rec)

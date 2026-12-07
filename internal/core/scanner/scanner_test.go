@@ -187,7 +187,9 @@ func TestScan_GitignoreFullSyntax(t *testing.T) {
 	writeFile(t, root, "neg_5.txt", "x")
 	writeFile(t, root, "#hash.txt", "x")
 	writeFile(t, root, "!bang.txt", "x")
-	writeFile(t, root, "space ", "x")
+	if runtime.GOOS != "windows" {
+		writeFile(t, root, "space ", "x")
+	}
 	writeFile(t, root, "trimmed", "x")
 	writeFile(t, root, "sub/.gitignore", "!debug.log\nlocal.tmp\n")
 	writeFile(t, root, "sub/debug.log", "re-included by child gitignore")

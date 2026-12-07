@@ -97,15 +97,16 @@ func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret
 	var kept []string
 	inTarget := false
 	header := "[" + remoteName + "]"
-	sc := bufio.NewScanner(strings.NewReader(existing))
-	for sc.Scan() {
-		line := sc.Text()
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			inTarget = trimmed == header
-		}
-		if !inTarget {
-			kept = append(kept, line)
+	if existing != "" {
+		for _, line := range strings.Split(strings.TrimSuffix(existing, "\n"), "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+				inTarget = trimmed == header
+			}
+			if !inTarget {
+				kept = append(kept, line)
+			}
 		}
 	}
 

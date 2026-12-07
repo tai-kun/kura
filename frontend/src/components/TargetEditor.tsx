@@ -20,6 +20,7 @@ import {
   detectSchedulePreset,
   parseClampedInt,
 } from "./FormControls";
+import type { SchedulePreset } from "./FormControls";
 
 function stringOption(options: TargetConfig["options"], key: string): string {
   const val = options[key];
@@ -128,24 +129,39 @@ export function TargetEditor(props: {
     onReset,
     onSaveDefaultExclude,
   } = props;
-  const [savedDefault, setSavedDefault] = useState(false);
-  const [syncKey, setSyncKey] = useState(`${target.id}:${String(isDirty)}`);
-  const [pathsText, setPathsText] = useState(target.selection.paths.join("\n"));
-  const [excludeText, setExcludeText] = useState(target.selection.exclude.join("\n"));
-  const [includeText, setIncludeText] = useState(target.selection.include.join("\n"));
+  const inheritSelection = !target.primary && (target.inheritSelection ?? true);
+  const nextPathsText = target.selection.paths.join("\n");
+  const nextExcludeText = target.selection.exclude.join("\n");
+  const nextIncludeText = target.selection.include.join("\n");
+  const currentSyncKey = `${target.id}:${String(isDirty)}:${String(inheritSelection)}:${target.schedule}\0${nextPathsText}\0${nextExcludeText}\0${nextIncludeText}`;
 
-  const currentSyncKey = `${target.id}:${String(isDirty)}`;
+  const [savedDefault, setSavedDefault] = useState(false);
+  const [syncKey, setSyncKey] = useState(currentSyncKey);
+  const [prevTargetId, setPrevTargetId] = useState(target.id);
+  const [prevInheritSelection, setPrevInheritSelection] = useState(inheritSelection);
+  const [pathsText, setPathsText] = useState(nextPathsText);
+  const [excludeText, setExcludeText] = useState(nextExcludeText);
+  const [includeText, setIncludeText] = useState(nextIncludeText);
+  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>(() =>
+    detectSchedulePreset(target.schedule),
+  );
+
   if (currentSyncKey !== syncKey) {
+    const targetChanged = prevTargetId !== target.id;
+    const disabledInherit = prevInheritSelection && !inheritSelection;
     setSyncKey(currentSyncKey);
-    if (!isDirty) {
-      setPathsText(target.selection.paths.join("\n"));
-      setExcludeText(target.selection.exclude.join("\n"));
-      setIncludeText(target.selection.include.join("\n"));
+    setPrevTargetId(target.id);
+    setPrevInheritSelection(inheritSelection);
+    if (targetChanged || !isDirty || disabledInherit) {
+      setPathsText(nextPathsText);
+      setExcludeText(nextExcludeText);
+      setIncludeText(nextIncludeText);
+    }
+    if (targetChanged || !isDirty) {
+      setSchedulePreset(detectSchedulePreset(target.schedule));
     }
   }
   const ui = (ja: string, en: string) => (lang === "ja" ? ja : en);
-
-  const inheritSelection = !target.primary && (target.inheritSelection ?? true);
   const inheritRetention = !target.primary && (target.inheritRetention ?? true);
   const effectiveSelection = inheritSelection && primary ? primary.selection : target.selection;
   const effectiveRetention = inheritRetention && primary ? primary.retention : target.retention;
@@ -306,14 +322,15 @@ export function TargetEditor(props: {
         </strong>
         <ScheduleFields
           lang={lang}
-          preset={detectSchedulePreset(target.schedule)}
+          preset={schedulePreset}
           customSchedule={target.schedule}
-          onPresetChange={(val) =>
+          onPresetChange={(val) => {
+            setSchedulePreset(val);
             onChange({
               ...target,
               schedule: val === "manual" ? "" : val === "custom" ? "*-*-* 03:00:00" : val,
-            })
-          }
+            });
+          }}
           onCustomChange={(schedule) => onChange({ ...target, schedule })}
           selectAriaLabel={`${target.id} ${ui("バックアップのタイミング", "Backup schedule")}`}
           label={ui("バックアップのタイミング", "Backup schedule")}

@@ -471,16 +471,28 @@ func checkTOMLNestingDepth(data []byte, maxDepth int) error {
 				escaped = true
 				continue
 			}
-			if b == '"' && i+2 < len(data) && data[i+1] == '"' && data[i+2] == '"' {
-				inMultiBasic = false
-				i += 2
+			if b == '"' {
+				quotes := 1
+				for quotes < 5 && i+quotes < len(data) && data[i+quotes] == '"' {
+					quotes++
+				}
+				if quotes >= 3 {
+					inMultiBasic = false
+				}
+				i += quotes - 1
 			}
 			continue
 		}
 		if inMultiLiteral {
-			if b == '\'' && i+2 < len(data) && data[i+1] == '\'' && data[i+2] == '\'' {
-				inMultiLiteral = false
-				i += 2
+			if b == '\'' {
+				quotes := 1
+				for quotes < 5 && i+quotes < len(data) && data[i+quotes] == '\'' {
+					quotes++
+				}
+				if quotes >= 3 {
+					inMultiLiteral = false
+				}
+				i += quotes - 1
 			}
 			continue
 		}

@@ -140,15 +140,25 @@ func (e *ResticEngine) Backup(
 	scanErr := sc.Err()
 	waitErr := cmd.Wait()
 
-	if stderrBuf.Len() > 0 && detailLog.Len() < maxDetailLogBytes {
-		if detailLog.Len() > 0 {
-			detailLog.WriteByte('\n')
+	if stderrBuf.Len() > 0 {
+		// restic backup --json emits file-read error NDJSON events to stderr rather than stdout.
+		forEachTrimmedLine(stderrBuf.Bytes(), func(line []byte) bool {
+			ev, parseErr := parseBackupNDJSONBytes(line)
+			if parseErr == nil && ev.kind == backupEventError {
+				res.SkippedCount++
+			}
+			return true
+		})
+		if detailLog.Len() < maxDetailLogBytes {
+			if detailLog.Len() > 0 {
+				detailLog.WriteByte('\n')
+			}
+			s := strings.TrimSpace(stderrBuf.String())
+			if rem := maxDetailLogBytes - detailLog.Len(); len(s) > rem {
+				s = s[:rem]
+			}
+			detailLog.WriteString(s)
 		}
-		s := strings.TrimSpace(stderrBuf.String())
-		if rem := maxDetailLogBytes - detailLog.Len(); len(s) > rem {
-			s = s[:rem]
-		}
-		detailLog.WriteString(s)
 	}
 	res.DetailLog = strings.TrimSpace(detailLog.String())
 
@@ -156,6 +166,9 @@ func (e *ResticEngine) Backup(
 		exitCode := extractExitCode(waitErr)
 		// Restic exits with code 3 when some source files could not be read but a snapshot was still created.
 		if exitCode == 3 && res.SnapshotID != "" {
+			if res.SkippedCount == 0 {
+				res.SkippedCount = 1
+			}
 			return res, nil
 		}
 		return res, classifyResticError(ctx.Err(), exitCode, stderrBuf.String(), waitErr)
@@ -415,7 +428,7 @@ func (e *ResticEngine) Restore(
 	subArgs := []string{"restore", "--target=" + req.TargetDir}
 	for _, inc := range req.Include {
 		if inc != "" {
-			subArgs = append(subArgs, "--include="+inc)
+			subArgs = append(subArgs, "--include="+escapeResticGlob(inc))
 		}
 	}
 	subArgs = append(subArgs, "--", req.SnapshotID)
@@ -462,12 +475,12 @@ func (e *ResticEngine) Mount(
 	for !isMountReady(mountDir, preDev, hasPreDev) {
 		select {
 		case <-ctx.Done():
-			_ = stopMountProcess(cmd, mountDir, doneCh)
+			_ = stopMountProcess(cmd, mountDir, doneCh, true)
 			return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), ctx.Err())
 		case waitErr := <-doneCh:
 			return nil, classifyResticError(ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
 		case <-readyDeadline.C:
-			_ = stopMountProcess(cmd, mountDir, doneCh)
+			_ = stopMountProcess(cmd, mountDir, doneCh, true)
 			return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
 				"detail": "timed out waiting for FUSE mount readiness",
 			})
@@ -475,11 +488,21 @@ func (e *ResticEngine) Mount(
 		}
 	}
 
-	var once sync.Once
-	var unmountErr error
+	var (
+		unmountMu sync.Mutex
+		unmounted bool
+	)
 	return func() error {
-		once.Do(func() { unmountErr = stopMountProcess(cmd, mountDir, doneCh) })
-		return unmountErr
+		unmountMu.Lock()
+		defer unmountMu.Unlock()
+		if unmounted {
+			return nil
+		}
+		if err := stopMountProcess(cmd, mountDir, doneCh, false); err != nil {
+			return err
+		}
+		unmounted = true
+		return nil
 	}, nil
 }
 
@@ -510,7 +533,10 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 		args = append(args, "--password-command="+shellQuoteJoin(passwordCmd))
 	}
 	if strings.HasPrefix(spec.URI, "rclone:") && e.rclonePath != "" {
-		args = append(args, "-o", "rclone.program="+e.rclonePath)
+		// restic parses -o with pflag CSV (StringSlice) and splits rclone.program using POSIX-style quoting.
+		rcloneProg := strings.ReplaceAll(e.rclonePath, "\\", "/")
+		opt := "rclone.program=" + shellQuoteJoinForOS([]string{rcloneProg}, "linux")
+		args = append(args, "-o", quotePflagCSV(opt))
 	}
 	return append(args, subArgs...), nil
 }
@@ -613,11 +639,66 @@ func shellQuoteJoinForOS(parts []string, goos string) string {
 			quoted[i] = p
 		case goos == "windows":
 			quoted[i] = escapeWindowsCommandArg(p)
+		case !strings.ContainsRune(p, '\''):
+			quoted[i] = "'" + p + "'"
 		default:
-			quoted[i] = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+			// restic's command splitter does not concatenate adjacent POSIX quoted segments ('a'\''b').
+			quoted[i] = escapeDoubleQuotedArg(p)
 		}
 	}
 	return strings.Join(quoted, " ")
+}
+
+func escapeDoubleQuotedArg(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' || s[i] == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func quotePflagCSV(s string) string {
+	if !strings.ContainsAny(s, ",\"\r\n") {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+func escapeResticGlob(pattern string) string {
+	return escapeResticGlobForOS(pattern, runtime.GOOS)
+}
+
+func escapeResticGlobForOS(pattern, goos string) string {
+	var b strings.Builder
+	b.Grow(len(pattern))
+	if goos == "windows" {
+		// Go's filepath.Match disables backslash escaping on Windows; bracket classes match literal metacharacters.
+		for i := 0; i < len(pattern); i++ {
+			switch pattern[i] {
+			case '[', '*', '?':
+				b.WriteByte('[')
+				b.WriteByte(pattern[i])
+				b.WriteByte(']')
+			default:
+				b.WriteByte(pattern[i])
+			}
+		}
+		return b.String()
+	}
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '\\', '*', '?', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(pattern[i])
+	}
+	return b.String()
 }
 
 func escapeWindowsCommandArg(s string) string {
@@ -771,7 +852,7 @@ func resolveUnmountBin(candidates ...string) string {
 	return ""
 }
 
-func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error {
+func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error, forceKillOnUnmountErr bool) error {
 	var unmountErr error
 	switch runtime.GOOS {
 	case "linux":
@@ -795,23 +876,30 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error) error
 		}
 		unmountErr = exec.Command(bin, "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system umount binary with -- separator
 	}
+	if unmountErr != nil && !forceKillOnUnmountErr {
+		return unmountErr
+	}
+	if unmountErr == nil {
+		select {
+		case waitErr := <-doneCh:
+			_ = waitErr
+			return nil
+		case <-time.After(1 * time.Second):
+		}
+	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
 	select {
-	case err := <-doneCh:
-		if unmountErr != nil {
-			return unmountErr
-		}
-		return err
+	case waitErr := <-doneCh:
+		_ = waitErr
+		return unmountErr
 	case <-time.After(3 * time.Second):
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 		waitErr := <-doneCh
-		if unmountErr != nil {
-			return unmountErr
-		}
-		return waitErr
+		_ = waitErr
+		return unmountErr
 	}
 }

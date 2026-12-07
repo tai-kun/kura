@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestWriteGDriveRemoteIsolatedPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat rclone.conf: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions, got %o", info.Mode().Perm())
 	}
 }
@@ -291,7 +292,7 @@ func TestShellQuoteJoinForOS(t *testing.T) {
 	if win != `"C:\Program Files\Kura\kura.exe" password-helper --key kura:profile:work:local` {
 		t.Fatalf("unexpected windows quoting: %s", win)
 	}
-	if unix != `'/opt/kura app/kura' 'it'\''s'` {
+	if unix != `'/opt/kura app/kura' "it's"` {
 		t.Fatalf("unexpected unix quoting: %s", unix)
 	}
 }
@@ -409,6 +410,21 @@ func parsePOSIXSingleQuoted(cmd string) ([]string, error) {
 				}
 				if i >= len(cmd) {
 					return nil, fmt.Errorf("unterminated single quote")
+				}
+				i++
+			case '"':
+				i++
+				for i < len(cmd) && cmd[i] != '"' {
+					if cmd[i] == '\\' && i+1 < len(cmd) && (cmd[i+1] == '\\' || cmd[i+1] == '"') {
+						b.WriteByte(cmd[i+1])
+						i += 2
+						continue
+					}
+					b.WriteByte(cmd[i])
+					i++
+				}
+				if i >= len(cmd) {
+					return nil, fmt.Errorf("unterminated double quote")
 				}
 				i++
 			case '\\':
@@ -632,5 +648,31 @@ func TestClassifyResticError_RepoNotFound(t *testing.T) {
 	}
 	if domain.ErrorCode(errByMsg) != domain.ErrCodeEngineRepoNotFound {
 		t.Fatalf("expected repo_not_found for missing repo stderr, got %v", errByMsg)
+	}
+}
+
+func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
+	// Arrange
+	eng := NewResticEngine("restic")
+	eng.SetRclonePath(`C:\Program Files\rclone\rclone.exe`)
+	spec := port.RepoSpec{URI: "rclone:kura-gdrive:KuraBackups/work"}
+
+	// Act
+	args, err := eng.commandArgs(spec, []string{"kura", "password-helper"}, "snapshots")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("commandArgs: %v", err)
+	}
+	wantOpt := "rclone.program='C:/Program Files/rclone/rclone.exe'"
+	found := false
+	for _, a := range args {
+		if a == wantOpt {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected POSIX-quoted slash rclone.program option %q in %v", wantOpt, args)
 	}
 }

@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
@@ -16,8 +19,9 @@ import (
 )
 
 type trackedMount struct {
-	info    domain.ActiveMount
-	unmount func() error
+	info       domain.ActiveMount
+	unmount    func() error
+	unmounting bool
 }
 
 // RestoreUseCase handles snapshot browsing, diffing, non-destructive restores, and tracked FUSE mounts.
@@ -32,6 +36,8 @@ type RestoreUseCase struct {
 	nowFn       func() time.Time
 	breakers    *resilience.KeyedBreakers
 	restoreIdem *resilience.IdempotencyGuard[string]
+
+	mountSeq atomic.Uint64
 
 	mu     *resilience.OrderedMutex
 	mounts map[string]trackedMount
@@ -106,6 +112,9 @@ func (u *RestoreUseCase) resolveTargetRepo(ctx context.Context, profileID, targe
 	if !ok {
 		return domain.TargetConfig{}, port.RepoSpec{}, domain.ProviderNotFoundError(target.Type)
 	}
+	if err := provider.Preflight(ctx, target); err != nil {
+		return domain.TargetConfig{}, port.RepoSpec{}, err
+	}
 	spec, err := provider.ResolveRepo(ctx, target)
 	return target, spec, err
 }
@@ -174,7 +183,18 @@ func (u *RestoreUseCase) RestoreFilesWithKey(
 	if err != nil {
 		return "", err
 	}
-	return u.restoreIdem.Do(ctx, key.String(), func(callCtx context.Context) (string, error) {
+	sortedIncludes := slices.Clone(includePaths)
+	slices.Sort(sortedIncludes)
+	scopedKey := strings.Join([]string{
+		profileID,
+		targetID,
+		snapshotID,
+		destDir,
+		strconv.FormatBool(overwrite),
+		strings.Join(sortedIncludes, "\x01"),
+		key.String(),
+	}, "\x00")
+	return u.restoreIdem.Do(ctx, scopedKey, func(callCtx context.Context) (string, error) {
 		return u.RestoreFiles(callCtx, profileID, targetID, snapshotID, destDir, includePaths, overwrite)
 	})
 }
@@ -201,6 +221,7 @@ func (u *RestoreUseCase) RestoreFiles(
 
 	now := u.nowFn()
 	actualDest := safeDest.String()
+	createdDest := ""
 	if !overwrite {
 		prefix := fmt.Sprintf("restored_%s-", now.Format("20060102_150405"))
 		created, err := os.MkdirTemp(safeDest.String(), prefix)
@@ -212,6 +233,7 @@ func (u *RestoreUseCase) RestoreFiles(
 			return "", domain.IOError(err, err.Error())
 		}
 		actualDest = created
+		createdDest = created
 	}
 
 	rec := domain.RunRecord{
@@ -238,6 +260,9 @@ func (u *RestoreUseCase) RestoreFiles(
 	finished := u.nowFn()
 	rec.FinishedAt = &finished
 	if err != nil {
+		if createdDest != "" {
+			_ = os.RemoveAll(createdDest)
+		}
 		rec.Status = domain.RunStatusFailed
 		rec.ErrorCode = domain.ErrorCode(err)
 		rec.DetailLog = err.Error()
@@ -245,7 +270,9 @@ func (u *RestoreUseCase) RestoreFiles(
 		rec.Status = domain.RunStatusSuccess
 	}
 	if u.history != nil {
-		_ = u.history.RecordRun(ctx, rec)
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyRecordTimeout)
+		defer cancel()
+		_ = u.history.RecordRun(recordCtx, rec)
 	}
 	return actualDest, err
 }
@@ -277,7 +304,8 @@ func (u *RestoreUseCase) MountSnapshot(ctx context.Context, profileID, targetID 
 	}
 
 	now := u.nowFn()
-	mountID := fmt.Sprintf("mount-%s-%s-%d", pID.String(), tID.String(), now.UnixNano())
+	seq := u.mountSeq.Add(1)
+	mountID := fmt.Sprintf("mount-%s-%s-%d-%d", pID.String(), tID.String(), now.UnixNano(), seq)
 	mountDir, err := os.MkdirTemp(u.mountRoot, "mount-*")
 	if err != nil {
 		return domain.ActiveMount{}, domain.IOError(err, err.Error())
@@ -316,29 +344,46 @@ func (u *RestoreUseCase) MountSnapshot(ctx context.Context, profileID, targetID 
 func (u *RestoreUseCase) UnmountSnapshot(mountID string) error {
 	u.mu.Lock()
 	tm, ok := u.mounts[mountID]
-	if ok {
-		delete(u.mounts, mountID)
-	}
-	u.mu.Unlock()
-	if !ok {
+	if !ok || tm.unmounting {
+		u.mu.Unlock()
 		return nil
 	}
-	err := tm.unmount()
-	if err == nil {
-		_ = os.Remove(tm.info.MountDir)
+	tm.unmounting = true
+	u.mounts[mountID] = tm
+	u.mu.Unlock()
+
+	if err := tm.unmount(); err != nil {
+		u.mu.Lock()
+		if cur, exists := u.mounts[mountID]; exists {
+			cur.unmounting = false
+			u.mounts[mountID] = cur
+		}
+		u.mu.Unlock()
+		return err
 	}
-	u.emitMounts()
-	return err
+	u.mu.Lock()
+	_, existed := u.mounts[mountID]
+	delete(u.mounts, mountID)
+	u.mu.Unlock()
+	if existed {
+		_ = os.Remove(tm.info.MountDir)
+		u.emitMounts()
+	}
+	return nil
 }
 
 // UnmountAll forcibly unmounts all active FUSE mounts (used on shutdown and SIGINT/SIGTERM).
 func (u *RestoreUseCase) UnmountAll() error {
 	u.mu.Lock()
 	all := make([]trackedMount, 0, len(u.mounts))
-	for _, tm := range u.mounts {
+	for id, tm := range u.mounts {
+		if tm.unmounting {
+			continue
+		}
+		tm.unmounting = true
+		u.mounts[id] = tm
 		all = append(all, tm)
 	}
-	u.mounts = make(map[string]trackedMount)
 	u.mu.Unlock()
 
 	var firstErr error
@@ -347,8 +392,17 @@ func (u *RestoreUseCase) UnmountAll() error {
 			if firstErr == nil {
 				firstErr = err
 			}
+			u.mu.Lock()
+			if cur, exists := u.mounts[tm.info.ID]; exists {
+				cur.unmounting = false
+				u.mounts[tm.info.ID] = cur
+			}
+			u.mu.Unlock()
 			continue
 		}
+		u.mu.Lock()
+		delete(u.mounts, tm.info.ID)
+		u.mu.Unlock()
 		_ = os.Remove(tm.info.MountDir)
 	}
 	u.emitMounts()
