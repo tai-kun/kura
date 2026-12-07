@@ -106,7 +106,7 @@ func (e *ResticEngine) Backup(
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		return domain.BackupResult{}, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
+		return domain.BackupResult{}, classifyResticErrorForRepo(spec.URI, "backup", ctx.Err(), -1, stderrBuf.String(), err)
 	}
 
 	var res domain.BackupResult
@@ -174,7 +174,7 @@ func (e *ResticEngine) Backup(
 		if strings.TrimSpace(errOutput) == "" && nonJSONStdout.Len() > 0 {
 			errOutput = nonJSONStdout.String()
 		}
-		return res, classifyResticErrorWithContext("backup", ctx.Err(), exitCode, errOutput, waitErr)
+		return res, classifyResticErrorForRepo(spec.URI, "backup", ctx.Err(), exitCode, errOutput, waitErr)
 	}
 	if scanErr != nil {
 		return res, domain.WrapCodedError(domain.ErrCodeEngineFailed, scanErr, map[string]any{"detail": scanErr.Error()})
@@ -495,7 +495,7 @@ func (e *ResticEngine) Mount(
 	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
 	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
-		return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), err)
+		return nil, classifyResticErrorForRepo(spec.URI, "mount", ctx.Err(), -1, stderrBuf.String(), err)
 	}
 
 	doneCh := make(chan error, 1)
@@ -510,9 +510,9 @@ func (e *ResticEngine) Mount(
 		select {
 		case <-ctx.Done():
 			_ = stopMountProcess(cmd, mountDir, doneCh, true)
-			return nil, classifyResticError(ctx.Err(), -1, stderrBuf.String(), ctx.Err())
+			return nil, classifyResticErrorForRepo(spec.URI, "mount", ctx.Err(), -1, stderrBuf.String(), ctx.Err())
 		case waitErr := <-doneCh:
-			return nil, classifyResticError(ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
+			return nil, classifyResticErrorForRepo(spec.URI, "mount", ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
 		case <-readyDeadline.C:
 			_ = stopMountProcess(cmd, mountDir, doneCh, true)
 			return nil, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
@@ -603,7 +603,7 @@ func (e *ResticEngine) runStream(
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		return classifyResticErrorWithContext(subcmd, ctx.Err(), -1, stderrBuf.String(), err)
+		return classifyResticErrorForRepo(spec.URI, subcmd, ctx.Err(), -1, stderrBuf.String(), err)
 	}
 
 	var parseErr error
@@ -614,7 +614,7 @@ func (e *ResticEngine) runStream(
 
 	waitErr := cmd.Wait()
 	if waitErr != nil {
-		return classifyResticErrorWithContext(subcmd, ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
+		return classifyResticErrorForRepo(spec.URI, subcmd, ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
 	}
 	return parseErr
 }
@@ -654,7 +654,7 @@ func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, subcmd strin
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Run(); err != nil {
-		return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), classifyResticErrorWithContext(subcmd, ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
+		return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), classifyResticErrorForRepo(spec.URI, subcmd, ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
 	}
 	return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), nil
 }
@@ -1073,6 +1073,10 @@ func isDisappearedLockError(err error) bool {
 }
 
 func classifyResticErrorWithContext(subcmd string, ctxErr error, exitCode int, stderr string, cause error) error {
+	return classifyResticErrorForRepo("", subcmd, ctxErr, exitCode, stderr, cause)
+}
+
+func classifyResticErrorForRepo(repoURI, subcmd string, ctxErr error, exitCode int, stderr string, cause error) error {
 	trimmed := strings.TrimSpace(domain.RedactSecrets(stderr))
 	if errors.Is(ctxErr, context.Canceled) || exitCode == 130 {
 		var params map[string]any
@@ -1091,32 +1095,20 @@ func classifyResticErrorWithContext(subcmd string, ctxErr error, exitCode int, s
 		}
 		return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, detail)})
 	}
-	lower := strings.ToLower(trimmed)
+	lower := strings.ToLower(strings.TrimSpace(stderr))
 	if exitCode == 10 || strings.Contains(lower, "is there a repository at the following location") || strings.Contains(lower, "repository does not exist") {
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoNotFound, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
 	if exitCode == 11 || strings.Contains(lower, "already locked") || strings.Contains(lower, "unable to create lock") {
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
-	for _, needle := range []string{
-		"ratelimitexceeded", "rate_limit_exceeded", "userratelimitexceeded",
-		"quota exceeded for quota metric", "requests per minute",
-		"defaultperminuteperproject", "too many requests",
-		"error 429", "status 429", "http 429",
-	} {
-		if strings.Contains(lower, needle) {
-			return domain.WrapCodedError(domain.ErrCodeRateLimited, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
+	if repoURI == "" || strings.HasPrefix(repoURI, "rclone:") {
+		if code, ok := classifyGDriveErrorCode(lower, false); ok {
+			return domain.WrapCodedError(code, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 		}
 	}
-	for _, needle := range []string{
-		"502", "503", "504", "timeout", "timed out",
-		"connection reset", "no such host", "tls handshake", "temporary failure", "eof",
-		"broken pipe", "closed network connection", "stream error", "i/o timeout",
-		"unexpected eof", "backend error",
-	} {
-		if strings.Contains(lower, needle) {
-			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
-		}
+	if isTransientNetworkError(lower) {
+		return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
 	if trimmed == "" && cause != nil {
 		trimmed = domain.RedactSecrets(cause.Error())

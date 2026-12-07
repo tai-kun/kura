@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/tai-kun/kura/internal/core/domain"
 )
 
 var (
@@ -247,7 +245,7 @@ func startGDriveOAuthWithEndpoints(ctx context.Context, rclonePath, configPath, 
 		// os/exec returns exec.ErrWaitDelay even though the token was already written.
 		completedWithInheritedIO := errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.Success()
 		if !completedWithInheritedIO {
-			return "", fmt.Errorf("rclone authorize failed: %w (%s)", err, domain.RedactSecrets(strings.TrimSpace(stderrBuf.String())))
+			return "", classifyRcloneError(ctx.Err(), err, stderrBuf.String())
 		}
 	}
 	token := extractRcloneToken(stdoutBuf.String())

@@ -1060,10 +1060,199 @@ func TestGDriveRateLimitClassificationConnectionsAndCustomClientID(t *testing.T)
 	if domain.ErrorCode(diskQuotaClassified) != domain.ErrCodeEngineFailed {
 		t.Fatalf("expected disk quota exceeded not to classify as rate limited, got %v", diskQuotaClassified)
 	}
-	if domain.ErrorCode(storageQuotaClassified) != domain.ErrCodeEngineFailed {
-		t.Fatalf("expected storageQuotaExceeded not to classify as rate limited, got %v", storageQuotaClassified)
+	if domain.ErrorCode(storageQuotaClassified) != domain.ErrCodeGDriveStorageFull {
+		t.Fatalf("expected storageQuotaExceeded to classify as ErrCodeGDriveStorageFull, got %v", storageQuotaClassified)
 	}
 	if hasShared || !hasCustom || hasMissing || hasDoubleQuotedEmpty || hasSingleQuotedEmpty {
 		t.Fatalf("unexpected HasGDriveCustomClientID results: shared=%v custom=%v missing=%v dq=%v sq=%v", hasShared, hasCustom, hasMissing, hasDoubleQuotedEmpty, hasSingleQuotedEmpty)
+	}
+}
+
+func TestClassifyGDriveErrors_Comprehensive(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		name     string
+		exitCode int
+		stderr   string
+		wantCode string
+	}{
+		{name: "401 authError", exitCode: 1, stderr: "googleapi: Error 401: Invalid Credentials, authError", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "401 Invalid Credentials", exitCode: 1, stderr: "rclone: ERROR : Invalid Credentials", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth access_denied", exitCode: 1, stderr: `oauth2: "access_denied" "User denied access"`, wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "401 generic googleapi", exitCode: 1, stderr: "rclone: googleapi: Error 401: Unauthorized", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth invalid_grant", exitCode: 1, stderr: `oauth2: "invalid_grant" "Token has been expired or revoked."`, wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth token expired or revoked", exitCode: 1, stderr: "Token has been expired or revoked", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth invalid_client", exitCode: 1, stderr: `oauth2: "invalid_client" "The OAuth client was not found."`, wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth unauthorized_client", exitCode: 1, stderr: `oauth2: "unauthorized_client"`, wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "OAuth deleted_client", exitCode: 1, stderr: `oauth2: "deleted_client"`, wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "rclone couldn't fetch token", exitCode: 1, stderr: "couldn't fetch token - maybe it has expired? - refresh with rclone config reconnect", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "oauth2 cannot fetch token 400", exitCode: 1, stderr: "oauth2: cannot fetch token: 400 Bad Request", wantCode: domain.ErrCodeGDriveAuthFailed},
+		{name: "token fetch transient i/o timeout", exitCode: 1, stderr: `rclone: ERROR : couldn't fetch token: Post "https://oauth2.googleapis.com/token": dial tcp: i/o timeout`, wantCode: domain.ErrCodeEngineTransient},
+		{name: "token fetch transient 503", exitCode: 1, stderr: "rclone: ERROR : oauth2: cannot fetch token: 503 Service Unavailable", wantCode: domain.ErrCodeEngineTransient},
+		{name: "token fetch rate limited 429", exitCode: 1, stderr: "rclone: ERROR : oauth2: cannot fetch token: 429 Too Many Requests", wantCode: domain.ErrCodeRateLimited},
+		{name: "token fetch invalid_grant", exitCode: 1, stderr: `rclone: ERROR : oauth2: cannot fetch token: 400 Bad Request\nResponse: {"error":"invalid_grant"}`, wantCode: domain.ErrCodeGDriveAuthFailed},
+
+		{name: "403 dailyLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Daily Limit Exceeded., dailyLimitExceeded", wantCode: domain.ErrCodeGDriveDailyLimit},
+		{name: "403 dailyLimitExceededUnreg", exitCode: 1, stderr: "googleapi: Error 403: Daily Limit for Unauthenticated Use Exceeded., dailyLimitExceededUnreg", wantCode: domain.ErrCodeGDriveDailyLimit},
+		{name: "403 Daily Limit Exceeded phrase", exitCode: 1, stderr: "googleapi: Error 403: Daily Limit Exceeded", wantCode: domain.ErrCodeGDriveDailyLimit},
+
+		{name: "403 rateLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Rate limit exceeded., rateLimitExceeded", wantCode: domain.ErrCodeRateLimited},
+		{name: "403 userRateLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded", wantCode: domain.ErrCodeRateLimited},
+		{name: "403 sharingRateLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Sharing rate limit exceeded., sharingRateLimitExceeded", wantCode: domain.ErrCodeRateLimited},
+		{name: "403 UrlLeaseLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: URL lease limit exceeded., UrlLeaseLimitExceeded", wantCode: domain.ErrCodeRateLimited},
+		{name: "429 Too Many Requests", exitCode: 1, stderr: "googleapi: Error 429: Too Many Requests", wantCode: domain.ErrCodeRateLimited},
+
+		{name: "403 storageQuotaExceeded", exitCode: 1, stderr: "googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded", wantCode: domain.ErrCodeGDriveStorageFull},
+		{name: "403 Drive storage quota phrase", exitCode: 1, stderr: "The user's Drive storage quota has been exceeded", wantCode: domain.ErrCodeGDriveStorageFull},
+
+		{name: "403 activeItemCreationLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Active item creation limit exceeded., activeItemCreationLimitExceeded", wantCode: domain.ErrCodeGDriveItemLimit},
+		{name: "403 numChildrenInNonRootLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Folder child limit exceeded., numChildrenInNonRootLimitExceeded", wantCode: domain.ErrCodeGDriveItemLimit},
+		{name: "403 teamDriveFileLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Shared drive file limit exceeded., teamDriveFileLimitExceeded", wantCode: domain.ErrCodeGDriveItemLimit},
+		{name: "403 myDriveHierarchyDepthLimitExceeded", exitCode: 1, stderr: "googleapi: Error 403: Hierarchy too deep., myDriveHierarchyDepthLimitExceeded", wantCode: domain.ErrCodeGDriveItemLimit},
+		{name: "403 teamDriveHierarchyTooDeep", exitCode: 1, stderr: "googleapi: Error 403: Shared drive hierarchy too deep., teamDriveHierarchyTooDeep", wantCode: domain.ErrCodeGDriveItemLimit},
+
+		{name: "403 domainPolicy", exitCode: 1, stderr: "googleapi: Error 403: The domain administrators have disabled Drive apps., domainPolicy", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 accessNotConfigured", exitCode: 1, stderr: "googleapi: Error 403: Google Drive API has not been used in project., accessNotConfigured", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 insufficientFilePermissions", exitCode: 1, stderr: "googleapi: Error 403: Insufficient permissions for this file., insufficientFilePermissions", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 insufficientPermissions", exitCode: 1, stderr: "googleapi: Error 403: Request had insufficient authentication scopes., insufficientPermissions", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 appNotAuthorizedToFile", exitCode: 1, stderr: "googleapi: Error 403: App not authorized to file., appNotAuthorizedToFile", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 teamDriveMembershipRequired", exitCode: 1, stderr: "googleapi: Error 403: Shared drive membership required., teamDriveMembershipRequired", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 cannotModifyInheritedTeamDrivePermission", exitCode: 1, stderr: "googleapi: Error 403: Cannot modify inherited permission., cannotModifyInheritedTeamDrivePermission", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 fileOwnerNotMemberOfTeamDrive", exitCode: 1, stderr: "googleapi: Error 403: File owner is not a member of shared drive., fileOwnerNotMemberOfTeamDrive", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 fileWriterTeamDriveMoveInDisabled", exitCode: 1, stderr: "googleapi: Error 403: Move into shared drive disabled., fileWriterTeamDriveMoveInDisabled", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 teamDrivesFolderMoveInNotSupported", exitCode: 1, stderr: "googleapi: Error 403: Moving folders into shared drives is not supported., teamDrivesFolderMoveInNotSupported", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 teamDrivesParentLimit", exitCode: 1, stderr: "googleapi: Error 403: Shared drive parent limit., teamDrivesParentLimit", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 downloadRestrictedForRevision", exitCode: 1, stderr: "googleapi: Error 403: Download restricted for revision., downloadRestrictedForRevision", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 download_restricted_for_revision", exitCode: 1, stderr: "googleapi: Error 403: Download restricted for revision., download_restricted_for_revision", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 fileNotDownloadable", exitCode: 1, stderr: "googleapi: Error 403: Only files with binary content can be downloaded., fileNotDownloadable", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 fileNotExportable", exitCode: 1, stderr: "googleapi: Error 403: Export only supports Docs Editors files., fileNotExportable", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 emailMessage", exitCode: 1, stderr: "googleapi: Error 403: Email message not allowed., emailMessage", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 sendNotificationEmails", exitCode: 1, stderr: "googleapi: Error 403: Notification emails required., sendNotificationEmails", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 sendNotificationEmail singular", exitCode: 1, stderr: "googleapi: Error 403: Notification email required., sendNotificationEmail", wantCode: domain.ErrCodeGDrivePermission},
+		{name: "403 generic fallback", exitCode: 1, stderr: "googleapi: Error 403: Forbidden", wantCode: domain.ErrCodeGDrivePermission},
+
+		{name: "404 googleapi", exitCode: 1, stderr: "googleapi: Error 404: File not found: 1AbCdEf., notFound", wantCode: domain.ErrCodeGDriveNotFound},
+		{name: "404 notFound reason", exitCode: 1, stderr: `rclone: {"reason":"notFound"}`, wantCode: domain.ErrCodeGDriveNotFound},
+		{name: "404 File not found", exitCode: 1, stderr: "rclone: File not found: folder123", wantCode: domain.ErrCodeGDriveNotFound},
+		{name: "restic exit 10 repo not found takes precedence over 404", exitCode: 10, stderr: "rclone: googleapi: Error 404: File not found: config, notFound\nFatal: repository does not exist", wantCode: domain.ErrCodeEngineRepoNotFound},
+
+		{name: "400 badRequest", exitCode: 1, stderr: "googleapi: Error 400: Invalid Value, badRequest", wantCode: domain.ErrCodeGDriveBadRequest},
+		{name: "400 illegalKeepForeverModification", exitCode: 1, stderr: "googleapi: Error 400: Cannot modify keepForever., illegalKeepForeverModification", wantCode: domain.ErrCodeGDriveBadRequest},
+		{name: "400 invalidSharingRequest", exitCode: 1, stderr: "googleapi: Error 400: Invalid sharing request., invalidSharingRequest", wantCode: domain.ErrCodeGDriveBadRequest},
+		{name: "400 generic googleapi", exitCode: 1, stderr: "googleapi: Error 400: Bad Request", wantCode: domain.ErrCodeGDriveBadRequest},
+
+		{name: "500 backendError", exitCode: 1, stderr: "googleapi: Error 500: Backend Error, backendError", wantCode: domain.ErrCodeEngineTransient},
+		{name: "500 internalError", exitCode: 1, stderr: "googleapi: Error 500: Internal Error, internalError", wantCode: domain.ErrCodeEngineTransient},
+		{name: "500 Internal Server Error", exitCode: 1, stderr: "500 Internal Server Error", wantCode: domain.ErrCodeEngineTransient},
+		{name: "502 Bad Gateway", exitCode: 1, stderr: "googleapi: Error 502: Bad Gateway", wantCode: domain.ErrCodeEngineTransient},
+		{name: "503 Service Unavailable", exitCode: 1, stderr: "googleapi: Error 503: Service Unavailable", wantCode: domain.ErrCodeEngineTransient},
+		{name: "504 Gateway Timeout", exitCode: 1, stderr: "googleapi: Error 504: Gateway Timeout", wantCode: domain.ErrCodeEngineTransient},
+
+		{name: "false-positive guard local disk quota exceeded", exitCode: 1, stderr: "write /mnt/backup/data/ab/cd: disk quota exceeded", wantCode: domain.ErrCodeEngineFailed},
+		{name: "false-positive guard local no space left on device", exitCode: 1, stderr: "write /mnt/backup/data/ab/cd: no space left on device", wantCode: domain.ErrCodeEngineFailed},
+		{name: "false-positive guard 4294967296 bytes", exitCode: 1, stderr: "Fatal: unable to allocate 4294967296 bytes on disk", wantCode: domain.ErrCodeEngineFailed},
+	}
+
+	// Act & Assert
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyResticErrorWithContext("backup", nil, tc.exitCode, tc.stderr, errors.New("exit"))
+			if got := domain.ErrorCode(err); got != tc.wantCode {
+				t.Fatalf("classifyResticErrorWithContext(%q) = %q, want %q", tc.stderr, got, tc.wantCode)
+			}
+		})
+	}
+
+	// Assert: disappeared lock detection remains intact for Google Drive 404 lock errors
+	lockNotFoundErr := classifyResticErrorWithContext("cat", nil, 1, "googleapi: Error 404: File not found: lock123., notFound", errors.New("exit 1"))
+	if !isDisappearedLockError(lockNotFoundErr) {
+		t.Fatalf("expected Google Drive 404 lock error to still satisfy isDisappearedLockError, got %v", lockNotFoundErr)
+	}
+}
+
+func TestClassifyRcloneError_AllCategoriesAndRedaction(t *testing.T) {
+	// Arrange
+	secretToken := "ya29." + "oauthSecretLeak12345"
+	cause := errors.New("exit status 1")
+
+	// Act
+	authErr := classifyRcloneError(nil, cause, `Failed to authorize: oauth2: "invalid_client" token=`+secretToken)
+	permErr := classifyRcloneError(nil, cause, "googleapi: Error 403: Drive API not enabled, accessNotConfigured")
+	rateErr := classifyRcloneError(nil, cause, "googleapi: Error 429: Too Many Requests")
+	srvErr := classifyRcloneError(nil, cause, "googleapi: Error 503: Service Unavailable")
+	cancelErr := classifyRcloneError(context.Canceled, cause, "signal: killed")
+	deadlineErr := classifyRcloneError(context.DeadlineExceeded, cause, "")
+	genericErr := classifyRcloneError(nil, cause, "unexpected rclone failure")
+
+	// Assert
+	if domain.ErrorCode(authErr) != domain.ErrCodeGDriveAuthFailed {
+		t.Fatalf("expected ErrCodeGDriveAuthFailed, got %v", authErr)
+	}
+	if strings.Contains(domain.ErrorDetail(authErr), secretToken) {
+		t.Fatalf("expected OAuth token redacted in classifyRcloneError detail, got %q", domain.ErrorDetail(authErr))
+	}
+	if domain.ErrorCode(permErr) != domain.ErrCodeGDrivePermission {
+		t.Fatalf("expected ErrCodeGDrivePermission, got %v", permErr)
+	}
+	if domain.ErrorCode(rateErr) != domain.ErrCodeRateLimited {
+		t.Fatalf("expected ErrCodeRateLimited, got %v", rateErr)
+	}
+	if domain.ErrorCode(srvErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected ErrCodeEngineTransient, got %v", srvErr)
+	}
+	if domain.ErrorCode(cancelErr) != domain.ErrCodeCanceled {
+		t.Fatalf("expected ErrCodeCanceled, got %v", cancelErr)
+	}
+	if domain.ErrorCode(deadlineErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected ErrCodeEngineTransient for deadline, got %v", deadlineErr)
+	}
+	if domain.ErrorCode(genericErr) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected ErrCodeEngineFailed, got %v", genericErr)
+	}
+	accessDeniedErr := classifyRcloneError(nil, cause, "error=access_denied")
+	if domain.ErrorCode(accessDeniedErr) != domain.ErrCodeGDriveAuthFailed {
+		t.Fatalf("expected ErrCodeGDriveAuthFailed for access_denied, got %v", accessDeniedErr)
+	}
+	tokenTimeoutErr := classifyRcloneError(nil, cause, `couldn't fetch token: Post "https://oauth2.googleapis.com/token": dial tcp: i/o timeout`)
+	if domain.ErrorCode(tokenTimeoutErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected ErrCodeEngineTransient for token fetch timeout, got %v", tokenTimeoutErr)
+	}
+}
+
+func TestClassifyResticErrorForRepo_LocalPathsAndLocalRepoNeverMisclassifyAsGDrive(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		name    string
+		repoURI string
+		stderr  string
+	}{
+		{name: "local repo NotFoundError.ts", repoURI: "/mnt/backup/repo", stderr: "open /home/user/src/NotFoundError.ts: permission denied"},
+		{name: "local repo EmailMessage.msg", repoURI: "/mnt/backup/repo", stderr: "stat /home/user/docs/EmailMessage.msg: input/output error"},
+		{name: "local repo BadRequest.go", repoURI: "/mnt/backup/repo", stderr: "open /home/user/app/BadRequest.go: permission denied"},
+		{name: "local repo AuthError.go", repoURI: "/mnt/backup/repo", stderr: "open /home/user/app/AuthError.go: permission denied"},
+		{name: "local repo DomainPolicy.yaml", repoURI: "/mnt/backup/repo", stderr: "open /home/user/config/DomainPolicy.yaml: permission denied"},
+		{name: "local repo InternalError.ts", repoURI: "/mnt/backup/repo", stderr: "open /home/user/src/InternalError.ts: permission denied"},
+		{name: "local repo storageQuotaExceeded filename", repoURI: "/mnt/backup/repo", stderr: "open /home/user/storageQuotaExceeded.log: permission denied"},
+		{name: "rclone repo local NotFoundError.ts", repoURI: "rclone:kura-gdrive:Kura", stderr: "open /home/user/src/NotFoundError.ts: permission denied"},
+		{name: "rclone repo local EmailMessage.msg", repoURI: "rclone:kura-gdrive:Kura", stderr: "stat /home/user/docs/EmailMessage.msg: input/output error"},
+		{name: "rclone repo local BadRequest.go", repoURI: "rclone:kura-gdrive:Kura", stderr: "open /home/user/app/BadRequest.go: permission denied"},
+		{name: "rclone repo mixed log with local NotFoundError.ts", repoURI: "rclone:kura-gdrive:Kura", stderr: "rclone: INFO : upload started\nopen /home/user/src/NotFoundError.ts: permission denied"},
+		{name: "rclone repo path segment /BadRequest.go on rclone line", repoURI: "rclone:kura-gdrive:Kura", stderr: "rclone: ERROR : /home/user/app/BadRequest.go: permission denied"},
+	}
+
+	// Act & Assert
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyResticErrorForRepo(tc.repoURI, "backup", nil, 1, tc.stderr, errors.New("exit 1"))
+			if got := domain.ErrorCode(err); got != domain.ErrCodeEngineFailed {
+				t.Fatalf("classifyResticErrorForRepo(%q, %q) = %q, want %q", tc.repoURI, tc.stderr, got, domain.ErrCodeEngineFailed)
+			}
+		})
+	}
+
+	// Assert: rclone repo with actual Google Drive API error still classifies properly
+	gdriveErr := classifyResticErrorForRepo("rclone:kura-gdrive:Kura", "backup", nil, 1, "rclone: ERROR : googleapi: Error 404: File not found: 1AbCd., notFound", errors.New("exit 1"))
+	if domain.ErrorCode(gdriveErr) != domain.ErrCodeGDriveNotFound {
+		t.Fatalf("expected ErrCodeGDriveNotFound for rclone repo API 404, got %v", gdriveErr)
 	}
 }
