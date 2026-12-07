@@ -16,7 +16,15 @@ describe("formatDateTime & formatSchedule localization", () => {
   });
 
   it("localizes schedule presets and systemd OnCalendar expressions", () => {
+    // Act & Assert
     expect(formatSchedule("hourly", "ja")).toBe("毎時");
+    expect(formatSchedule("hourly", "en")).toBe("Hourly");
+    expect(formatSchedule("*-*-* *:00:00", "ja")).toBe("毎時（00分）");
+    expect(formatSchedule("*-*-* *:00:00", "en")).toBe("Hourly (:00)");
+    expect(formatSchedule("*-*-* *:15:00", "ja")).toBe("毎時（15分）");
+    expect(formatSchedule("*-*-* *:15:00", "en")).toBe("Hourly (:15)");
+    expect(formatSchedule("*-*-* *:45:00", "ja")).toBe("毎時（45分）");
+    expect(formatSchedule("*-*-* *:45:00", "en")).toBe("Hourly (:45)");
     expect(formatSchedule("daily", "ja")).toBe("日次");
     expect(formatSchedule("daily 03:00", "ja")).toBe("日次（03:00）");
     expect(formatSchedule("*-*-* 03:00:00", "ja")).toBe("日次（03:00）");

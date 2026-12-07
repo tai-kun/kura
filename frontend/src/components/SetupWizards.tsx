@@ -1,5 +1,3 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
 import { Button } from "@ui-sdk/react/button";
 import {
   Dialog,
@@ -10,9 +8,13 @@ import {
   DialogTitle,
 } from "@ui-sdk/react/dialog";
 import { Input } from "@ui-sdk/react/input";
+import { useState } from "react";
+import type { ReactNode } from "react";
 import { createDefaultProfile } from "../api/kura";
+import { formatSchedule } from "../lib/formatters";
 import {
   BUILTIN_DEFAULT_EXCLUDE_PATTERNS,
+  DEFAULT_GDRIVE_UPLOAD_LIMIT,
   INPUT_LIMITS,
   parseConfigLines,
   validateLineItems,
@@ -31,6 +33,7 @@ import {
   RetentionFields,
   ScheduleFields,
   SelectBox,
+  buildScheduleExpression,
   resetClipboardClearTimerForTest,
 } from "./FormControls";
 import type { SchedulePreset } from "./FormControls";
@@ -177,7 +180,7 @@ export function FirstRunWizardDialog(props: {
   const [rcloneRemote, setRcloneRemote] = useState("kura-gdrive");
   const [repoSubpath, setRepoSubpath] = useState("KuraBackups/personal");
   const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>("hourly");
-  const [customSchedule, setCustomSchedule] = useState("*-*-* 03:00:00");
+  const [scheduleExpr, setScheduleExpr] = useState("hourly");
   const [retention, setRetention] = useState({
     keepLast: 5,
     keepDaily: 14,
@@ -215,15 +218,10 @@ export function FirstRunWizardDialog(props: {
     destinationType === "local"
       ? repoPath.trim().length > 0 && !conflictingSource
       : rcloneRemote.trim().length > 0 && repoSubpath.trim().length > 0;
-  const effectiveSchedule =
-    schedulePreset === "manual"
-      ? ""
-      : schedulePreset === "custom"
-        ? customSchedule.trim()
-        : schedulePreset;
+  const effectiveSchedule = schedulePreset === "manual" ? "" : scheduleExpr.trim();
   const hasRetentionError =
     retention.keepLast + retention.keepDaily + retention.keepWeekly + retention.keepMonthly < 1;
-  const hasScheduleError = schedulePreset === "custom" && customSchedule.trim().length === 0;
+  const hasScheduleError = schedulePreset === "custom" && scheduleExpr.trim().length === 0;
   const passwordTooShort = password.length > 0 && password.length < MIN_PASSWORD_LENGTH;
 
   const pathsLimitError =
@@ -268,14 +266,6 @@ export function FirstRunWizardDialog(props: {
     (step === 3 && !hasRetentionError && !hasScheduleError) ||
     (step === 4 && confirmed && password.length >= MIN_PASSWORD_LENGTH) ||
     step === 5;
-
-  const scheduleLabels: Record<SchedulePreset, string> = {
-    hourly: ui("毎時（毎時 00 分）", "Hourly (at :00)"),
-    daily: ui("毎日（0:00 / スリープ時は次回起動時）", "Daily (00:00, or on next wake)"),
-    weekly: ui("毎週（月曜 0:00 / スリープ時は次回起動時）", "Weekly (Mon 00:00, or on next wake)"),
-    manual: ui("手動のみ", "Manual only"),
-    custom: customSchedule.trim(),
-  };
 
   const priorityRules = [
     ui(
@@ -322,8 +312,17 @@ export function FirstRunWizardDialog(props: {
             Boolean(mountPoint),
           ],
         ] as const)
-      : []),
-    [ui("実行タイミング", "Schedule"), scheduleLabels[schedulePreset]],
+      : ([
+          [
+            ui("書き込み速度上限", "Write speed limit"),
+            `${DEFAULT_GDRIVE_UPLOAD_LIMIT.value} ${DEFAULT_GDRIVE_UPLOAD_LIMIT.unit} (${ui(
+              `約 ${DEFAULT_GDRIVE_UPLOAD_LIMIT.kib.toLocaleString("ja-JP")} KiB/s`,
+              `approx. ${DEFAULT_GDRIVE_UPLOAD_LIMIT.kib.toLocaleString("en-US")} KiB/s`,
+            )})`,
+            true,
+          ],
+        ] as const)),
+    [ui("実行タイミング", "Schedule"), formatSchedule(effectiveSchedule, props.lang)],
     [
       ui("世代管理", "Retention"),
       ui(
@@ -626,9 +625,12 @@ export function FirstRunWizardDialog(props: {
           <ScheduleFields
             lang={props.lang}
             preset={schedulePreset}
-            customSchedule={customSchedule}
-            onPresetChange={setSchedulePreset}
-            onCustomChange={setCustomSchedule}
+            customSchedule={scheduleExpr}
+            onPresetChange={(nextPreset) => {
+              setSchedulePreset(nextPreset);
+              setScheduleExpr(buildScheduleExpression(nextPreset));
+            }}
+            onCustomChange={setScheduleExpr}
             selectAriaLabel={ui("バックアップのタイミング", "Backup schedule")}
             label={ui("バックアップのタイミングを選択", "Backup schedule")}
             recommendedLabel
@@ -807,7 +809,19 @@ export function ConnectExistingDialog(props: {
       canFinish={Boolean(password)}
       onFinish={() => {
         const id = toProfileId(name, "migrated");
-        const tgt = createDefaultProfile(id, name.trim(), [], repoLocation.trim()).targets[0];
+        const tgt = createDefaultProfile(
+          id,
+          name.trim(),
+          [],
+          repoLocation.trim(),
+          "",
+          ".kura-target",
+          {
+            primaryType: provider,
+            rcloneRemote: "kura-gdrive",
+            repoSubpath: repoLocation.trim(),
+          },
+        ).targets[0];
         if (!tgt) {
           return;
         }
@@ -854,6 +868,7 @@ export function ConnectExistingDialog(props: {
             }}
           >
             <SelectBox
+              ariaLabel={ui("保存先の種類", "Storage type")}
               value={provider}
               options={[
                 ["local", props.t("provider.local.name")],
@@ -928,6 +943,7 @@ export function ConnectExistingDialog(props: {
           }}
         >
           <SelectBox
+            ariaLabel={ui("使い方", "Mode")}
             value={mode}
             options={[
               ["restore_only", props.t("profiles.mode.restore_only")],

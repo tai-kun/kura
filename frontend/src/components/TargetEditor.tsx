@@ -3,12 +3,15 @@ import { Input } from "@ui-sdk/react/input";
 import { useState } from "react";
 import {
   INPUT_LIMITS,
+  UPLOAD_LIMIT_UNITS,
+  convertUploadLimitToKiB,
   parseConfigLines,
+  resolveUploadLimitDisplay,
   validateLineItems,
   validateTextareaRawSize,
 } from "../lib/limits";
 import { isSameOrSubpath } from "../lib/passwordGenerator";
-import type { Language, TargetConfig } from "../types/kura";
+import type { Language, TargetConfig, UploadLimitUnit } from "../types/kura";
 import {
   CheckRow,
   DestinationFields,
@@ -17,10 +20,19 @@ import {
   LineListField,
   RetentionFields,
   ScheduleFields,
+  SelectBox,
+  buildScheduleExpression,
   detectSchedulePreset,
   parseClampedInt,
 } from "./FormControls";
 import type { SchedulePreset } from "./FormControls";
+
+const UPLOAD_LIMIT_UNIT_OPTIONS: ReadonlyArray<readonly [UploadLimitUnit, string]> =
+  UPLOAD_LIMIT_UNITS.map((unit) => [unit, unit] as const);
+
+function isUploadLimitUnit(value: string): value is UploadLimitUnit {
+  return value === "kbps" || value === "Mbps" || value === "KiB" || value === "MiB";
+}
 
 function stringOption(options: TargetConfig["options"], key: string): string {
   const val = options[key];
@@ -167,6 +179,17 @@ export function TargetEditor(props: {
   const effectiveRetention = inheritRetention && primary ? primary.retention : target.retention;
   const mountPoint = stringOption(target.options, "mount_point");
 
+  const limitDisplay = resolveUploadLimitDisplay(target.recovery);
+  const effectiveLimitKiB = convertUploadLimitToKiB(limitDisplay.value, limitDisplay.unit);
+  const showEffectiveLimitHint =
+    (limitDisplay.unit === "kbps" || limitDisplay.unit === "Mbps") && limitDisplay.value > 0;
+  const speedLimitHint = showEffectiveLimitHint
+    ? ui(
+        `実効上限: 約 ${effectiveLimitKiB.toLocaleString("ja-JP")} KiB/s`,
+        `Effective limit: approx. ${effectiveLimitKiB.toLocaleString("en-US")} KiB/s`,
+      )
+    : undefined;
+
   const validationError =
     validateTextareaRawSize(
       pathsText,
@@ -195,6 +218,17 @@ export function TargetEditor(props: {
     onChange({ ...target, options: { ...target.options, [key]: value } });
   const updateSelection = (patch: Partial<TargetConfig["selection"]>) =>
     onChange({ ...target, selection: { ...target.selection, ...patch } });
+  const updateUploadLimit = (nextValue: number, nextUnit: UploadLimitUnit) => {
+    onChange({
+      ...target,
+      recovery: {
+        ...target.recovery,
+        uploadLimitValue: nextValue,
+        uploadLimitUnit: nextUnit,
+        uploadLimitKiB: convertUploadLimitToKiB(nextValue, nextUnit),
+      },
+    });
+  };
 
   const advancedCount =
     Number(target.type === "local" && mountPoint.trim().length > 0) +
@@ -328,7 +362,7 @@ export function TargetEditor(props: {
             setSchedulePreset(val);
             onChange({
               ...target,
-              schedule: val === "manual" ? "" : val === "custom" ? "*-*-* 03:00:00" : val,
+              schedule: buildScheduleExpression(val),
             });
           }}
           onCustomChange={(schedule) => onChange({ ...target, schedule })}
@@ -398,23 +432,35 @@ export function TargetEditor(props: {
               />
             )}
             <LabeledField
-              label={ui("通信速度上限（KiB/s・0 で無制限）", "Upload cap (KiB/s, 0 = unlimited)")}
+              label={ui("書き込み速度上限（0 で無制限）", "Write speed limit (0 = unlimited)")}
+              hint={speedLimitHint}
             >
-              <Input
-                type="number"
-                min={0}
-                max={1_000_000}
-                value={String(target.recovery.uploadLimitKiB)}
-                onChange={(e) =>
-                  onChange({
-                    ...target,
-                    recovery: {
-                      ...target.recovery,
-                      uploadLimitKiB: parseClampedInt(e.target.value, 1_000_000),
-                    },
-                  })
-                }
-              />
+              <div className="row-compact speed-limit-row">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10_000_000}
+                  aria-label={ui("書き込み速度上限", "Write speed limit")}
+                  value={String(limitDisplay.value)}
+                  onChange={(e) =>
+                    updateUploadLimit(
+                      parseClampedInt(e.target.value, 10_000_000),
+                      limitDisplay.unit,
+                    )
+                  }
+                />
+                <SelectBox
+                  ariaLabel={ui("書き込み速度の単位", "Write speed limit unit")}
+                  className="speed-limit-unit-select"
+                  value={limitDisplay.unit}
+                  options={UPLOAD_LIMIT_UNIT_OPTIONS}
+                  onChange={(unit) => {
+                    if (isUploadLimitUnit(unit)) {
+                      updateUploadLimit(limitDisplay.value, unit);
+                    }
+                  }}
+                />
+              </div>
             </LabeledField>
           </div>
         </DisclosureSection>
