@@ -93,6 +93,7 @@
   "error.secret.not_found": "OS のパスワード保管庫にキー「{key}」が見つかりません。",
   "error.engine.failed": "バックアップ処理の実行に失敗しました: {detail}",
   "error.engine.transient": "再試行しましたが、一時的な通信エラーが解消しませんでした: {detail}",
+  "error.engine.rate_limited": "Google ドライブの API 利用制限に達しました。しばらく待ってから再試行してください。頻繁に発生する場合は、設定からカスタム OAuth クライアント ID を登録すると安定します: {detail}",
   "error.engine.circuit_open": "連続した失敗により一時的にバックアップを休止しています。しばらく待ってから再試行してください。",
   "error.engine.repo_locked": "保存先が別の処理によってロックされています。",
   "error.engine.repo_not_found": "保存先にバックアップリポジトリがまだ初期化されていません。",

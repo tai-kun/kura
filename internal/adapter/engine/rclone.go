@@ -363,3 +363,51 @@ func ListGDriveRemotes(configPath string) ([]string, error) {
 	slices.Sort(remotes)
 	return slices.Compact(remotes), nil
 }
+
+// HasGDriveCustomClientID reports whether remoteName in configPath is a Google Drive remote with a non-empty custom client_id.
+func HasGDriveCustomClientID(configPath, remoteName string) bool {
+	if strings.TrimSpace(configPath) == "" || strings.TrimSpace(remoteName) == "" {
+		return false
+	}
+	info, err := os.Lstat(configPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	raw, err := os.ReadFile(configPath) //nolint:gosec // app-isolated rclone.conf after symlink check
+	if err != nil {
+		return false
+	}
+	inTarget := false
+	isDrive := false
+	hasClientID := false
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			if inTarget {
+				break
+			}
+			section := strings.TrimSpace(line[1 : len(line)-1])
+			inTarget = section == remoteName
+			continue
+		}
+		if !inTarget {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		val := strings.TrimSpace(v)
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			isDrive = strings.EqualFold(val, "drive")
+		case "client_id":
+			hasClientID = strings.Trim(val, `"'`) != ""
+		}
+	}
+	return isDrive && hasClientID
+}

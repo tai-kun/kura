@@ -55,8 +55,9 @@ type DestinationCapabilities struct {
 
 // RepoSpec holds the resolved restic repository URI and isolated environment variables.
 type RepoSpec struct {
-	URI string
-	Env map[string]string
+	URI               string
+	Env               map[string]string
+	RcloneConnections int
 }
 
 // DestinationProvider abstracts storage backend specifics behind a uniform port.

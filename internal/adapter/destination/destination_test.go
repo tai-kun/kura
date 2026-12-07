@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/tai-kun/kura/internal/adapter/engine"
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
@@ -192,5 +193,49 @@ func TestLocalProvider_ExpandsLeadingTilde(t *testing.T) {
 	}
 	if _, err := os.Stat(fakeHome); err != nil {
 		t.Fatalf("unexpected temp home stat error: %v", err)
+	}
+}
+
+func TestGDriveProvider_ResolveRepoPacingProfiles(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	rcloneConf := filepath.Join(tmp, "rclone.conf")
+	if err := engine.WriteGDriveRemote(rcloneConf, "shared-remote", `{"access_token":"tok"}`, "", ""); err != nil {
+		t.Fatalf("WriteGDriveRemote shared: %v", err)
+	}
+	if err := engine.WriteGDriveRemote(rcloneConf, "custom-remote", `{"access_token":"tok"}`, "custom-client-id.apps.googleusercontent.com", "secret"); err != nil {
+		t.Fatalf("WriteGDriveRemote custom: %v", err)
+	}
+	provider := NewGDriveProvider(rcloneConf)
+
+	// Act
+	sharedSpec, errShared := provider.ResolveRepo(context.Background(), domain.TargetConfig{
+		Options: map[string]any{"rclone_remote": "shared-remote", "repo_subpath": "Kura/work"},
+	})
+	customSpec, errCustom := provider.ResolveRepo(context.Background(), domain.TargetConfig{
+		Options: map[string]any{"rclone_remote": "custom-remote", "repo_subpath": "Kura/work", "custom_client_id_enabled": true},
+	})
+	flagTrueNoClientSpec, errFlagTrue := provider.ResolveRepo(context.Background(), domain.TargetConfig{
+		Options: map[string]any{"rclone_remote": "shared-remote", "repo_subpath": "Kura/work", "custom_client_id_enabled": true},
+	})
+	flagFalseWithClientSpec, errFlagFalse := provider.ResolveRepo(context.Background(), domain.TargetConfig{
+		Options: map[string]any{"rclone_remote": "custom-remote", "repo_subpath": "Kura/work", "custom_client_id_enabled": false},
+	})
+
+	// Assert
+	if errShared != nil || errCustom != nil || errFlagTrue != nil || errFlagFalse != nil {
+		t.Fatalf("ResolveRepo failed: shared=%v custom=%v flagTrue=%v flagFalse=%v", errShared, errCustom, errFlagTrue, errFlagFalse)
+	}
+	if sharedSpec.RcloneConnections != 2 || sharedSpec.Env["RESTIC_PACK_SIZE"] != "64" || sharedSpec.Env["RCLONE_TPSLIMIT"] != "2" || sharedSpec.Env["RCLONE_DRIVE_PACER_MIN_SLEEP"] != "500ms" || sharedSpec.Env["RCLONE_DRIVE_CHUNK_SIZE"] != "32M" || sharedSpec.Env["RCLONE_LOW_LEVEL_RETRIES"] != "25" {
+		t.Fatalf("unexpected shared gdrive RepoSpec: %+v", sharedSpec)
+	}
+	if customSpec.RcloneConnections != 4 || customSpec.Env["RESTIC_PACK_SIZE"] != "64" || customSpec.Env["RCLONE_TPSLIMIT"] != "8" || customSpec.Env["RCLONE_DRIVE_PACER_MIN_SLEEP"] != "100ms" || customSpec.Env["RCLONE_DRIVE_CHUNK_SIZE"] != "64M" || customSpec.Env["RCLONE_LOW_LEVEL_RETRIES"] != "20" {
+		t.Fatalf("unexpected custom gdrive RepoSpec: %+v", customSpec)
+	}
+	if flagTrueNoClientSpec.RcloneConnections != 2 || flagTrueNoClientSpec.Env["RCLONE_TPSLIMIT"] != "2" {
+		t.Fatalf("expected shared fallback when custom_client_id_enabled=true but rclone.conf lacks client_id, got %+v", flagTrueNoClientSpec)
+	}
+	if flagFalseWithClientSpec.RcloneConnections != 4 || flagFalseWithClientSpec.Env["RCLONE_TPSLIMIT"] != "8" {
+		t.Fatalf("expected custom profile when rclone.conf has client_id even if flag=false, got %+v", flagFalseWithClientSpec)
 	}
 }

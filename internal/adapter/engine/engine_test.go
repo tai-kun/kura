@@ -65,8 +65,8 @@ func TestParseBackupNDJSONAndErrorClassification(t *testing.T) {
 	if domain.ErrorCode(lockErr) != domain.ErrCodeEngineRepoLocked {
 		t.Fatalf("expected repo locked code, got %v", lockErr)
 	}
-	if domain.ErrorCode(netErr) != domain.ErrCodeEngineTransient {
-		t.Fatalf("expected transient code, got %v", netErr)
+	if domain.ErrorCode(netErr) != domain.ErrCodeRateLimited {
+		t.Fatalf("expected rate limited code for HTTP 429, got %v", netErr)
 	}
 }
 
@@ -728,7 +728,10 @@ func TestClassifyResticError_DeadlineExceededAndTransientKeywordsAndRedaction(t 
 	if detail := domain.ErrorDetail(deadlineErr); strings.Contains(detail, "ya29.secretToken123") || !strings.Contains(detail, "[REDACTED]") {
 		t.Fatalf("expected redacted stderr in deadline detail, got %q", detail)
 	}
-	for _, err := range []error{rateErr, pipeErr, streamErr, backendErr} {
+	if domain.ErrorCode(rateErr) != domain.ErrCodeRateLimited {
+		t.Fatalf("expected rate limited classification for rateLimitExceeded, got %v (%s)", rateErr, domain.ErrorDetail(rateErr))
+	}
+	for _, err := range []error{pipeErr, streamErr, backendErr} {
 		if domain.ErrorCode(err) != domain.ErrCodeEngineTransient {
 			t.Fatalf("expected transient classification, got %v (%s)", err, domain.ErrorDetail(err))
 		}
@@ -1008,5 +1011,59 @@ func TestParseStream_BracketAndNullWarningsTrailingLogsNullElementsAndTruncatedP
 	}
 	if detail := domain.ErrorDetail(pemErr); strings.Contains(detail, "MIIEvQIBADAN") || !strings.Contains(detail, "[REDACTED]") {
 		t.Fatalf("expected truncated PEM private key masked in preview, got %q", detail)
+	}
+}
+
+func TestGDriveRateLimitClassificationConnectionsAndCustomClientID(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "rclone.conf")
+	if err := WriteGDriveRemote(cfgPath, "shared", `{"access_token":"tok"}`, "", ""); err != nil {
+		t.Fatalf("WriteGDriveRemote shared: %v", err)
+	}
+	if err := WriteGDriveRemote(cfgPath, "custom", `{"access_token":"tok"}`, "12345.apps.googleusercontent.com", "sec"); err != nil {
+		t.Fatalf("WriteGDriveRemote custom: %v", err)
+	}
+	eng := NewResticEngine("restic")
+	spec := port.RepoSpec{URI: "rclone:shared:Kura", RcloneConnections: 2}
+	realGDriveErr := `rclone: ERROR : data/b2/abc: Post request rcat error: googleapi: Error 403: Quota exceeded for quota metric 'Queries' and limit 'Previous quota: Requests per minute' of service 'drive.googleapis.com' for consumer 'project_number:202264815644'. "quota_limit": "defaultPerMinutePerProject", "reason": "RATE_LIMIT_EXCEEDED", rateLimitExceeded`
+	quotedEmptyPath := filepath.Join(tmp, "quoted.conf")
+	if err := os.WriteFile(quotedEmptyPath, []byte("[quoted-empty]\ntype = drive\nclient_id = \"\"\n[single-empty]\ntype = drive\nclient_id = ''\n"), 0o600); err != nil {
+		t.Fatalf("write quoted.conf: %v", err)
+	}
+	nonRateErr := `Fatal: unable to allocate 4294967296 bytes on disk`
+	diskQuotaErr := `write /mnt/backup/data/ab/cd: disk quota exceeded`
+	storageQuotaErr := `googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded`
+
+	// Act
+	args, argsErr := eng.commandArgs(spec, []string{"echo", "pw"}, "backup")
+	rateClassified := classifyResticErrorWithContext("backup", nil, 1, realGDriveErr, errors.New("exit 1"))
+	nonRateClassified := classifyResticErrorWithContext("backup", nil, 1, nonRateErr, errors.New("exit 1"))
+	diskQuotaClassified := classifyResticErrorWithContext("backup", nil, 1, diskQuotaErr, errors.New("exit 1"))
+	storageQuotaClassified := classifyResticErrorWithContext("backup", nil, 1, storageQuotaErr, errors.New("exit 1"))
+	hasShared := HasGDriveCustomClientID(cfgPath, "shared")
+	hasCustom := HasGDriveCustomClientID(cfgPath, "custom")
+	hasMissing := HasGDriveCustomClientID(filepath.Join(tmp, "missing.conf"), "custom")
+	hasDoubleQuotedEmpty := HasGDriveCustomClientID(quotedEmptyPath, "quoted-empty")
+	hasSingleQuotedEmpty := HasGDriveCustomClientID(quotedEmptyPath, "single-empty")
+
+	// Assert
+	if argsErr != nil || !slices.Contains(args, "rclone.connections=2") {
+		t.Fatalf("expected -o rclone.connections=2 in args, got %v err=%v", args, argsErr)
+	}
+	if domain.ErrorCode(rateClassified) != domain.ErrCodeRateLimited {
+		t.Fatalf("expected ErrCodeRateLimited for real GDrive quota error, got %v", rateClassified)
+	}
+	if domain.ErrorCode(nonRateClassified) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected 4294967296 bytes not to trigger rate limit classification, got %v", nonRateClassified)
+	}
+	if domain.ErrorCode(diskQuotaClassified) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected disk quota exceeded not to classify as rate limited, got %v", diskQuotaClassified)
+	}
+	if domain.ErrorCode(storageQuotaClassified) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected storageQuotaExceeded not to classify as rate limited, got %v", storageQuotaClassified)
+	}
+	if hasShared || !hasCustom || hasMissing || hasDoubleQuotedEmpty || hasSingleQuotedEmpty {
+		t.Fatalf("unexpected HasGDriveCustomClientID results: shared=%v custom=%v missing=%v dq=%v sq=%v", hasShared, hasCustom, hasMissing, hasDoubleQuotedEmpty, hasSingleQuotedEmpty)
 	}
 }

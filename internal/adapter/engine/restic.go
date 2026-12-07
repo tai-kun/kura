@@ -630,6 +630,9 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 	}
 	if strings.HasPrefix(spec.URI, "rclone:") {
 		args = append(args, "-o", rcloneTimeoutOption)
+		if spec.RcloneConnections > 0 {
+			args = append(args, "-o", "rclone.connections="+strconv.Itoa(spec.RcloneConnections))
+		}
 		if e.rclonePath != "" {
 			// restic parses -o with pflag CSV (StringSlice) and splits rclone.program using POSIX-style quoting.
 			rcloneProg := strings.ReplaceAll(e.rclonePath, "\\", "/")
@@ -1096,10 +1099,19 @@ func classifyResticErrorWithContext(subcmd string, ctxErr error, exitCode int, s
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
 	for _, needle := range []string{
-		"429", "502", "503", "504", "timeout", "timed out",
+		"ratelimitexceeded", "rate_limit_exceeded", "userratelimitexceeded",
+		"quota exceeded for quota metric", "requests per minute",
+		"defaultperminuteperproject", "too many requests",
+		"error 429", "status 429", "http 429",
+	} {
+		if strings.Contains(lower, needle) {
+			return domain.WrapCodedError(domain.ErrCodeRateLimited, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
+		}
+	}
+	for _, needle := range []string{
+		"502", "503", "504", "timeout", "timed out",
 		"connection reset", "no such host", "tls handshake", "temporary failure", "eof",
-		"ratelimitexceeded", "userratelimitexceeded", "broken pipe",
-		"closed network connection", "stream error", "i/o timeout",
+		"broken pipe", "closed network connection", "stream error", "i/o timeout",
 		"unexpected eof", "backend error",
 	} {
 		if strings.Contains(lower, needle) {

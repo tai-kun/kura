@@ -19,6 +19,7 @@ const (
 	ErrCodeSecretNotFound      = "error.secret.not_found"
 	ErrCodeEngineFailed        = "error.engine.failed"
 	ErrCodeEngineTransient     = "error.engine.transient"
+	ErrCodeRateLimited         = "error.engine.rate_limited"
 	ErrCodeEngineRepoLocked    = "error.engine.repo_locked"
 	ErrCodeEngineRepoNotFound  = "error.engine.repo_not_found"
 	ErrCodeCircuitOpen         = "error.engine.circuit_open"

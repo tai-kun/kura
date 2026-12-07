@@ -93,6 +93,7 @@
   "error.secret.not_found": "Secret for key {key} was not found in the OS keyring.",
   "error.engine.failed": "Backup engine failed: {detail}",
   "error.engine.transient": "Transient transfer error after retries: {detail}",
+  "error.engine.rate_limited": "Google Drive API rate limit reached. Please wait a moment and retry, or configure a custom OAuth Client ID in settings for higher reliability: {detail}",
   "error.engine.circuit_open": "Temporarily paused after repeated failures. Please retry shortly.",
   "error.engine.repo_locked": "Repository is currently locked.",
   "error.engine.repo_not_found": "Backup repository is not initialized at the destination.",
