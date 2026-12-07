@@ -292,7 +292,7 @@ func TestShellQuoteJoinForOS(t *testing.T) {
 	if win != `"C:\Program Files\Kura\kura.exe" password-helper --key kura:profile:work:local` {
 		t.Fatalf("unexpected windows quoting: %s", win)
 	}
-	if unix != `'/opt/kura app/kura' 'it'\''s'` {
+	if unix != `'/opt/kura app/kura' "it's"` {
 		t.Fatalf("unexpected unix quoting: %s", unix)
 	}
 }
@@ -410,6 +410,21 @@ func parsePOSIXSingleQuoted(cmd string) ([]string, error) {
 				}
 				if i >= len(cmd) {
 					return nil, fmt.Errorf("unterminated single quote")
+				}
+				i++
+			case '"':
+				i++
+				for i < len(cmd) && cmd[i] != '"' {
+					if cmd[i] == '\\' && i+1 < len(cmd) && (cmd[i+1] == '\\' || cmd[i+1] == '"') {
+						b.WriteByte(cmd[i+1])
+						i += 2
+						continue
+					}
+					b.WriteByte(cmd[i])
+					i++
+				}
+				if i >= len(cmd) {
+					return nil, fmt.Errorf("unterminated double quote")
 				}
 				i++
 			case '\\':

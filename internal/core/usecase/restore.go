@@ -16,8 +16,9 @@ import (
 )
 
 type trackedMount struct {
-	info    domain.ActiveMount
-	unmount func() error
+	info       domain.ActiveMount
+	unmount    func() error
+	unmounting bool
 }
 
 // RestoreUseCase handles snapshot browsing, diffing, non-destructive restores, and tracked FUSE mounts.
@@ -316,19 +317,32 @@ func (u *RestoreUseCase) MountSnapshot(ctx context.Context, profileID, targetID 
 func (u *RestoreUseCase) UnmountSnapshot(mountID string) error {
 	u.mu.Lock()
 	tm, ok := u.mounts[mountID]
-	if ok {
-		delete(u.mounts, mountID)
-	}
-	u.mu.Unlock()
-	if !ok {
+	if !ok || tm.unmounting {
+		u.mu.Unlock()
 		return nil
 	}
-	err := tm.unmount()
-	if err == nil {
-		_ = os.Remove(tm.info.MountDir)
+	tm.unmounting = true
+	u.mounts[mountID] = tm
+	u.mu.Unlock()
+
+	if err := tm.unmount(); err != nil {
+		u.mu.Lock()
+		if cur, exists := u.mounts[mountID]; exists {
+			cur.unmounting = false
+			u.mounts[mountID] = cur
+		}
+		u.mu.Unlock()
+		return err
 	}
-	u.emitMounts()
-	return err
+	u.mu.Lock()
+	_, existed := u.mounts[mountID]
+	delete(u.mounts, mountID)
+	u.mu.Unlock()
+	if existed {
+		_ = os.Remove(tm.info.MountDir)
+		u.emitMounts()
+	}
+	return nil
 }
 
 // UnmountAll forcibly unmounts all active FUSE mounts (used on shutdown and SIGINT/SIGTERM).

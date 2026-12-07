@@ -90,7 +90,11 @@ func (u *MigrationUseCase) PreviewImportTOML(tomlText string) (domain.ImportPrev
 				continue
 			}
 			seen[p] = struct{}{}
-			_, statErr := os.Stat(p)
+			checkPath := p
+			if expanded, expErr := domain.ExpandHomePath(p); expErr == nil {
+				checkPath = expanded
+			}
+			_, statErr := os.Stat(checkPath)
 			if statErr != nil {
 				items = append(items, domain.PathRemapItem{
 					OriginalPath: p,
@@ -221,21 +225,17 @@ func (u *MigrationUseCase) ConnectExistingRepo(
 	if err != nil {
 		return domain.Profile{}, err
 	}
-	existingProfile := false
-	for i := range cfg.Profiles {
-		if cfg.Profiles[i].ID == profile.ID {
-			existingProfile = true
-			break
-		}
-	}
-
+	prevSecret, prevErr := u.secrets.Get(ctx, target.PasswordKeyringKey)
+	hadPrevSecret := prevErr == nil && prevSecret != ""
 	if err := u.secrets.Set(ctx, target.PasswordKeyringKey, password); err != nil {
 		return domain.Profile{}, err
 	}
 	rollbackSecret := func() {
-		if !existingProfile {
-			_ = u.secrets.Delete(ctx, target.PasswordKeyringKey)
+		if hadPrevSecret {
+			_ = u.secrets.Set(ctx, target.PasswordKeyringKey, prevSecret)
+			return
 		}
+		_ = u.secrets.Delete(ctx, target.PasswordKeyringKey)
 	}
 
 	verifySpec := spec

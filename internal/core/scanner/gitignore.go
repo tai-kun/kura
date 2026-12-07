@@ -595,6 +595,9 @@ func extractLiteralBounds(pattern string) (prefix, suffix string) {
 	lastMeta := strings.LastIndexAny(pattern, "*?[]\\")
 	if lastMeta >= 0 && lastMeta+1 < len(pattern) {
 		suffix = pattern[lastMeta+1:]
+		if pattern[lastMeta] == '*' && lastMeta > 0 && pattern[lastMeta-1] == '*' && strings.HasPrefix(suffix, "/") {
+			suffix = suffix[1:]
+		}
 	}
 	return prefix, suffix
 }

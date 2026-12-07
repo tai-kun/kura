@@ -93,7 +93,7 @@ type RecoveryConfig struct {
 	AutoUnlockStaleMinutes int `toml:"auto_unlock_stale_minutes" json:"autoUnlockStaleMinutes"`
 	RetryMaxAttempts       int `toml:"retry_max_attempts" json:"retryMaxAttempts"`
 	RetryInitialDelaySec   int `toml:"retry_initial_delay_sec" json:"retryInitialDelaySec"`
-	UploadLimitKiB         int `toml:"upload_limit_kib" json:"uploadLimitKib"`
+	UploadLimitKiB         int `toml:"upload_limit_kib" json:"uploadLimitKiB"`
 }
 
 // EffectiveInheritSelection returns whether selection inheritance is active for a non-primary target.

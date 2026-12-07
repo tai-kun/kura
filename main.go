@@ -183,6 +183,7 @@ func run(args []string) int {
 			Translator:  translator,
 			Locale:      plat.LocaleDetector,
 			Build:       cli.BuildInfo{Version: version, Commit: commit, Date: buildDate},
+			DataDir:     plat.Paths.DataDir,
 			Stdout:      os.Stdout,
 			Stderr:      os.Stderr,
 		}

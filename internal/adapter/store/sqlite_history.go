@@ -24,6 +24,7 @@ const (
 	maxQueryRunsOffset      = 100000
 	maxStoredDetailLogBytes = 256 * 1024
 	maxCachedRunQueries     = 32
+	sortableTimestampLayout = "2006-01-02T15:04:05.000000000Z"
 )
 
 const selectRunsColumns = `SELECT id, profile_id, target_id, operation, trigger_source, status,
@@ -260,7 +261,7 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 
 	var finishedAt sql.NullString
 	if rec.FinishedAt != nil {
-		finishedAt = sql.NullString{String: rec.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
+		finishedAt = sql.NullString{String: rec.FinishedAt.UTC().Format(sortableTimestampLayout), Valid: true}
 	}
 	var errParamsJSON sql.NullString
 	if len(rec.ErrorParams) > 0 {
@@ -299,7 +300,7 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 		string(rec.Operation),
 		string(rec.TriggerSource),
 		string(rec.Status),
-		rec.StartedAt.UTC().Format(time.RFC3339Nano),
+		rec.StartedAt.UTC().Format(sortableTimestampLayout),
 		finishedAt,
 		nullStr(rec.SnapshotID),
 		rec.FilesNew,

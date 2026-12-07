@@ -143,8 +143,10 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	}
 
 	replaced := false
+	var prevTargets []domain.TargetConfig
 	for i := range cfg.Profiles {
 		if cfg.Profiles[i].ID == profile.ID {
+			prevTargets = cfg.Profiles[i].Targets
 			cfg.Profiles[i] = profile
 			replaced = true
 			break
@@ -188,6 +190,31 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	if err := s.configStore.Save(ctx, cfg); err != nil {
 		rollbackAllSecrets()
 		return domain.Profile{}, err
+	}
+	if s.secrets != nil && len(prevTargets) > 0 {
+		referencedKeys := make(map[string]struct{})
+		for _, p := range cfg.Profiles {
+			for _, t := range p.Targets {
+				if key := strings.TrimSpace(t.PasswordKeyringKey); key != "" {
+					referencedKeys[key] = struct{}{}
+				}
+			}
+		}
+		deletedKeys := make(map[string]struct{})
+		for _, t := range prevTargets {
+			key := strings.TrimSpace(t.PasswordKeyringKey)
+			if key == "" {
+				continue
+			}
+			if _, stillUsed := referencedKeys[key]; stillUsed {
+				continue
+			}
+			if _, alreadyDeleted := deletedKeys[key]; alreadyDeleted {
+				continue
+			}
+			_ = s.secrets.Delete(ctx, key)
+			deletedKeys[key] = struct{}{}
+		}
 	}
 	if s.onProfileMutated != nil {
 		s.onProfileMutated(profile.ID)
@@ -287,7 +314,14 @@ func (s *ProfileService) ConnectExistingRepo(ctx context.Context, profileID, pro
 	if err != nil {
 		return domain.Profile{}, err
 	}
-	return s.migration.ConnectExistingRepo(ctx, pID.String(), profileName, target, password)
+	profile, err := s.migration.ConnectExistingRepo(ctx, pID.String(), profileName, target, password)
+	if err != nil {
+		return domain.Profile{}, err
+	}
+	if s.onProfileMutated != nil {
+		s.onProfileMutated(pID.String())
+	}
+	return profile, nil
 }
 
 // BackupService exposes manual backup execution, cancellation, maintenance, manual unlock, and history queries.
