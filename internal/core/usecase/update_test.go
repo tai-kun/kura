@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -285,4 +286,64 @@ func writeZip(t *testing.T, dst string, files map[string]string) {
 		}
 	}
 	_ = zw.Close()
+}
+
+type countingReleaseSource struct {
+	calls   atomic.Int32
+	release domain.ReleaseInfo
+}
+
+func (c *countingReleaseSource) Latest(_ context.Context) (domain.ReleaseInfo, error) {
+	c.calls.Add(1)
+	return c.release, nil
+}
+
+func (c *countingReleaseSource) DownloadVerified(_ context.Context, _ domain.ReleaseInfo, _ string, _ func(int64, int64)) error {
+	return nil
+}
+
+func TestUpdateUseCase_CheckUpdateOnStartupBypassesCacheWhenEnabled(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	hist := &memHistoryStore{
+		cache: &domain.UpdateCacheRecord{
+			LatestVersion: "v0.2.0",
+			CheckedAt:     now.Add(-1 * time.Hour),
+		},
+	}
+	cfgStore := &memUpdateConfigStore{
+		cfg: domain.AppConfig{
+			Updates: domain.UpdatesConfig{CheckEnabled: true, CheckIntervalHours: 24},
+		},
+	}
+	src := &countingReleaseSource{release: domain.ReleaseInfo{Version: "v0.3.0"}}
+	uc := NewUpdateUseCase(cfgStore, hist, src, nil, nil, nil, nil, "v0.1.0", "kura")
+	uc.nowFn = func() time.Time { return now }
+
+	// Act
+	status, err := uc.CheckUpdateOnStartup(context.Background())
+
+	// Assert
+	if err != nil {
+		t.Fatalf("CheckUpdateOnStartup: %v", err)
+	}
+	if src.calls.Load() != 1 || status.Release == nil || status.Release.Version != "v0.3.0" {
+		t.Fatalf("expected startup check to bypass 24h cache, got calls=%d status=%+v", src.calls.Load(), status)
+	}
+
+	// Arrange: disable automatic checks and verify startup skips network while manual force still checks
+	cfgStore.cfg.Updates.CheckEnabled = false
+	src.release = domain.ReleaseInfo{Version: "v0.4.0"}
+
+	// Act
+	disabledStatus, errDisabled := uc.CheckUpdateOnStartup(context.Background())
+	manualStatus, errManual := uc.CheckUpdate(context.Background(), true)
+
+	// Assert
+	if errDisabled != nil || src.calls.Load() != 2 || disabledStatus.Release == nil || disabledStatus.Release.Version != "v0.3.0" {
+		t.Fatalf("expected disabled startup check to use cache and manual force to fetch, got calls=%d disabled=%+v err=%v", src.calls.Load(), disabledStatus, errDisabled)
+	}
+	if errManual != nil || manualStatus.Release == nil || manualStatus.Release.Version != "v0.4.0" {
+		t.Fatalf("expected manual CheckUpdate(force=true) to fetch latest, got status=%+v err=%v", manualStatus, errManual)
+	}
 }

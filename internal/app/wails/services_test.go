@@ -10,6 +10,8 @@ import (
 	"github.com/tai-kun/kura/internal/adapter/i18n"
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
+	"github.com/tai-kun/kura/internal/core/port"
+	"github.com/tai-kun/kura/internal/core/usecase"
 )
 
 type memConfig struct {
@@ -273,5 +275,128 @@ func TestProfileService_SaveProfileRollsBackSeededSecondaryPasswordOnSaveError(t
 	}
 	if secrets["kura:profile:work:local"] != "top-secret-password-123" {
 		t.Fatalf("expected primary secret to remain intact")
+	}
+}
+
+type blockingBackupEngine struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (e *blockingBackupEngine) Init(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *blockingBackupEngine) Backup(ctx context.Context, _ port.RepoSpec, _ domain.BackupRequest, onProgress func(domain.Progress)) (domain.BackupResult, error) {
+	onProgress(domain.Progress{Percent: 55, BytesDone: 550, BytesTotal: 1000})
+	close(e.started)
+	select {
+	case <-e.release:
+		return domain.BackupResult{SnapshotID: "snap-ok"}, nil
+	case <-ctx.Done():
+		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeCanceled, ctx.Err(), nil)
+	}
+}
+func (e *blockingBackupEngine) Snapshots(context.Context, port.RepoSpec, []string, []string) ([]domain.SnapshotInfo, error) {
+	return nil, nil
+}
+func (e *blockingBackupEngine) Forget(context.Context, port.RepoSpec, domain.ForgetRequest) (domain.ForgetResult, error) {
+	return domain.ForgetResult{}, nil
+}
+func (e *blockingBackupEngine) Prune(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *blockingBackupEngine) Check(context.Context, port.RepoSpec, domain.CheckRequest) (domain.CheckResult, error) {
+	return domain.CheckResult{Passed: true}, nil
+}
+func (e *blockingBackupEngine) ListLocks(context.Context, port.RepoSpec, []string) ([]domain.LockInfo, error) {
+	return nil, nil
+}
+func (e *blockingBackupEngine) Unlock(context.Context, port.RepoSpec, []string) error { return nil }
+func (e *blockingBackupEngine) ListFiles(context.Context, port.RepoSpec, []string, string) ([]domain.FileEntry, error) {
+	return nil, nil
+}
+func (e *blockingBackupEngine) Diff(context.Context, port.RepoSpec, []string, string, string) ([]domain.DiffEntry, error) {
+	return nil, nil
+}
+func (e *blockingBackupEngine) Restore(context.Context, port.RepoSpec, domain.RestoreRequest, func(domain.Progress)) error {
+	return nil
+}
+func (e *blockingBackupEngine) Mount(context.Context, port.RepoSpec, []string, string) (func() error, error) {
+	return func() error { return nil }, nil
+}
+
+func TestBackupService_AppContextSurvivesRPCCancelAndExposesActiveProgress(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	cfg := config.DefaultAppConfig("0.3.0")
+	cfg.Profiles = []domain.Profile{
+		config.NewLocalFirstProfile("work", "Work", []string{tmp}, filepath.Join(tmp, "repo"), "", ""),
+	}
+	cfgStore := &memConfig{cfg: cfg}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	eng := &blockingBackupEngine{started: make(chan struct{}), release: make(chan struct{})}
+	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
+		ConfigStore: cfgStore,
+		Registry:    reg,
+		Engine:      eng,
+	})
+	svc := NewBackupService(backupUC, nil)
+	appCtx, cancelApp := context.WithCancel(context.Background())
+	defer cancelApp()
+	svc.SetAppContext(appCtx)
+
+	rpcCtx, cancelRPC := context.WithCancel(context.Background())
+
+	// Act
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RunNowWithKey(rpcCtx, "work", "local", "idem-rpc-survive")
+		done <- err
+	}()
+	<-eng.started
+	cancelRPC()
+	active := svc.ListActiveProgress()
+	close(eng.release)
+	runErr := <-done
+
+	// Assert
+	if runErr != nil {
+		t.Fatalf("expected backup to survive short-lived RPC ctx cancel when appCtx is active, got %v", runErr)
+	}
+	if len(active) != 1 || active[0].ProfileID != "work" || active[0].Percent != 55 {
+		t.Fatalf("expected active progress snapshot from BackupService, got %+v", active)
+	}
+}
+
+func TestProfileService_SaveProfileNormalizesAndValidatesUploadLimit(t *testing.T) {
+	// Arrange
+	cfgStore := &memConfig{cfg: config.DefaultAppConfig("0.3.0")}
+	secrets := memSecrets{}
+	reg := destination.NewRegistry(destination.NewLocalProvider(nil))
+	svc := NewProfileService(cfgStore, reg, nil, nil, nil, secrets, nil, "kura")
+	tmpBase := t.TempDir()
+
+	profile := config.NewLocalFirstProfile("work", "Work", []string{filepath.Join(tmpBase, "src")}, filepath.Join(tmpBase, "hdd", "repo"), filepath.Join(tmpBase, "hdd"), ".kura-target")
+	profile.Targets[0].Recovery.UploadLimitValue = 10
+	profile.Targets[0].Recovery.UploadLimitUnit = domain.UploadLimitUnitMbps
+	profile.Targets[0].Recovery.UploadLimitKiB = 0
+
+	// Act
+	saved, err := svc.SaveProfile(context.Background(), profile, "top-secret-password-123", false)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("SaveProfile with 10 Mbps failed: %v", err)
+	}
+	if saved.Targets[0].Recovery.UploadLimitKiB != 1220 {
+		t.Fatalf("expected UploadLimitKiB synced to 1220, got %d", saved.Targets[0].Recovery.UploadLimitKiB)
+	}
+
+	// Arrange: excessive UploadLimitValue must fail validation instead of silently clamping
+	profile.Targets[0].Recovery.UploadLimitValue = 100_000
+	profile.Targets[0].Recovery.UploadLimitUnit = domain.UploadLimitUnitMiB
+
+	// Act
+	_, excessiveErr := svc.SaveProfile(context.Background(), profile, "", false)
+
+	// Assert
+	if domain.ErrorCode(excessiveErr) != domain.ErrCodeInvalidConfig {
+		t.Fatalf("expected invalid config for excessive UploadLimitValue, got %v", excessiveErr)
 	}
 }

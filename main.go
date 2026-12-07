@@ -207,10 +207,15 @@ func run(args []string) int {
 
 	_ = updateUC.RunPostUpgradeHook(ctx)
 
+	backupSvc := wailsapp.NewBackupService(backupUC, historyStore)
+	backupSvc.SetAppContext(ctx)
+	restoreSvc := wailsapp.NewRestoreService(restoreUC)
+	restoreSvc.SetAppContext(ctx)
+
 	services := wailsapp.Services{
 		Profile: wailsapp.NewProfileService(configStore, registry, plat.Scheduler, backupUC, migrationUC, plat.SecretStore, resticEng, binaryPath),
-		Backup:  wailsapp.NewBackupService(backupUC, historyStore),
-		Restore: wailsapp.NewRestoreService(restoreUC),
+		Backup:  backupSvc,
+		Restore: restoreSvc,
 		System: func() *wailsapp.SystemService {
 			s := wailsapp.NewSystemService(configStore, registry, envChecker, migrationUC, diagnosticsUC, translator, plat.LocaleDetector, rcloneConfigPath, version)
 			s.SetDataDir(plat.Paths.DataDir)
@@ -226,7 +231,7 @@ func run(args []string) int {
 	}
 
 	if err := wailsapp.RunGUI(ctx, distFS, services, eventBridge, func(startupCtx context.Context) {
-		_, _ = updateUC.CheckUpdate(startupCtx, false)
+		_, _ = updateUC.CheckUpdateOnStartup(startupCtx)
 	}, func() {
 		_ = restoreUC.UnmountAll()
 	}); err != nil {

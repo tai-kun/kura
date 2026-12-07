@@ -88,6 +88,9 @@ func (s *ProfileService) ListProfiles(ctx context.Context) ([]domain.Profile, er
 }
 
 func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile, initialPassword string, initRepo bool) (domain.Profile, error) {
+	for i := range profile.Targets {
+		profile.Targets[i].Recovery.NormalizeUploadLimit()
+	}
 	if err := config.ValidateProfile(profile, s.registry); err != nil {
 		return domain.Profile{}, err
 	}
@@ -328,12 +331,28 @@ func (s *ProfileService) ConnectExistingRepo(ctx context.Context, profileID, pro
 type BackupService struct {
 	backup             *usecase.BackupUseCase
 	history            port.HistoryStore
+	appCtx             context.Context
 	onSnapshotsChanged func(profileID, targetID string)
 }
 
 // NewBackupService creates a BackupService.
 func NewBackupService(backup *usecase.BackupUseCase, history port.HistoryStore) *BackupService {
 	return &BackupService{backup: backup, history: history}
+}
+
+// SetAppContext injects the application lifecycle context so long-running jobs are not aborted by short-lived RPC contexts.
+func (s *BackupService) SetAppContext(ctx context.Context) {
+	s.appCtx = ctx
+	if s.backup != nil {
+		s.backup.SetBaseContext(ctx)
+	}
+}
+
+func (s *BackupService) runContext(rpcCtx context.Context) context.Context {
+	if s.appCtx != nil {
+		return s.appCtx
+	}
+	return rpcCtx
 }
 
 // SetOnSnapshotsChanged registers a callback invoked after backup or maintenance mutations.
@@ -357,7 +376,7 @@ func (s *BackupService) RunNow(ctx context.Context, profileID, targetID string) 
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	rec, err := s.backup.RunBackup(ctx, pID.String(), tID.String(), domain.TriggerManual)
+	rec, err := s.backup.RunBackup(s.runContext(ctx), pID.String(), tID.String(), domain.TriggerManual)
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
@@ -374,7 +393,7 @@ func (s *BackupService) RunNowWithKey(ctx context.Context, profileID, targetID, 
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	rec, err := s.backup.RunBackupWithKey(ctx, pID.String(), tID.String(), domain.TriggerManual, idempotencyKey)
+	rec, err := s.backup.RunBackupWithKey(s.runContext(ctx), pID.String(), tID.String(), domain.TriggerManual, idempotencyKey)
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
@@ -398,7 +417,7 @@ func (s *BackupService) RunMaintenance(ctx context.Context, profileID, targetID,
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	rec, err := s.backup.RunMaintenance(ctx, pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual)
+	rec, err := s.backup.RunMaintenance(s.runContext(ctx), pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual)
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
@@ -419,7 +438,7 @@ func (s *BackupService) RunMaintenanceWithKey(ctx context.Context, profileID, ta
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	rec, err := s.backup.RunMaintenanceWithKey(ctx, pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual, idempotencyKey)
+	rec, err := s.backup.RunMaintenanceWithKey(s.runContext(ctx), pID.String(), tID.String(), parsedMode.String(), domain.TriggerManual, idempotencyKey)
 	if s.onSnapshotsChanged != nil {
 		s.onSnapshotsChanged(pID.String(), tID.String())
 	}
@@ -435,16 +454,25 @@ func (s *BackupService) UnlockManual(ctx context.Context, profileID, targetID st
 	if err != nil {
 		return err
 	}
-	return s.backup.ManualUnlock(ctx, pID.String(), tID.String())
+	return s.backup.ManualUnlock(s.runContext(ctx), pID.String(), tID.String())
 }
 
 func (s *BackupService) ListRuns(ctx context.Context, filter domain.RunFilter) ([]domain.RunRecord, error) {
 	return s.history.QueryRuns(ctx, filter)
 }
 
+// ListActiveProgress returns the latest progress snapshot for all currently running backup jobs.
+func (s *BackupService) ListActiveProgress() []domain.Progress {
+	if s.backup == nil {
+		return []domain.Progress{}
+	}
+	return s.backup.ListActiveProgress()
+}
+
 // RestoreService exposes snapshot listing, file browsing, diffing, restore, and FUSE mounting.
 type RestoreService struct {
 	restore       *usecase.RestoreUseCase
+	appCtx        context.Context
 	snapshotCache *resilience.SWRCache[[]domain.SnapshotInfo]
 	filesCache    *resilience.SWRCache[[]domain.FileEntry]
 	diffCache     *resilience.SWRCache[[]domain.DiffEntry]
@@ -458,6 +486,21 @@ func NewRestoreService(restore *usecase.RestoreUseCase) *RestoreService {
 		filesCache:    resilience.NewSWRCache[[]domain.FileEntry](immutableCacheTTL, 0, defaultCacheCapacity),
 		diffCache:     resilience.NewSWRCache[[]domain.DiffEntry](immutableCacheTTL, 0, defaultCacheCapacity),
 	}
+}
+
+// SetAppContext injects the application lifecycle context so long-running restores are not aborted by short-lived RPC contexts.
+func (s *RestoreService) SetAppContext(ctx context.Context) {
+	s.appCtx = ctx
+	if s.restore != nil {
+		s.restore.SetBaseContext(ctx)
+	}
+}
+
+func (s *RestoreService) runContext(rpcCtx context.Context) context.Context {
+	if s.appCtx != nil {
+		return s.appCtx
+	}
+	return rpcCtx
 }
 
 // InvalidateSnapshots invalidates cached snapshot listings for a profile target (or entire profile when targetID is empty).
@@ -551,7 +594,7 @@ func (s *RestoreService) RestoreFiles(ctx context.Context, profileID, targetID, 
 	if err != nil {
 		return "", err
 	}
-	return s.restore.RestoreFiles(ctx, pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite)
+	return s.restore.RestoreFiles(s.runContext(ctx), pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite)
 }
 
 // RestoreFilesWithKey executes a restore operation with client-supplied idempotency key deduplication.
@@ -568,7 +611,7 @@ func (s *RestoreService) RestoreFilesWithKey(ctx context.Context, profileID, tar
 	if err != nil {
 		return "", err
 	}
-	return s.restore.RestoreFilesWithKey(ctx, pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite, idempotencyKey)
+	return s.restore.RestoreFilesWithKey(s.runContext(ctx), pID.String(), tID.String(), sID.String(), destDir, includePaths, overwrite, idempotencyKey)
 }
 
 func (s *RestoreService) MountSnapshot(ctx context.Context, profileID, targetID string) (domain.ActiveMount, error) {

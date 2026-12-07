@@ -136,6 +136,15 @@ func (u *UpdateUseCase) GetStatus(ctx context.Context) (domain.UpdateStatus, err
 
 // CheckUpdate checks for newer releases (respecting 24h cache unless force == true).
 func (u *UpdateUseCase) CheckUpdate(ctx context.Context, force bool) (domain.UpdateStatus, error) {
+	return u.checkUpdate(ctx, force, false)
+}
+
+// CheckUpdateOnStartup checks for newer releases on every app startup when automatic checks are enabled.
+func (u *UpdateUseCase) CheckUpdateOnStartup(ctx context.Context) (domain.UpdateStatus, error) {
+	return u.checkUpdate(ctx, false, true)
+}
+
+func (u *UpdateUseCase) checkUpdate(ctx context.Context, force, bypassCache bool) (domain.UpdateStatus, error) {
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
 		return domain.UpdateStatus{}, err
@@ -150,7 +159,7 @@ func (u *UpdateUseCase) CheckUpdate(ctx context.Context, force bool) (domain.Upd
 	}
 	ttl := time.Duration(ttlHours) * time.Hour
 
-	if !force && u.history != nil {
+	if !force && !bypassCache && u.history != nil {
 		if cached, err := u.history.GetUpdateCache(ctx); err == nil && cached != nil {
 			if u.nowFn().Sub(cached.CheckedAt) < ttl {
 				return u.GetStatus(ctx)
