@@ -726,17 +726,20 @@ th,
   gap: 8px;
   flex-wrap: wrap;
 }
-.schedule-preset-select {
-  min-width: 148px;
+[data-slot="select-trigger"].schedule-preset-select {
+  width: auto;
+  min-width: 168px;
 }
 .schedule-time-group {
   gap: 6px;
   flex-wrap: nowrap;
 }
-.schedule-time-select {
+[data-slot="select-trigger"].schedule-time-select {
+  width: auto;
   min-width: 72px;
 }
-.schedule-weekday-select {
+[data-slot="select-trigger"].schedule-weekday-select {
+  width: auto;
   min-width: 108px;
 }
 .schedule-time-sep,
@@ -754,7 +757,8 @@ th,
   flex: 1;
   min-width: 0;
 }
-.speed-limit-unit-select {
+[data-slot="select-trigger"].speed-limit-unit-select {
+  width: auto;
   min-width: 96px;
   flex-shrink: 0;
 }
