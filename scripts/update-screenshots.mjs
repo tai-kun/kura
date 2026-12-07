@@ -615,7 +615,6 @@ async function main() {
     // 09: Diagnostics filters open
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
-    await run(`document.querySelector(".filters-trigger")?.click()`);
     await sleep(250);
     await captureTo(auditDir, "09_diagnostics_filters_open.png");
 

@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -674,5 +677,97 @@ func TestCommandArgs_QuotesRcloneProgramPath(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected POSIX-quoted slash rclone.program option %q in %v", wantOpt, args)
+	}
+}
+
+func TestHeadTailBuffer_PreservesHeadAndTailWithUTF8Safety(t *testing.T) {
+	// Arrange
+	buf := newHeadTailBuffer(16, 24)
+	headPart := strings.Repeat("あ", 6)
+	midPart := strings.Repeat("M", 100)
+	tailPart := "FATAL: " + strings.Repeat("漢", 7)
+
+	// Act
+	_, _ = buf.Write([]byte(headPart))
+	_, _ = buf.Write([]byte(midPart))
+	_, _ = buf.Write([]byte(tailPart))
+	out := buf.String()
+
+	// Assert
+	if !utf8.ValidString(out) {
+		t.Fatalf("expected valid UTF-8 output, got invalid bytes")
+	}
+	if !strings.Contains(out, "truncated") {
+		t.Fatalf("expected truncation marker, got %q", out)
+	}
+	if !strings.HasPrefix(out, strings.Repeat("あ", 5)) {
+		t.Fatalf("expected valid UTF-8 head prefix, got %q", out[:min(len(out), 24)])
+	}
+	if !strings.HasSuffix(out, strings.Repeat("漢", 7)) {
+		t.Fatalf("expected tail fatal message preserved, got %q", out)
+	}
+}
+
+func TestClassifyResticError_DeadlineExceededAndTransientKeywordsAndRedaction(t *testing.T) {
+	// Arrange & Act
+	deadlineErr := classifyResticError(context.DeadlineExceeded, -1, "upload stalled token=ya29.secretToken123", context.DeadlineExceeded)
+	rateErr := classifyResticError(nil, 1, "googleapi: Error 403: rateLimitExceeded", errors.New("exit 1"))
+	pipeErr := classifyResticError(nil, 1, "write tcp: broken pipe", errors.New("exit 1"))
+	streamErr := classifyResticError(nil, 1, "http2: stream error: INTERNAL_ERROR", errors.New("exit 1"))
+	backendErr := classifyResticError(nil, 1, "googleapi: Error 500: Backend Error", errors.New("exit 1"))
+	canceledErr := classifyResticError(context.Canceled, -1, "", context.Canceled)
+
+	// Assert
+	if domain.ErrorCode(deadlineErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected DeadlineExceeded to classify as transient, got %v", deadlineErr)
+	}
+	if !errors.Is(deadlineErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded cause preserved")
+	}
+	if detail := domain.ErrorDetail(deadlineErr); strings.Contains(detail, "ya29.secretToken123") || !strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("expected redacted stderr in deadline detail, got %q", detail)
+	}
+	for _, err := range []error{rateErr, pipeErr, streamErr, backendErr} {
+		if domain.ErrorCode(err) != domain.ErrCodeEngineTransient {
+			t.Fatalf("expected transient classification, got %v (%s)", err, domain.ErrorDetail(err))
+		}
+	}
+	if domain.ErrorCode(canceledErr) != domain.ErrCodeCanceled {
+		t.Fatalf("expected context.Canceled to classify as canceled, got %v", canceledErr)
+	}
+}
+
+func TestCommandArgs_RcloneTimeoutAndProxyEnvAndCancelConfig(t *testing.T) {
+	// Arrange
+	t.Setenv("HTTP_PROXY", "http://proxy.local:8080")
+	t.Setenv("https_proxy", "http://secure-proxy.local:8443")
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	eng := NewResticEngine("restic")
+	spec := port.RepoSpec{URI: "rclone:kura-gdrive:Kura"}
+
+	// Act
+	args, err := eng.commandArgs(spec, []string{"echo", "pw"}, "backup")
+	env := buildResticEnv(spec)
+	cmd := exec.CommandContext(context.Background(), "restic")
+	configureResticCancel(cmd)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("commandArgs: %v", err)
+	}
+	if !slices.Contains(args, "rclone.timeout=5m") {
+		t.Fatalf("expected -o rclone.timeout=5m in rclone args, got %v", args)
+	}
+	for _, want := range []string{
+		"HTTP_PROXY=http://proxy.local:8080",
+		"https_proxy=http://secure-proxy.local:8443",
+		"NO_PROXY=localhost,127.0.0.1",
+	} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("expected proxy env %q in restic env", want)
+		}
+	}
+	if cmd.Cancel == nil || cmd.WaitDelay != 10*time.Second {
+		t.Fatalf("expected graceful cancel and 10s WaitDelay, got cancel=%v waitDelay=%v", cmd.Cancel != nil, cmd.WaitDelay)
 	}
 }

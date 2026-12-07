@@ -1,4 +1,4 @@
-import type { Language } from "../types/kura";
+import type { Language, RecoveryConfig, UploadLimitUnit } from "../types/kura";
 
 export const INPUT_LIMITS = {
   profileNameMaxLen: 120,
@@ -18,6 +18,71 @@ export const BUILTIN_DEFAULT_EXCLUDE_PATTERNS: ReadonlyArray<string> = [
   "**/*.tmp",
   "**/target/",
 ];
+
+export const UPLOAD_LIMIT_UNITS: ReadonlyArray<UploadLimitUnit> = ["kbps", "Mbps", "KiB", "MiB"];
+
+export const DEFAULT_GDRIVE_UPLOAD_LIMIT = {
+  value: 10,
+  unit: "Mbps" as UploadLimitUnit,
+  kib: 1220,
+};
+
+export interface UploadLimitDisplay {
+  value: number;
+  unit: UploadLimitUnit;
+}
+
+const MAX_UPLOAD_LIMIT_KIB = 10_000_000;
+
+/**
+ * Converts a user-facing upload speed limit into KiB/s using floor rounding,
+ * clamping positive values to [1, 10_000_000] to match backend validation.
+ */
+export function convertUploadLimitToKiB(value: number, unit: UploadLimitUnit): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+
+  let rawKiB: number;
+  switch (unit) {
+    case "kbps": {
+      rawKiB = (value * 1000) / 8192;
+      break;
+    }
+    case "Mbps": {
+      rawKiB = (value * 1_000_000) / 8192;
+      break;
+    }
+    case "KiB": {
+      rawKiB = value;
+      break;
+    }
+    case "MiB": {
+      rawKiB = value * 1024;
+      break;
+    }
+  }
+
+  const floored = Math.floor(rawKiB);
+  return Math.min(MAX_UPLOAD_LIMIT_KIB, Math.max(1, floored));
+}
+
+/**
+ * Resolves the display value and unit for a target's upload speed limit,
+ * falling back to raw KiB/s when no unit preference is stored.
+ */
+export function resolveUploadLimitDisplay(recovery: RecoveryConfig): UploadLimitDisplay {
+  if (recovery.uploadLimitUnit && typeof recovery.uploadLimitValue === "number") {
+    return {
+      value: recovery.uploadLimitValue,
+      unit: recovery.uploadLimitUnit,
+    };
+  }
+  return {
+    value: recovery.uploadLimitKiB,
+    unit: "KiB",
+  };
+}
 
 /**
  * Splits a multi-line config textarea into active entries,

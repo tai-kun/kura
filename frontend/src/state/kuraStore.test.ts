@@ -1,23 +1,90 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { createDefaultProfile, kuraApi } from "../api/kura";
 import {
+  createDefaultProfile,
+  createSecondaryTarget,
+  embeddedCatalogs,
+  kuraApi,
+  parseKuraError,
+} from "../api/kura";
+import type { EnvHealth, Progress, RunRecord } from "../types/kura";
+import {
+  DIAGNOSTICS_READ_STORAGE_KEY,
   LOW_SEVERITY_HISTORY_TTL_MS,
+  buildHealthIssueKey,
   changeStoreTheme,
   clearNotifications,
+  computeUnreadDiagnostics,
   dismissNotification,
   getInitialLoadPromise,
   getKuraSnapshot,
+  kuraToaster,
   markAllNotificationsRead,
+  markDiagnosticsRead,
   pushNotification,
   refreshKuraData,
   resetKuraStoreForTest,
+  setOptimisticProgress,
   setStoreProfiles,
+  subscribeKuraStore,
 } from "./kuraStore";
 
 afterEach(() => {
   vi.restoreAllMocks();
   resetKuraStoreForTest();
 });
+
+function tJa(key: string, params?: Record<string, string>): string {
+  let msg = embeddedCatalogs.ja[key] ?? key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      msg = msg.replaceAll(`{${k}}`, v);
+    }
+  }
+  return msg;
+}
+
+function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: "run-1",
+    profileId: "work",
+    targetId: "local",
+    operation: "backup",
+    triggerSource: "manual",
+    status: "success",
+    startedAt: "2026-12-07T01:00:00.000Z",
+    finishedAt: "2026-12-07T01:05:00.000Z",
+    filesNew: 0,
+    filesChanged: 0,
+    filesUnmodified: 0,
+    bytesAdded: 0,
+    bytesProcessed: 0,
+    skippedCount: 0,
+    ...overrides,
+  };
+}
+
+function makeHealth(overrides: Partial<EnvHealth> = {}): EnvHealth {
+  return {
+    healthy: true,
+    os: "linux",
+    arch: "amd64",
+    appVersion: "0.1.0",
+    restic: { available: true, path: "/usr/bin/restic", version: "0.17.0" },
+    rclone: {
+      available: true,
+      path: "/usr/bin/rclone",
+      version: "1.68.0",
+      goVersion: "go1.25",
+      pqTlsReady: true,
+      configPath: "/home/secret-user/.config/kura/rclone.conf",
+    },
+    fuse: { supported: true, available: true, binary: "fusermount3" },
+    schedulerOk: true,
+    schedulerNote: "systemd --user",
+    checkedAt: "2026-12-07T01:00:00.000Z",
+    ...overrides,
+  };
+}
 
 describe("kuraStore localStorage isolation & theme resolution", () => {
   it("does not persist profiles, runs, health, or mounts to localStorage and purges legacy cache", async () => {
@@ -104,24 +171,32 @@ describe("kuraStore notifications & low-severity auto-expiration", () => {
   it("auto-expires low-severity (info/success) notifications while retaining warning and error", () => {
     // Arrange
     vi.useFakeTimers();
+    vi.spyOn(kuraToaster, "info").mockReturnValue("mock-info");
+    vi.spyOn(kuraToaster, "success").mockReturnValue("mock-success");
+    vi.spyOn(kuraToaster, "warning").mockReturnValue("mock-warning");
+    vi.spyOn(kuraToaster, "error").mockReturnValue("mock-error");
     try {
       pushNotification("Saved", "success");
       pushNotification("Heads up", "info");
       pushNotification({
         title: "Lock warning",
         description: "Lock is too fresh",
+        detail: "stderr: lock age 2m",
+        errorCode: "error.lock.too_fresh",
         severity: "warning",
       });
       pushNotification("Disk full", "error");
 
       expect(getKuraSnapshot().notifications).toHaveLength(4);
 
-      // Act: advance past low-severity TTL
+      // Act
       vi.advanceTimersByTime(LOW_SEVERITY_HISTORY_TTL_MS + 100);
 
-      // Assert: only warning and error remain
+      // Assert
       const remaining = getKuraSnapshot().notifications;
       expect(remaining.map((n) => n.severity)).toEqual(["error", "warning"]);
+      expect(remaining[1]?.detail).toBe("stderr: lock age 2m");
+      expect(remaining[1]?.errorCode).toBe("error.lock.too_fresh");
 
       markAllNotificationsRead();
       expect(getKuraSnapshot().notifications.every((n) => n.read)).toBe(true);
@@ -135,5 +210,340 @@ describe("kuraStore notifications & low-severity auto-expiration", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("adds Notification Center guidance to toast description when detail is set without description", () => {
+    // Arrange
+    const errorSpy = vi.spyOn(kuraToaster, "error").mockReturnValue("mock-err");
+
+    // Act
+    pushNotification({
+      title: "バックアップに失敗しました",
+      detail: "restic exit 1\ndisk full",
+      errorCode: "error.engine.failed",
+      severity: "error",
+    });
+
+    // Assert
+    expect(errorSpy).toHaveBeenCalledWith(
+      "バックアップに失敗しました",
+      expect.objectContaining({
+        description: "詳細は通知センターで確認できます",
+      }),
+    );
+    expect(getKuraSnapshot().notifications[0]?.description).toBeUndefined();
+    expect(getKuraSnapshot().notifications[0]?.detail).toBe("restic exit 1\ndisk full");
+  });
+});
+
+describe("kuraStore diagnostics read/unread tracking & persistence", () => {
+  it("counts unread failed/warning runs and health issues, marks them read, persists safely without secrets, and tracks new events", async () => {
+    // Arrange
+    const runs: Array<RunRecord> = [
+      makeRun({
+        id: "r-ok",
+        status: "success",
+        finishedAt: "2026-12-07T02:00:00.000Z",
+      }),
+      makeRun({
+        id: "r-fail-1",
+        status: "failed",
+        startedAt: "2026-12-07T01:00:00.000Z",
+        finishedAt: "2026-12-07T02:10:00.000Z",
+        detailLog: "/home/secret-user/private.key failed",
+      }),
+      makeRun({
+        id: "r-warn-1",
+        status: "warning",
+        startedAt: "2026-12-07T02:20:00.000Z",
+        finishedAt: undefined,
+      }),
+    ];
+    const unhealthy = makeHealth({
+      healthy: false,
+      restic: {
+        available: false,
+        path: "/home/secret-user/bin/restic",
+        version: "",
+        error: "permission denied on /home/secret-user",
+      },
+    });
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValueOnce(runs);
+    vi.spyOn(kuraApi.system, "healthCheck").mockResolvedValueOnce(unhealthy);
+
+    // Act
+    await refreshKuraData();
+    const beforeRead = computeUnreadDiagnostics(
+      getKuraSnapshot().runs,
+      getKuraSnapshot().health,
+      getKuraSnapshot().diagnosticsRead,
+    );
+
+    // Assert
+    expect(buildHealthIssueKey(unhealthy)).toBe("restic");
+    expect(beforeRead).toEqual({
+      unreadFailedCount: 1,
+      unreadWarningCount: 1,
+      hasUnreadHealthIssue: true,
+      total: 3,
+    });
+
+    // Act
+    markDiagnosticsRead();
+    const afterRead = computeUnreadDiagnostics(
+      getKuraSnapshot().runs,
+      getKuraSnapshot().health,
+      getKuraSnapshot().diagnosticsRead,
+    );
+    const storedRaw = localStorage.getItem(DIAGNOSTICS_READ_STORAGE_KEY);
+
+    // Assert
+    expect(afterRead.total).toBe(0);
+    expect(storedRaw).not.toBeNull();
+    expect(storedRaw).not.toContain("secret-user");
+    expect(storedRaw).not.toContain("private.key");
+    expect(storedRaw).not.toContain("permission denied");
+    expect(JSON.parse(storedRaw ?? "{}")).toEqual({
+      lastSeenRunAt: "2026-12-07T02:20:00.000Z",
+      lastSeenRunIds: ["r-warn-1"],
+      seenHealthIssueKey: "restic",
+    });
+
+    // Act
+    const newerRun = makeRun({
+      id: "r-fail-2",
+      status: "failed",
+      startedAt: "2026-12-07T03:00:00.000Z",
+      finishedAt: "2026-12-07T03:01:00.000Z",
+    });
+    const worseHealth = makeHealth({
+      healthy: false,
+      restic: { available: false, path: "", version: "" },
+      schedulerOk: false,
+    });
+    const afterNewEvents = computeUnreadDiagnostics(
+      [newerRun, ...runs],
+      worseHealth,
+      getKuraSnapshot().diagnosticsRead,
+    );
+
+    // Assert
+    expect(afterNewEvents).toEqual({
+      unreadFailedCount: 1,
+      unreadWarningCount: 0,
+      hasUnreadHealthIssue: true,
+      total: 2,
+    });
+
+    // Act
+    resetKuraStoreForTest();
+
+    // Assert
+    expect(localStorage.getItem(DIAGNOSTICS_READ_STORAGE_KEY)).toBeNull();
+  });
+
+  it("resets seenHealthIssueKey when health recovers so a recurring identical issue becomes unread again", async () => {
+    // Arrange
+    const unhealthy = makeHealth({
+      healthy: false,
+      restic: { available: false, path: "", version: "" },
+    });
+    const healthy = makeHealth({ healthy: true });
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([]);
+    vi.spyOn(kuraApi.system, "healthCheck")
+      .mockResolvedValueOnce(unhealthy)
+      .mockResolvedValueOnce(healthy)
+      .mockResolvedValueOnce(unhealthy);
+
+    // Act
+    await refreshKuraData();
+    expect(
+      computeUnreadDiagnostics(
+        getKuraSnapshot().runs,
+        getKuraSnapshot().health,
+        getKuraSnapshot().diagnosticsRead,
+      ).hasUnreadHealthIssue,
+    ).toBe(true);
+
+    markDiagnosticsRead();
+    expect(getKuraSnapshot().diagnosticsRead.seenHealthIssueKey).toBe("restic");
+
+    await refreshKuraData();
+
+    // Assert
+    expect(getKuraSnapshot().diagnosticsRead.seenHealthIssueKey).toBeNull();
+    const persisted = JSON.parse(localStorage.getItem(DIAGNOSTICS_READ_STORAGE_KEY) ?? "{}");
+    expect(persisted.seenHealthIssueKey).toBeNull();
+
+    // Act
+    await refreshKuraData();
+
+    // Assert
+    expect(
+      computeUnreadDiagnostics(
+        getKuraSnapshot().runs,
+        getKuraSnapshot().health,
+        getKuraSnapshot().diagnosticsRead,
+      ).hasUnreadHealthIssue,
+    ).toBe(true);
+  });
+
+  it("skips localStorage writes and subscriber notifications when markDiagnosticsRead is already up to date", async () => {
+    // Arrange
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      makeRun({
+        id: "r-fail-1",
+        status: "failed",
+        startedAt: "2026-12-07T01:00:00.000Z",
+        finishedAt: "2026-12-07T01:05:00.000Z",
+      }),
+    ]);
+    vi.spyOn(kuraApi.system, "healthCheck").mockResolvedValue(makeHealth({ healthy: true }));
+    await refreshKuraData();
+    markDiagnosticsRead();
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const listener = vi.fn();
+    const unsubscribe = subscribeKuraStore(listener);
+
+    // Act
+    markDiagnosticsRead();
+    unsubscribe();
+
+    // Assert
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("kuraStore activeProgress merge", () => {
+  it("merges server active progress with local pending entries and drops stale server entries", async () => {
+    // Arrange
+    const localPending: Progress = {
+      runId: "pending:p1:local",
+      profileId: "p1",
+      targetId: "local",
+      percent: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      currentFile: "Preparing...",
+      speedBps: 0,
+    };
+    const localPendingOverridden: Progress = {
+      runId: "pending:p2:gdrive",
+      profileId: "p2",
+      targetId: "gdrive",
+      percent: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      currentFile: "Preparing...",
+      speedBps: 0,
+    };
+    const staleServer: Progress = {
+      runId: "run-old",
+      profileId: "p3",
+      targetId: "local",
+      percent: 80,
+      bytesDone: 800,
+      bytesTotal: 1000,
+      currentFile: "old.txt",
+      speedBps: 100,
+    };
+    setOptimisticProgress("p1:local", localPending);
+    setOptimisticProgress("p2:gdrive", localPendingOverridden);
+    setOptimisticProgress("p3:local", staleServer);
+
+    const serverProgress: Progress = {
+      runId: "run-live-2",
+      profileId: "p2",
+      targetId: "gdrive",
+      percent: 42,
+      bytesDone: 420,
+      bytesTotal: 1000,
+      currentFile: "photo.jpg",
+      speedBps: 500,
+    };
+    vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValueOnce([serverProgress]);
+
+    // Act
+    await refreshKuraData();
+    const active = getKuraSnapshot().activeProgress;
+
+    // Assert
+    expect(active["p1:local"]?.runId).toBe("pending:p1:local");
+    expect(active["p2:gdrive"]?.runId).toBe("run-live-2");
+    expect(active["p2:gdrive"]?.percent).toBe(42);
+    expect(active["p3:local"]).toBeUndefined();
+  });
+});
+
+describe("kuraApi parseKuraError & target upload limit defaults", () => {
+  it("parses Wails JSON strings, Error messages containing JSON, objects, and plain Errors", () => {
+    // Act
+    const fromJson = parseKuraError(
+      JSON.stringify({
+        code: "error.engine.failed",
+        params: { detail: "line 1\nline 2" },
+      }),
+      tJa,
+      "fallback",
+    );
+    const fromWrappedError = parseKuraError(
+      new Error('rpc error: {"code":"error.engine.repo_locked","detail":"lock held by host-a"}'),
+      tJa,
+      "fallback",
+    );
+    const fromObject = parseKuraError(
+      { code: "error.lock.too_fresh", params: { age_minutes: 3, threshold_minutes: 30 } },
+      tJa,
+      "fallback",
+    );
+    const fromPlainError = parseKuraError(new Error("plain error message"), tJa, "fallback");
+
+    // Assert
+    expect(fromJson.code).toBe("error.engine.failed");
+    expect(fromJson.summary).toBe("バックアップ処理の実行に失敗しました: line 1");
+    expect(fromJson.detail).toBe("line 1\nline 2");
+
+    expect(fromWrappedError.code).toBe("error.engine.repo_locked");
+    expect(fromWrappedError.summary).toBe("保存先が別の処理によってロックされています。");
+    expect(fromWrappedError.detail).toBe("lock held by host-a");
+
+    expect(fromObject.code).toBe("error.lock.too_fresh");
+    expect(fromObject.summary).toContain("3 分");
+    expect(fromObject.summary).toContain("30 分");
+
+    expect(fromPlainError.summary).toBe("plain error message");
+    expect(fromPlainError.detail).toBeUndefined();
+  });
+
+  it("sets default 10 Mbps (1220 KiB) upload limit for Google Drive targets and 0 KiB for local targets", () => {
+    // Act
+    const localProfile = createDefaultProfile("work", "Work", ["~/Docs"], "~/Backups/work");
+    const gdriveProfile = createDefaultProfile(
+      "cloud",
+      "Cloud",
+      ["~/Docs"],
+      "",
+      "",
+      ".kura-target",
+      {
+        primaryType: "gdrive",
+      },
+    );
+    const secondaryGDrive = createSecondaryTarget("work", "gdrive", ["local"]);
+
+    // Assert
+    expect(localProfile.targets[0]?.recovery.uploadLimitKiB).toBe(0);
+    expect(localProfile.targets[0]?.recovery.uploadLimitValue).toBe(0);
+    expect(localProfile.targets[0]?.recovery.uploadLimitUnit).toBe("KiB");
+
+    expect(gdriveProfile.targets[0]?.recovery.uploadLimitKiB).toBe(1220);
+    expect(gdriveProfile.targets[0]?.recovery.uploadLimitValue).toBe(10);
+    expect(gdriveProfile.targets[0]?.recovery.uploadLimitUnit).toBe("Mbps");
+
+    expect(secondaryGDrive.recovery.uploadLimitKiB).toBe(1220);
+    expect(secondaryGDrive.recovery.uploadLimitValue).toBe(10);
+    expect(secondaryGDrive.recovery.uploadLimitUnit).toBe("Mbps");
   });
 });

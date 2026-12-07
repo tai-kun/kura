@@ -28,6 +28,7 @@ func (m *memConfigStore) Save(_ context.Context, cfg domain.AppConfig) error {
 }
 func (m *memConfigStore) ConfigPath() string { return m.path }
 
+//declscope:shared // shared in-memory history store across usecase tests
 type memHistoryStore struct {
 	runs    []domain.RunRecord
 	cursors map[string]string
@@ -459,5 +460,166 @@ func TestBackupUseCase_AutoInitRunsAtMostOnceOnPersistentRepoNotFound(t *testing
 	}
 	if eng.backupCalls != 2 {
 		t.Fatalf("expected 2 Backup calls, got %d", eng.backupCalls)
+	}
+}
+
+type detailMockEngine struct {
+	mockEngine
+	backupFn  func(ctx context.Context, onProgress func(domain.Progress)) (domain.BackupResult, error)
+	restoreFn func(ctx context.Context) error
+}
+
+func (e *detailMockEngine) Backup(ctx context.Context, spec port.RepoSpec, req domain.BackupRequest, onProgress func(domain.Progress)) (domain.BackupResult, error) {
+	if e.backupFn != nil {
+		return e.backupFn(ctx, onProgress)
+	}
+	return e.mockEngine.Backup(ctx, spec, req, onProgress)
+}
+
+func (e *detailMockEngine) Restore(ctx context.Context, spec port.RepoSpec, req domain.RestoreRequest, onProgress func(domain.Progress)) error {
+	if e.restoreFn != nil {
+		return e.restoreFn(ctx)
+	}
+	return e.mockEngine.Restore(ctx, spec, req, onProgress)
+}
+
+func TestBackupUseCase_RetryBudgetStartsAfterInitialAttempt(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	cfg := makeTestConfig(t.TempDir())
+	cfg.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 3
+	attempts := 0
+	eng := &detailMockEngine{
+		backupFn: func(_ context.Context, _ func(domain.Progress)) (domain.BackupResult, error) {
+			attempts++
+			if attempts == 1 {
+				now = now.Add(30 * time.Minute)
+				return domain.BackupResult{}, domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "rateLimitExceeded"})
+			}
+			return domain.BackupResult{SnapshotID: "snap-retry-ok"}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+	uc.nowFn = func() time.Time { return now }
+	uc.maxRetryTime = 15 * time.Minute
+	uc.sleepFn = func(context.Context, time.Duration) error { return nil }
+
+	// Act
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if err != nil || rec.Status != domain.RunStatusSuccess || attempts != 2 {
+		t.Fatalf("expected retry after long initial attempt to succeed, got attempts=%d status=%s err=%v", attempts, rec.Status, err)
+	}
+}
+
+func TestBackupAndRestoreUseCase_RedactsAndPersistsErrorDetails(t *testing.T) {
+	// Arrange
+	hist := &memHistoryStore{}
+	cfg := makeTestConfig(t.TempDir())
+	cfg.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 1
+	eng := &detailMockEngine{
+		backupFn: func(_ context.Context, _ func(domain.Progress)) (domain.BackupResult, error) {
+			return domain.BackupResult{
+				DetailLog: `partial log token = {"access_token":"` + "ya29." + `leakInLog"}`,
+			}, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+				"detail": "fatal upload error client_secret=secret123",
+			})
+		},
+		restoreFn: func(_ context.Context) error {
+			return domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+				"detail": "restore failed Bearer ya29.restoreLeak",
+			})
+		},
+	}
+	backupUC := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+	restoreUC := NewRestoreUseCase(&memConfigStore{cfg: cfg}, hist, stubRegistry{provider: stubProvider{}}, eng, nil, "kura", t.TempDir())
+
+	// Act
+	bRec, bErr := backupUC.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	_, rErr := restoreUC.RestoreFiles(context.Background(), "work", "local", "latest", t.TempDir(), nil, false)
+
+	// Assert
+	if bErr == nil || rErr == nil {
+		t.Fatalf("expected backup and restore errors, got bErr=%v rErr=%v", bErr, rErr)
+	}
+	if !strings.Contains(bRec.DetailLog, "partial log") || !strings.Contains(bRec.DetailLog, "fatal upload error") {
+		t.Fatalf("expected backup DetailLog to preserve both partial log and error detail, got %q", bRec.DetailLog)
+	}
+	if strings.Contains(bRec.DetailLog, "ya29.leakInLog") || strings.Contains(bRec.DetailLog, "secret123") {
+		t.Fatalf("expected backup DetailLog redacted, got %q", bRec.DetailLog)
+	}
+	lastRestore := hist.runs[len(hist.runs)-1]
+	if !strings.Contains(lastRestore.DetailLog, "restore failed") || strings.Contains(lastRestore.DetailLog, "ya29.restoreLeak") {
+		t.Fatalf("expected restore DetailLog preserved and redacted, got %q", lastRestore.DetailLog)
+	}
+}
+
+func TestBackupUseCase_ListActiveProgressTracksLatestProgress(t *testing.T) {
+	// Arrange
+	started := make(chan struct{})
+	release := make(chan struct{})
+	eng := &detailMockEngine{
+		backupFn: func(_ context.Context, onProgress func(domain.Progress)) (domain.BackupResult, error) {
+			onProgress(domain.Progress{Percent: 42.5, BytesDone: 425, BytesTotal: 1000, CurrentFile: "/docs/a.txt"})
+			close(started)
+			<-release
+			return domain.BackupResult{SnapshotID: "snap-active"}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+
+	// Act
+	done := make(chan error, 1)
+	go func() {
+		_, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+		done <- err
+	}()
+	<-started
+	active := uc.ListActiveProgress()
+	close(release)
+	backupErr := <-done
+	after := uc.ListActiveProgress()
+
+	// Assert
+	if backupErr != nil {
+		t.Fatalf("RunBackup: %v", backupErr)
+	}
+	if len(active) != 1 || active[0].ProfileID != "work" || active[0].TargetID != "local" || active[0].Percent != 42.5 {
+		t.Fatalf("unexpected active progress: %+v", active)
+	}
+	if len(after) != 0 {
+		t.Fatalf("expected no active progress after completion, got %+v", after)
+	}
+}
+
+func TestIsRunCanceled_SeparatesDeadlineExceeded(t *testing.T) {
+	// Arrange
+	deadlineCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+
+	// Act & Assert
+	if isRunCanceled(deadlineCtx, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded not to be treated as user cancellation")
+	}
+	if !isRunCanceled(canceledCtx, context.Canceled) {
+		t.Fatalf("expected context.Canceled to be treated as cancellation")
 	}
 }

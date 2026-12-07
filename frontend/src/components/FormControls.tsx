@@ -1,7 +1,3 @@
-import { kuraApi } from "../api/kura";
-import { addStoreGDriveRemote, getKuraSnapshot, subscribeKuraStore } from "../state/kuraStore";
-import { useState, useSyncExternalStore } from "react";
-import type { ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -16,14 +12,28 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectItemIndicator,
+  SelectTrigger,
+  SelectValue,
+} from "@ui-sdk/react/select";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Textarea } from "@ui-sdk/react/textarea";
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
+import { embeddedCatalogs, kuraApi, parseKuraError } from "../api/kura";
+import type { ParsedKuraError } from "../api/kura";
 import { INPUT_LIMITS } from "../lib/limits";
 import { DEFAULT_PASSWORD_GEN_OPTIONS, generateStrongPassword } from "../lib/passwordGenerator";
 import type { PasswordGenOptions } from "../lib/passwordGenerator";
+import { addStoreGDriveRemote, getKuraSnapshot, subscribeKuraStore } from "../state/kuraStore";
 import type { Language, RetentionConfig } from "../types/kura";
 import { FieldHelp } from "./FieldHelp";
 import {
+  CheckIcon,
   ChevronIcon,
   CopyIcon,
   EmptyBoxIcon,
@@ -32,6 +42,7 @@ import {
   KeyIcon,
   SlidersIcon,
 } from "./Icons";
+import { StatusIndicator } from "./StatusIndicator";
 
 export interface HelpSpec {
   buttonLabel: string;
@@ -41,6 +52,54 @@ export interface HelpSpec {
 }
 
 export type SchedulePreset = "hourly" | "daily" | "weekly" | "manual" | "custom";
+export type ScheduleWeekday = "Sun" | "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
+
+export interface ParsedSchedule {
+  preset: SchedulePreset;
+  weekday: ScheduleWeekday;
+  hour: string;
+  minute: string;
+}
+
+const EMPTY_SELECT_SENTINEL = "__kura_empty__";
+
+const HOURS_24: ReadonlyArray<readonly [string, string]> = Array.from({ length: 24 }, (_, i) => {
+  const padded = String(i).padStart(2, "0");
+  return [padded, padded] as const;
+});
+
+const MINUTES_60: ReadonlyArray<readonly [string, string]> = Array.from({ length: 60 }, (_, i) => {
+  const padded = String(i).padStart(2, "0");
+  return [padded, padded] as const;
+});
+
+function normalizeWeekday(raw: string): ScheduleWeekday | undefined {
+  switch (raw.toLowerCase()) {
+    case "sun":
+    case "sunday":
+      return "Sun";
+    case "mon":
+    case "monday":
+      return "Mon";
+    case "tue":
+    case "tuesday":
+      return "Tue";
+    case "wed":
+    case "wednesday":
+      return "Wed";
+    case "thu":
+    case "thursday":
+      return "Thu";
+    case "fri":
+    case "friday":
+      return "Fri";
+    case "sat":
+    case "saturday":
+      return "Sat";
+    default:
+      return undefined;
+  }
+}
 
 let pendingClipboardClearTimer: number | null = null;
 
@@ -75,9 +134,96 @@ export function resetClipboardClearTimerForTest(): void {
   cancelScheduledClipboardClear();
 }
 
-export function detectSchedulePreset(schedule: string): SchedulePreset {
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Parses a Kura schedule expression into preset, weekday, hour, and minute fields. */
+export function parseScheduleExpression(schedule: string): ParsedSchedule {
   const s = schedule.trim();
-  return s === "" ? "manual" : s === "hourly" || s === "daily" || s === "weekly" ? s : "custom";
+  const lower = s.toLowerCase();
+
+  if (lower === "" || lower === "manual") {
+    return { preset: "manual", weekday: "Mon", hour: "03", minute: "00" };
+  }
+  if (lower === "hourly") {
+    return { preset: "hourly", weekday: "Mon", hour: "03", minute: "00" };
+  }
+  if (lower === "daily") {
+    return { preset: "daily", weekday: "Mon", hour: "00", minute: "00" };
+  }
+  if (lower === "weekly") {
+    return { preset: "weekly", weekday: "Mon", hour: "00", minute: "00" };
+  }
+
+  const hourlyMatch = /^\*-\*-\*\s+\*:(\d{2})(?::00)?$/i.exec(s);
+  if (hourlyMatch?.[1]) {
+    const m = Number.parseInt(hourlyMatch[1], 10);
+    if (m >= 0 && m <= 59) {
+      return { preset: "hourly", weekday: "Mon", hour: "03", minute: pad2(m) };
+    }
+  }
+
+  const dailyMatch = /^(?:daily\s+|\*-\*-\*\s+)(\d{1,2}):(\d{2})(?::00)?$/i.exec(s);
+  if (dailyMatch?.[1] && dailyMatch[2]) {
+    const h = Number.parseInt(dailyMatch[1], 10);
+    const m = Number.parseInt(dailyMatch[2], 10);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return { preset: "daily", weekday: "Mon", hour: pad2(h), minute: pad2(m) };
+    }
+  }
+
+  const weeklyMatch =
+    /^(?:weekly\s+)?(sun|sunday|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday)(?:\s+\*-\*-\*)?\s+(\d{1,2}):(\d{2})(?::00)?$/i.exec(
+      s,
+    );
+  if (weeklyMatch?.[1] && weeklyMatch[2] && weeklyMatch[3]) {
+    const weekday = normalizeWeekday(weeklyMatch[1]);
+    const h = Number.parseInt(weeklyMatch[2], 10);
+    const m = Number.parseInt(weeklyMatch[3], 10);
+    if (weekday && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return { preset: "weekly", weekday, hour: pad2(h), minute: pad2(m) };
+    }
+  }
+
+  return { preset: "custom", weekday: "Mon", hour: "03", minute: "00" };
+}
+
+export function detectSchedulePreset(schedule: string): SchedulePreset {
+  return parseScheduleExpression(schedule).preset;
+}
+
+/** Builds a backend-compatible OnCalendar schedule string from preset and time selections. */
+export function buildScheduleExpression(
+  preset: SchedulePreset,
+  opts?: {
+    weekday?: ScheduleWeekday;
+    hour?: string;
+    minute?: string;
+    customSchedule?: string;
+  },
+): string {
+  switch (preset) {
+    case "manual":
+      return "";
+    case "hourly": {
+      const mm = opts?.minute ?? "00";
+      return mm === "00" ? "hourly" : `*-*-* *:${mm}:00`;
+    }
+    case "daily": {
+      const hh = opts?.hour ?? "03";
+      const mm = opts?.minute ?? "00";
+      return `*-*-* ${hh}:${mm}:00`;
+    }
+    case "weekly": {
+      const day = opts?.weekday ?? "Mon";
+      const hh = opts?.hour ?? "03";
+      const mm = opts?.minute ?? "00";
+      return `${day} *-*-* ${hh}:${mm}:00`;
+    }
+    case "custom":
+      return opts?.customSchedule ?? "*-*-* 03:00:00";
+  }
 }
 
 export function parseClampedInt(raw: string, max: number): number {
@@ -85,25 +231,74 @@ export function parseClampedInt(raw: string, max: number): number {
   return Number.isNaN(n) || n < 0 ? 0 : Math.min(max, n);
 }
 
+const toSelectInternal = (v: string): string => (v === "" ? EMPTY_SELECT_SENTINEL : v);
+const fromSelectInternal = (v: string): string => (v === EMPTY_SELECT_SENTINEL ? "" : v);
+
 export function SelectBox(props: {
   ariaLabel?: string;
   value: string;
   onChange: (value: string) => void;
   options: ReadonlyArray<readonly [string, string]>;
+  className?: string;
+  disabled?: boolean;
 }) {
+  const items = props.options.map(([v, label]) => ({
+    value: toSelectInternal(v),
+    label,
+  }));
+  const triggerClassName = props.className
+    ? `kura-select-trigger ${props.className}`
+    : "kura-select-trigger";
+
   return (
-    <select
-      className="native-select"
-      aria-label={props.ariaLabel}
-      value={props.value}
-      onChange={(e) => props.onChange(e.target.value)}
+    <Select
+      items={items}
+      value={toSelectInternal(props.value)}
+      disabled={props.disabled}
+      onValueChange={(next) => {
+        if (typeof next === "string") {
+          props.onChange(fromSelectInternal(next));
+        }
+      }}
     >
-      {props.options.map(([v, label]) => (
-        <option key={v} value={v}>
-          {label}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger
+        className={triggerClassName}
+        aria-label={props.ariaLabel}
+        render={
+          props.ariaLabel
+            ? (triggerProps) => {
+                // Prevent outer Field's aria-labelledby from overriding explicit ariaLabel on multi-control rows.
+                const { "aria-labelledby": _ignored, ...rest } = triggerProps;
+                return <button type="button" {...rest} aria-label={props.ariaLabel} />;
+              }
+            : undefined
+        }
+      >
+        <SelectValue className="kura-select-value" />
+        <ChevronIcon size={14} className="kura-select-chevron" />
+      </SelectTrigger>
+      <SelectContent
+        className="kura-select-content"
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+      >
+        {items.map((item) => (
+          <SelectItem
+            key={item.value}
+            value={item.value}
+            label={item.label}
+            className="kura-select-item"
+          >
+            <span className="kura-select-item-label">{item.label}</span>
+            <SelectItemIndicator className="kura-select-check">
+              <CheckIcon size={14} />
+            </SelectItemIndicator>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -333,47 +528,163 @@ export function ScheduleFields(props: {
   recommendedLabel?: boolean;
 }) {
   const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const parsed = parseScheduleExpression(props.customSchedule);
+  const matchesPreset = parsed.preset === props.preset;
+  const currentMinute = matchesPreset ? parsed.minute : "00";
+  const currentHour = matchesPreset ? parsed.hour : "03";
+  const currentWeekday: ScheduleWeekday = matchesPreset ? parsed.weekday : "Mon";
+
   const options: ReadonlyArray<readonly [SchedulePreset, string]> = [
     [
       "hourly",
       props.recommendedLabel
-        ? ui("毎時（毎時 00 分・おすすめ）", "Hourly (at :00, recommended)")
-        : ui("毎時（毎時 00 分）", "Hourly (at :00)"),
+        ? ui("毎時（おすすめ）", "Hourly (recommended)")
+        : ui("毎時", "Hourly"),
     ],
-    ["daily", ui("毎日（0:00 / スリープ時は次回起動時）", "Daily (00:00, or on next wake)")],
-    [
-      "weekly",
-      ui("毎週（月曜 0:00 / スリープ時は次回起動時）", "Weekly (Mon 00:00, or on next wake)"),
-    ],
-    ["manual", ui("手動のみ（自動実行しない）", "Manual only (no auto schedule)")],
-    ["custom", ui("カスタム（OnCalendar 書式）", "Custom (OnCalendar)")],
+    ["daily", ui("毎日", "Daily")],
+    ["weekly", ui("毎週", "Weekly")],
+    ["manual", ui("手動のみ", "Manual only")],
+    ["custom", ui("カスタム", "Custom")],
   ];
+
+  const weekdayOptions: ReadonlyArray<readonly [ScheduleWeekday, string]> = [
+    ["Sun", ui("日曜", "Sun")],
+    ["Mon", ui("月曜", "Mon")],
+    ["Tue", ui("火曜", "Tue")],
+    ["Wed", ui("水曜", "Wed")],
+    ["Thu", ui("木曜", "Thu")],
+    ["Fri", ui("金曜", "Fri")],
+    ["Sat", ui("土曜", "Sat")],
+  ];
+
   const presetHint =
     props.preset === "daily" || props.preset === "weekly" || props.preset === "hourly"
       ? ui(
-          "時刻を指定したい場合は「カスタム」を選んでください（例：*-*-* 03:00:00）。macOS では間隔実行、Windows では登録時刻での実行になります。",
-          "Choose 'Custom' to set a specific time (e.g. *-*-* 03:00:00). On macOS it runs on an interval; on Windows it runs at the registration time.",
+          "スリープ中に予定時刻を過ぎた場合は次回起動時に補完実行されます。",
+          "Missed runs while asleep will catch up on next wake.",
         )
       : undefined;
+
   return (
     <>
       <LabeledField label={props.label} help={props.help} hint={presetHint}>
-        <SelectBox
-          ariaLabel={props.selectAriaLabel}
-          value={props.preset}
-          options={options}
-          onChange={(v) => {
-            if (
-              v === "hourly" ||
-              v === "daily" ||
-              v === "weekly" ||
-              v === "manual" ||
-              v === "custom"
-            ) {
-              props.onPresetChange(v);
-            }
-          }}
-        />
+        <div className="row-compact schedule-row">
+          <SelectBox
+            ariaLabel={props.selectAriaLabel}
+            className="schedule-preset-select"
+            value={props.preset}
+            options={options}
+            onChange={(v) => {
+              if (
+                v === "hourly" ||
+                v === "daily" ||
+                v === "weekly" ||
+                v === "manual" ||
+                v === "custom"
+              ) {
+                props.onPresetChange(v);
+              }
+            }}
+          />
+          {props.preset === "hourly" && (
+            <div className="row-compact schedule-time-group">
+              <SelectBox
+                ariaLabel={ui("実行する分", "Minute")}
+                className="schedule-time-select"
+                value={currentMinute}
+                options={MINUTES_60}
+                onChange={(minute) =>
+                  props.onCustomChange(buildScheduleExpression("hourly", { minute }))
+                }
+              />
+              <span className="schedule-time-unit">{ui("分", "min")}</span>
+            </div>
+          )}
+          {props.preset === "daily" && (
+            <div className="row-compact schedule-time-group">
+              <SelectBox
+                ariaLabel={ui("実行する時", "Hour")}
+                className="schedule-time-select"
+                value={currentHour}
+                options={HOURS_24}
+                onChange={(hour) =>
+                  props.onCustomChange(
+                    buildScheduleExpression("daily", { hour, minute: currentMinute }),
+                  )
+                }
+              />
+              <span className="schedule-time-sep" aria-hidden="true">
+                :
+              </span>
+              <SelectBox
+                ariaLabel={ui("実行する分", "Minute")}
+                className="schedule-time-select"
+                value={currentMinute}
+                options={MINUTES_60}
+                onChange={(minute) =>
+                  props.onCustomChange(
+                    buildScheduleExpression("daily", { hour: currentHour, minute }),
+                  )
+                }
+              />
+            </div>
+          )}
+          {props.preset === "weekly" && (
+            <div className="row-compact schedule-time-group">
+              <SelectBox
+                ariaLabel={ui("実行する曜日", "Day of week")}
+                className="schedule-weekday-select"
+                value={currentWeekday}
+                options={weekdayOptions}
+                onChange={(day) => {
+                  const weekday = normalizeWeekday(day);
+                  if (weekday) {
+                    props.onCustomChange(
+                      buildScheduleExpression("weekly", {
+                        weekday,
+                        hour: currentHour,
+                        minute: currentMinute,
+                      }),
+                    );
+                  }
+                }}
+              />
+              <SelectBox
+                ariaLabel={ui("実行する時", "Hour")}
+                className="schedule-time-select"
+                value={currentHour}
+                options={HOURS_24}
+                onChange={(hour) =>
+                  props.onCustomChange(
+                    buildScheduleExpression("weekly", {
+                      weekday: currentWeekday,
+                      hour,
+                      minute: currentMinute,
+                    }),
+                  )
+                }
+              />
+              <span className="schedule-time-sep" aria-hidden="true">
+                :
+              </span>
+              <SelectBox
+                ariaLabel={ui("実行する分", "Minute")}
+                className="schedule-time-select"
+                value={currentMinute}
+                options={MINUTES_60}
+                onChange={(minute) =>
+                  props.onCustomChange(
+                    buildScheduleExpression("weekly", {
+                      weekday: currentWeekday,
+                      hour: currentHour,
+                      minute,
+                    }),
+                  )
+                }
+              />
+            </div>
+          )}
+        </div>
       </LabeledField>
       {props.preset === "custom" && (
         <LabeledField
@@ -394,17 +705,94 @@ export function ScheduleFields(props: {
   );
 }
 
+function OAuthErrorDetailCollapsible({ detail, lang }: { detail: string; lang: Language }) {
+  const isJa = lang === "ja";
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const rootRef = useCallback((_node: HTMLDivElement | null) => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = () => {
+    if (!navigator.clipboard?.writeText) {
+      return;
+    }
+    void navigator.clipboard
+      .writeText(detail)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
+      })
+      .catch(() => undefined);
+  };
+
+  return (
+    <div ref={rootRef} className="notif-detail-wrap">
+      <Collapsible className="notif-detail-collapsible">
+        <div className="notif-detail-actions">
+          <CollapsibleTrigger className="notif-detail-toggle">
+            {(state) =>
+              state.open
+                ? isJa
+                  ? "詳細を隠す"
+                  : "Hide details"
+                : isJa
+                  ? "詳細を表示"
+                  : "Show details"
+            }
+          </CollapsibleTrigger>
+          <Button
+            type="button"
+            className="notif-detail-copy"
+            aria-label={isJa ? "詳細をコピー" : "Copy details"}
+            onClick={handleCopy}
+          >
+            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+            <span>{copied ? (isJa ? "コピー済み" : "Copied") : isJa ? "コピー" : "Copy"}</span>
+          </Button>
+        </div>
+        <CollapsiblePanel className="notif-detail-panel">
+          <pre className="field-error-detail">{detail}</pre>
+        </CollapsiblePanel>
+      </Collapsible>
+    </div>
+  );
+}
+
 function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
   const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
   const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot);
   const [connecting, setConnecting] = useState(false);
-  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [oauthError, setOauthError] = useState<ParsedKuraError | null>(null);
   const [oauthDone, setOauthDone] = useState(false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
 
   const effectiveRemote = props.remoteName.trim() || "kura-gdrive";
   const isConnected = store.gdriveRemotes.includes(effectiveRemote);
+  const indicatorState = connecting ? "running" : oauthError ? "err" : isConnected ? "ok" : "warn";
+
+  const translate = (key: string, params?: Record<string, string>) => {
+    let msg = store.dict[key] ?? embeddedCatalogs.en[key] ?? key;
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        msg = msg.replaceAll(`{${k}}`, v);
+      }
+    }
+    return msg;
+  };
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -416,7 +804,13 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
       setClientSecret("");
       setOauthDone(true);
     } catch (error: unknown) {
-      setOauthError(error instanceof Error ? error.message : String(error));
+      setOauthError(
+        parseKuraError(
+          error,
+          translate,
+          ui("Google ドライブとの連携に失敗しました。", "Failed to connect Google Drive."),
+        ),
+      );
     } finally {
       setConnecting(false);
     }
@@ -426,7 +820,7 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
     <div className="card-nested stack" style={{ padding: 14, gap: 10 }}>
       <div className="row-between">
         <span className="row-compact" style={{ gap: 8 }}>
-          <span className={`dot ${isConnected ? "ok" : "warn"}`} aria-hidden="true" />
+          <StatusIndicator state={indicatorState} />
           <strong style={{ fontSize: 13 }}>
             {isConnected
               ? ui(
@@ -469,9 +863,14 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
         </p>
       )}
       {oauthError && (
-        <p className="field-error" role="alert" style={{ margin: 0 }}>
-          {oauthError}
-        </p>
+        <div className="stack" style={{ gap: 6 }} role="alert">
+          <p className="field-error" style={{ margin: 0 }}>
+            {oauthError.summary}
+          </p>
+          {oauthError.detail && oauthError.detail !== oauthError.summary && (
+            <OAuthErrorDetailCollapsible detail={oauthError.detail} lang={props.lang} />
+          )}
+        </div>
       )}
       <DisclosureSection
         label={ui("カスタム OAuth クライアント設定（任意）", "Custom OAuth credentials (optional)")}

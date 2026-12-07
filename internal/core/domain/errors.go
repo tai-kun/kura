@@ -84,7 +84,7 @@ func IOError(cause error, detail string) *CodedError {
 		detail = cause.Error()
 	}
 	return WrapCodedError(ErrCodeIO, cause, map[string]any{
-		"detail": detail,
+		"detail": RedactSecrets(detail),
 	})
 }
 
@@ -111,4 +111,22 @@ func ErrorParams(err error) map[string]any {
 		return ce.Params
 	}
 	return nil
+}
+
+// ErrorDetail extracts the redacted detail string from a CodedError's params or wrapped cause.
+func ErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ce *CodedError
+	if errors.As(err, &ce) {
+		if detail, ok := ce.Params["detail"].(string); ok && detail != "" {
+			return RedactSecrets(detail)
+		}
+		if ce.Cause != nil {
+			return RedactSecrets(ce.Cause.Error())
+		}
+		return ""
+	}
+	return RedactSecrets(err.Error())
 }

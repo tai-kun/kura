@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,7 +56,12 @@ type BackupUseCase struct {
 	activeTargets map[string]struct{}
 
 	runMu      *resilience.OrderedMutex
-	activeRuns map[string]context.CancelFunc
+	activeRuns map[string]*activeRun
+}
+
+type activeRun struct {
+	cancel   context.CancelFunc
+	progress domain.Progress
 }
 
 // BackupDeps groups dependencies injected into BackupUseCase.
@@ -108,7 +114,7 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		targetMu:      resilience.NewOrderedMutex(resilience.RankTarget, "backup.targets"),
 		activeTargets: make(map[string]struct{}),
 		runMu:         resilience.NewOrderedMutex(resilience.RankRun, "backup.runs"),
-		activeRuns:    make(map[string]context.CancelFunc),
+		activeRuns:    make(map[string]*activeRun),
 	}
 }
 
@@ -123,6 +129,12 @@ func (u *BackupUseCase) OrderedLocks() []*resilience.OrderedMutex {
 	}
 }
 
+// SetBaseContext binds an application lifecycle context to idempotent backup and maintenance executions.
+func (u *BackupUseCase) SetBaseContext(ctx context.Context) {
+	u.backupIdem.SetBaseContext(ctx)
+	u.maintIdem.SetBaseContext(ctx)
+}
+
 // ActiveJobCount returns the number of currently executing backup/maintenance runs.
 func (u *BackupUseCase) ActiveJobCount() int {
 	u.runMu.Lock()
@@ -130,13 +142,27 @@ func (u *BackupUseCase) ActiveJobCount() int {
 	return len(u.activeRuns)
 }
 
+// ListActiveProgress returns the latest progress snapshot for each currently active run.
+func (u *BackupUseCase) ListActiveProgress() []domain.Progress {
+	u.runMu.Lock()
+	defer u.runMu.Unlock()
+	out := make([]domain.Progress, 0, len(u.activeRuns))
+	for _, ar := range u.activeRuns {
+		out = append(out, ar.progress)
+	}
+	slices.SortFunc(out, func(a, b domain.Progress) int {
+		return strings.Compare(a.RunID, b.RunID)
+	})
+	return out
+}
+
 // CancelRun cancels a running backup or maintenance job by runID.
 func (u *BackupUseCase) CancelRun(runID string) bool {
 	u.runMu.Lock()
-	cancel, ok := u.activeRuns[runID]
+	ar, ok := u.activeRuns[runID]
 	u.runMu.Unlock()
 	if ok {
-		cancel()
+		ar.cancel()
 	}
 	return ok
 }
@@ -144,7 +170,10 @@ func (u *BackupUseCase) CancelRun(runID string) bool {
 func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
 	u.runMu.Lock()
-	u.activeRuns[runID] = cancel
+	u.activeRuns[runID] = &activeRun{
+		cancel:   cancel,
+		progress: domain.Progress{RunID: runID},
+	}
 	u.runMu.Unlock()
 	return runCtx, func() {
 		cancel()
@@ -152,6 +181,14 @@ func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Con
 		delete(u.activeRuns, runID)
 		u.runMu.Unlock()
 	}
+}
+
+func (u *BackupUseCase) updateRunProgress(p domain.Progress) {
+	u.runMu.Lock()
+	if ar, ok := u.activeRuns[p.RunID]; ok {
+		ar.progress = p
+	}
+	u.runMu.Unlock()
 }
 
 // RunBackupWithKey guarantees idempotency: repeated or concurrent calls with the same idempotencyKey share the recorded result.
@@ -218,6 +255,11 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
+	u.updateRunProgress(domain.Progress{
+		RunID:     runID,
+		ProfileID: profileID,
+		TargetID:  targetID,
+	})
 
 	if u.locker != nil {
 		lockKey := fmt.Sprintf("%s:%s", profileID, targetID)
@@ -288,6 +330,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 			p.RunID = runID
 			p.ProfileID = profileID
 			p.TargetID = targetID
+			u.updateRunProgress(p)
 			if progressSink != nil {
 				if sendErr := progressSink.Send(attemptCtx, p); sendErr != nil {
 					droppedProgress.Add(1)
@@ -309,8 +352,10 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		return callErr
 	})
 	if err != nil {
+		if backupRes.DetailLog != "" {
+			appendDetailLog(&rec, domain.RedactSecrets(backupRes.DetailLog))
+		}
 		if dropped := droppedProgress.Load(); dropped > 0 {
-			appendDetailLog(&rec, formatRunErrorDetail(err))
 			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
 		}
 		status := domain.RunStatusFailed
@@ -327,7 +372,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.BytesAdded = backupRes.BytesAdded
 	rec.BytesProcessed = backupRes.BytesProcessed
 	rec.SkippedCount += backupRes.SkippedCount
-	rec.DetailLog = backupRes.DetailLog
+	rec.DetailLog = domain.RedactSecrets(backupRes.DetailLog)
 	if dropped := droppedProgress.Load(); dropped > 0 {
 		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
 	}
@@ -360,19 +405,27 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 }
 
 func isRunCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false
+	}
 	return domain.ErrorCode(err) == domain.ErrCodeCanceled ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(ctx.Err(), context.Canceled)
 }
 
+//declscope:shared // shared error detail formatter across backup.go and restore.go
 func formatRunErrorDetail(err error) string {
 	if err == nil {
 		return ""
 	}
-	if detail, ok := domain.ErrorParams(err)["detail"].(string); ok && detail != "" {
-		return fmt.Sprintf("%s: %s", err.Error(), detail)
+	detail := domain.ErrorDetail(err)
+	if code := domain.ErrorCode(err); code != "" {
+		if detail != "" {
+			return fmt.Sprintf("%s: %s", code, detail)
+		}
+		return code
 	}
-	return err.Error()
+	return detail
 }
 
 func appendDetailLog(rec *domain.RunRecord, msg string) {
@@ -483,6 +536,26 @@ func (u *BackupUseCase) executeWithRecovery(
 	recCfg domain.RecoveryConfig,
 	fn func(context.Context) error,
 ) error {
+	breaker := u.breakers.Get(spec.URI)
+	err := breaker.ExecuteClassified(
+		func() error {
+			return u.executeAttemptsWithRecovery(ctx, spec, passwordCmd, recCfg, fn)
+		},
+		func(callErr error) bool { return domain.ErrorCode(callErr) == domain.ErrCodeEngineTransient },
+	)
+	if errors.Is(err, resilience.ErrCircuitOpen) {
+		return domain.WrapCodedError(domain.ErrCodeEngineTransient, err, map[string]any{"detail": "circuit breaker open for target"})
+	}
+	return err
+}
+
+func (u *BackupUseCase) executeAttemptsWithRecovery(
+	ctx context.Context,
+	spec port.RepoSpec,
+	passwordCmd []string,
+	recCfg domain.RecoveryConfig,
+	fn func(context.Context) error,
+) error {
 	maxAttempts := recCfg.RetryMaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1
@@ -495,23 +568,19 @@ func (u *BackupUseCase) executeWithRecovery(
 		baseDelay = 5 * time.Second
 	}
 
-	breaker := u.breakers.Get(spec.URI)
-	deadline := u.nowFn().Add(u.maxRetryTime)
+	var retryDeadline time.Time
 	unlockedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return domain.WrapCodedError(domain.ErrCodeEngineTransient, err, map[string]any{"detail": err.Error()})
+			}
 			return domain.WrapCodedError(domain.ErrCodeCanceled, err, nil)
 		}
-		if u.maxRetryTime > 0 && u.nowFn().After(deadline) {
+		if attempt >= 1 && u.maxRetryTime > 0 && !retryDeadline.IsZero() && u.nowFn().After(retryDeadline) {
 			return domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "retry liveness budget exceeded"})
 		}
-		err := breaker.ExecuteClassified(
-			func() error { return fn(ctx) },
-			func(callErr error) bool { return domain.ErrorCode(callErr) == domain.ErrCodeEngineTransient },
-		)
-		if errors.Is(err, resilience.ErrCircuitOpen) {
-			return domain.WrapCodedError(domain.ErrCodeEngineTransient, err, map[string]any{"detail": "circuit breaker open for target"})
-		}
+		err := fn(ctx)
 		if err == nil {
 			return nil
 		}
@@ -529,9 +598,15 @@ func (u *BackupUseCase) executeWithRecovery(
 		if code != domain.ErrCodeEngineTransient || attempt == maxAttempts-1 {
 			return err
 		}
+		if retryDeadline.IsZero() && u.maxRetryTime > 0 {
+			retryDeadline = u.nowFn().Add(u.maxRetryTime)
+		}
 
 		backoff := computeBackoff(baseDelay, attempt)
 		if sleepErr := u.sleepFn(ctx, backoff); sleepErr != nil {
+			if errors.Is(sleepErr, context.DeadlineExceeded) {
+				return domain.WrapCodedError(domain.ErrCodeEngineTransient, sleepErr, map[string]any{"detail": sleepErr.Error()})
+			}
 			return domain.WrapCodedError(domain.ErrCodeCanceled, sleepErr, nil)
 		}
 	}
@@ -600,10 +675,13 @@ func (u *BackupUseCase) finishRun(
 		if rec.ErrorCode == "" {
 			rec.ErrorCode = domain.ErrCodeEngineFailed
 		}
-		rec.ErrorParams = domain.ErrorParams(runErr)
-		if errMsg := formatRunErrorDetail(runErr); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
+		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(runErr))
+		if errMsg := domain.RedactSecrets(formatRunErrorDetail(runErr)); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
 			appendDetailLog(&rec, errMsg)
 		}
+	}
+	if rec.DetailLog != "" {
+		rec.DetailLog = domain.RedactSecrets(rec.DetailLog)
 	}
 
 	if u.history != nil {

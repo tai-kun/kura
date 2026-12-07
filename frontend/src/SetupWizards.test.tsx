@@ -18,6 +18,12 @@ afterEach(() => {
 
 const tJa = (key: string) => embeddedCatalogs.ja[key] ?? key;
 
+function selectOption(ariaLabel: string, optionLabel: string | RegExp) {
+  const trigger = screen.getByRole("combobox", { name: ariaLabel });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+}
+
 function advanceFirstRunToPasswordStep() {
   fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
   fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -55,9 +61,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    fireEvent.change(screen.getByLabelText("バックアップのタイミング"), {
-      target: { value: "daily" },
-    });
+    selectOption("バックアップのタイミング", "毎日");
+    selectOption("実行する時", "04");
+    selectOption("実行する分", "30");
     fireEvent.change(screen.getByLabelText("直近の履歴"), { target: { value: "7" } });
     fireEvent.change(screen.getByLabelText("日次（毎日）"), { target: { value: "30" } });
 
@@ -75,6 +81,11 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: /パスワードマネージャー/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Assert
+    expect(screen.getByText("日次（04:30）")).toBeTruthy();
+
+    // Act
     fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
 
     // Assert
@@ -85,7 +96,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(profile.targets[0]?.selection.paths).toContain("~/Documents");
     expect(profile.targets[0]?.selection.exclude).toEqual(["*.tmp", "**/*.log"]);
     expect(profile.targets[0]?.selection.respectGitignore).toBe(true);
-    expect(profile.targets[0]?.schedule).toBe("daily");
+    expect(profile.targets[0]?.schedule).toBe("*-*-* 04:30:00");
     expect(profile.targets[0]?.retention.keepLast).toBe(7);
     expect(profile.targets[0]?.retention.keepDaily).toBe(30);
     expect(password.length).toBe(20);
@@ -250,7 +261,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(nextBtn.hasAttribute("disabled")).toBe(true);
   });
 
-  it("creates a Google Drive-only profile without any local target when Google Drive is selected", () => {
+  it("creates a Google Drive-only profile with default 10 Mbps write speed limit and displays it on review", () => {
     // Arrange
     const onComplete = vi.fn();
     render(
@@ -267,7 +278,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
 
-    fireEvent.change(screen.getByLabelText("保存先の種類"), { target: { value: "gdrive" } });
+    selectOption("保存先の種類", "Google ドライブ");
     fireEvent.change(screen.getByPlaceholderText("例：KuraBackups/personal"), {
       target: { value: "KuraBackups/cloud-docs" },
     });
@@ -277,6 +288,11 @@ describe("SetupWizards contract, validation & generator tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /強力なパスワードを生成/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /パスワードマネージャー/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+
+    // Assert
+    expect(screen.getByText(/10 Mbps/)).toBeTruthy();
+
+    // Act
     fireEvent.click(screen.getByRole("button", { name: /この内容で設定を作成/ }));
 
     // Assert
@@ -286,6 +302,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(profile.targets[0]?.type).toBe("gdrive");
     expect(profile.targets[0]?.primary).toBe(true);
     expect(profile.targets[0]?.options.repo_subpath).toBe("KuraBackups/cloud-docs");
+    expect(profile.targets[0]?.recovery.uploadLimitValue).toBe(10);
+    expect(profile.targets[0]?.recovery.uploadLimitUnit).toBe("Mbps");
+    expect(profile.targets[0]?.recovery.uploadLimitKiB).toBe(1220);
   });
 
   it("saves custom default exclusion patterns and blocks proceeding when exclusion count exceeds limit", () => {
@@ -376,6 +395,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     );
 
     // Act
+    expect(screen.getByRole("combobox", { name: "保存先の種類" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     const pwInput = screen.getByLabelText("暗号化パスワード");
     expect(pwInput.tagName).toBe("TEXTAREA");
@@ -385,7 +405,12 @@ describe("SetupWizards contract, validation & generator tests", () => {
       target: { value: "existing-secret-passphrase" },
     });
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    expect(screen.getByText("復元とバックアップ（書き込みも許可）")).toBeTruthy();
+    const modeTrigger = screen.getByRole("combobox", { name: "使い方" });
+    fireEvent.click(modeTrigger);
+    expect(
+      screen.getByRole("option", { name: "復元とバックアップ（書き込みも許可）" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "復元専用（読み取りのみ）" }));
     fireEvent.click(screen.getByRole("button", { name: /このバックアップを読み込む/ }));
 
     // Assert
@@ -393,7 +418,42 @@ describe("SetupWizards contract, validation & generator tests", () => {
     const [id, _name, target, submittedPassword] = onComplete.mock.calls[0];
     expect(id).toBe("migrated");
     expect(target.options).toEqual({ repo_path: "~/Backups/kura/old" });
+    expect(target.recovery.uploadLimitKiB).toBe(0);
     expect(submittedPassword).toBe("existing-secret-passphrase");
+  });
+
+  it("sets default 10 Mbps upload limit when ConnectExistingDialog connects to Google Drive", () => {
+    // Arrange
+    const onComplete = vi.fn();
+    render(
+      <ConnectExistingDialog
+        open
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        onComplete={onComplete}
+      />,
+    );
+
+    // Act
+    selectOption("保存先の種類", "Google ドライブ");
+    fireEvent.change(screen.getByPlaceholderText("例：KuraBackups/work"), {
+      target: { value: "KuraBackups/legacy" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.change(screen.getByLabelText("暗号化パスワード"), {
+      target: { value: "existing-gdrive-passphrase" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /このバックアップを読み込む/ }));
+
+    // Assert
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    const [, , target] = onComplete.mock.calls[0];
+    expect(target.type).toBe("gdrive");
+    expect(target.recovery.uploadLimitValue).toBe(10);
+    expect(target.recovery.uploadLimitUnit).toBe("Mbps");
+    expect(target.recovery.uploadLimitKiB).toBe(1220);
   });
 
   it("preserves multiline encryption passwords including newlines", () => {
@@ -438,8 +498,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
-    const destSelect = screen.getByDisplayValue("パソコン・外付けドライブ");
-    fireEvent.change(destSelect, { target: { value: "gdrive" } });
+    selectOption("保存先の種類", "Google ドライブ");
     expect(screen.getByText("Google ドライブ未連携")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Google ドライブと連携する" }));

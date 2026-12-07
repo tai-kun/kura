@@ -147,19 +147,33 @@ func RunGUI(
 		DefaultContextMenuDisabled: true,
 	})
 
+	guiCtx, cancelGUI := context.WithCancel(ctx)
+	if services.Backup != nil {
+		services.Backup.SetAppContext(guiCtx)
+	}
+	if services.Restore != nil {
+		services.Restore.SetAppContext(guiCtx)
+	}
+
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			cancelGUI()
+			if onShutdown != nil {
+				onShutdown()
+			}
+		})
+	}
+
 	win.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
-		if onShutdown != nil {
-			onShutdown()
-		}
+		shutdown()
 	})
 
 	if onStartup != nil {
-		go onStartup(ctx)
+		go onStartup(guiCtx)
 	}
 
 	err := app.Run()
-	if onShutdown != nil {
-		onShutdown()
-	}
+	shutdown()
 	return err
 }

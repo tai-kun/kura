@@ -105,11 +105,13 @@ func CheckProfileInvariants(p Profile) error {
 	return nil
 }
 
+//declscope:shared // shared recovery bounds validator across invariants.go and tests
 func checkRecoveryBounds(rec RecoveryConfig) error {
 	if rec.AutoUnlockStaleMinutes < 0 ||
 		rec.RetryMaxAttempts < 0 ||
 		rec.RetryInitialDelaySec < 0 ||
-		rec.UploadLimitKiB < 0 {
+		rec.UploadLimitKiB < 0 ||
+		rec.UploadLimitValue < 0 {
 		return InvalidField("target.recovery", "recovery numeric values must be non-negative")
 	}
 	if rec.RetryMaxAttempts > MaxRetryMaxAttempts {
@@ -121,7 +123,35 @@ func checkRecoveryBounds(rec RecoveryConfig) error {
 	if rec.AutoUnlockStaleMinutes > MaxAutoUnlockStaleMinutes {
 		return InvalidField("target.recovery.auto_unlock_stale_minutes", "invariant violation: auto_unlock_stale_minutes must not exceed 10080")
 	}
+	if !IsValidUploadLimitUnit(rec.UploadLimitUnit) {
+		return InvalidField("target.recovery.upload_limit_unit", "invariant violation: upload_limit_unit must be empty or one of kbps, Mbps, KiB, MiB")
+	}
+	if rec.UploadLimitUnit != "" && exceedsMaxUploadLimit(rec.UploadLimitValue, rec.UploadLimitUnit) {
+		return InvalidField("target.recovery.upload_limit_value", "invariant violation: upload_limit_value exceeds maximum upload limit")
+	}
+	if rec.UploadLimitKiB > MaxUploadLimitKiB {
+		return InvalidField("target.recovery.upload_limit_kib", "invariant violation: upload_limit_kib must not exceed 10000000")
+	}
 	return nil
+}
+
+func exceedsMaxUploadLimit(value int, unit UploadLimitUnit) bool {
+	if value <= 0 {
+		return false
+	}
+	v := int64(value)
+	switch unit {
+	case UploadLimitUnitKbps:
+		return v > (int64(MaxUploadLimitKiB)*1024)/125
+	case UploadLimitUnitMbps:
+		return v > (int64(MaxUploadLimitKiB)*1024)/125000
+	case UploadLimitUnitKiB:
+		return v > int64(MaxUploadLimitKiB)
+	case UploadLimitUnitMiB:
+		return v > int64(MaxUploadLimitKiB)/1024
+	default:
+		return false
+	}
 }
 
 // CheckRunRecordInvariants enforces identity, status, counter, and timestamp invariants on RunRecord.

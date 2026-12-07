@@ -1,5 +1,6 @@
 import enCatalog from "../../../locales/en.json";
 import jaCatalog from "../../../locales/ja.json";
+import { DEFAULT_GDRIVE_UPLOAD_LIMIT, convertUploadLimitToKiB } from "../lib/limits";
 import type {
   ActiveMount,
   DiffEntry,
@@ -21,6 +22,7 @@ import type {
   TargetConfig,
   UpdateProgress,
   UpdateStatus,
+  UploadLimitUnit,
 } from "../types/kura";
 
 interface WailsRuntime {
@@ -39,6 +41,32 @@ declare global {
   }
 }
 
+export interface ParsedKuraError {
+  code?: string;
+  params?: Record<string, string>;
+  summary: string;
+  detail?: string;
+}
+
+interface RawErrorPayload {
+  code?: unknown;
+  params?: unknown;
+  detail?: unknown;
+  message?: unknown;
+  cause?: unknown;
+}
+
+interface ExtractedErrorSource {
+  payload: RawErrorPayload | null;
+  rawText: string;
+}
+
+interface ResolvedUploadLimit {
+  uploadLimitKiB: number;
+  uploadLimitValue: number;
+  uploadLimitUnit: UploadLimitUnit;
+}
+
 const SERVICE_PKG = "github.com/tai-kun/kura/internal/app/wails";
 export const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
@@ -46,6 +74,219 @@ const runtime = (): WailsRuntime | undefined =>
   typeof window === "undefined" ? undefined : (window.wails ?? window._wails);
 
 const allowMockFallback = (): boolean => import.meta.env.DEV || import.meta.env.MODE === "test";
+
+function isPlainObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readRawErrorPayload(value: unknown): RawErrorPayload | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  const payload: RawErrorPayload = {};
+  let hasKnownField = false;
+  if ("code" in value) {
+    payload.code = value.code;
+    hasKnownField = true;
+  }
+  if ("params" in value) {
+    payload.params = value.params;
+    hasKnownField = true;
+  }
+  if ("detail" in value) {
+    payload.detail = value.detail;
+    hasKnownField = true;
+  }
+  if ("message" in value) {
+    payload.message = value.message;
+    hasKnownField = true;
+  }
+  if ("cause" in value) {
+    payload.cause = value.cause;
+  }
+  return hasKnownField ? payload : null;
+}
+
+function tryParseErrorJson(raw: string): RawErrorPayload | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const candidates: Array<string> = [];
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    candidates.push(trimmed);
+  } else {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      candidates.push(trimmed.slice(start, end + 1));
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      const payload = readRawErrorPayload(parsed);
+      if (payload) {
+        return payload;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function normalizeErrorParams(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v !== undefined && v !== null) {
+      out[k] = String(v);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function firstNonEmptyLine(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return "";
+}
+
+function hasStructuredFields(payload: RawErrorPayload | null): boolean {
+  return (
+    payload !== null &&
+    (payload.code !== undefined || payload.detail !== undefined || payload.params !== undefined)
+  );
+}
+
+function extractErrorSource(error: unknown): ExtractedErrorSource {
+  if (typeof error === "string") {
+    return { payload: tryParseErrorJson(error), rawText: error.trim() };
+  }
+  if (error instanceof Error) {
+    const causePayload = readRawErrorPayload(error.cause);
+    if (causePayload && hasStructuredFields(causePayload)) {
+      return { payload: causePayload, rawText: error.message.trim() };
+    }
+    const selfPayload = readRawErrorPayload(error);
+    if (selfPayload && hasStructuredFields(selfPayload)) {
+      return { payload: selfPayload, rawText: error.message.trim() };
+    }
+    return { payload: tryParseErrorJson(error.message), rawText: error.message.trim() };
+  }
+  if (isPlainObject(error)) {
+    const objPayload = readRawErrorPayload(error);
+    const causePayload = objPayload ? readRawErrorPayload(objPayload.cause) : null;
+    const target = hasStructuredFields(causePayload) ? causePayload : objPayload;
+    if (target && hasStructuredFields(target)) {
+      return {
+        payload: target,
+        rawText: typeof target.message === "string" ? target.message.trim() : "",
+      };
+    }
+    if (target && typeof target.message === "string") {
+      return { payload: tryParseErrorJson(target.message), rawText: target.message.trim() };
+    }
+    try {
+      return { payload: null, rawText: JSON.stringify(error) };
+    } catch {
+      return { payload: null, rawText: "" };
+    }
+  }
+  return { payload: null, rawText: "" };
+}
+
+function buildParsedError(
+  summary: string,
+  code?: string,
+  params?: Record<string, string>,
+  detail?: string,
+): ParsedKuraError {
+  const result: ParsedKuraError = { summary };
+  if (code) {
+    result.code = code;
+  }
+  if (params) {
+    result.params = params;
+  }
+  if (detail) {
+    result.detail = detail;
+  }
+  return result;
+}
+
+/** Parses Wails, structured JSON, object, or standard errors into localized summary and detail. */
+export function parseKuraError(
+  error: unknown,
+  t: (key: string, params?: Record<string, string>) => string,
+  fallback: string,
+): ParsedKuraError {
+  const { payload, rawText } = extractErrorSource(error);
+
+  if (payload) {
+    const code =
+      typeof payload.code === "string" && payload.code.trim().length > 0
+        ? payload.code.trim()
+        : undefined;
+    const params = normalizeErrorParams(payload.params);
+    const explicitDetail =
+      typeof payload.detail === "string" && payload.detail.trim().length > 0
+        ? payload.detail.trim()
+        : undefined;
+    const paramDetail = params?.detail?.trim() || undefined;
+    const detail = explicitDetail ?? paramDetail;
+
+    if (code) {
+      const summaryParams =
+        params && detail
+          ? { ...params, detail: firstNonEmptyLine(detail) }
+          : detail
+            ? { detail: firstNonEmptyLine(detail) }
+            : params;
+      const translated = t(code, summaryParams).trim();
+      const summary =
+        translated && translated !== code
+          ? translated
+          : detail
+            ? firstNonEmptyLine(detail) || fallback
+            : fallback;
+      return buildParsedError(summary, code, params, detail);
+    }
+
+    const msgText =
+      typeof payload.message === "string" && payload.message.trim().length > 0
+        ? payload.message.trim()
+        : rawText;
+    if (msgText) {
+      const firstLine = firstNonEmptyLine(msgText) || fallback;
+      const resolvedDetail = detail ?? (msgText.includes("\n") ? msgText : undefined);
+      return buildParsedError(firstLine, undefined, params, resolvedDetail);
+    }
+
+    if (detail) {
+      return buildParsedError(firstNonEmptyLine(detail) || fallback, undefined, params, detail);
+    }
+  }
+
+  if (rawText) {
+    const firstLine = firstNonEmptyLine(rawText) || fallback;
+    return buildParsedError(
+      firstLine,
+      undefined,
+      undefined,
+      rawText.includes("\n") ? rawText : undefined,
+    );
+  }
+
+  return { summary: fallback };
+}
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   if (timeoutMs <= 0) {
@@ -63,7 +304,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
       },
       (error: unknown) => {
         globalThis.clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error(String(error)));
+        reject(error);
       },
     );
   });
@@ -299,6 +540,8 @@ export const kuraApi = {
       status?: string;
       limit?: number;
     }) => callGo<Array<RunRecord>>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
+    listActiveProgress: () =>
+      callGo<Array<Progress>>("BackupService", "ListActiveProgress", [], () => []),
   },
 
   restore: {
@@ -480,6 +723,49 @@ const EMPTY_SELECTION: SelectionConfig = {
   exclude: [],
 };
 
+function resolveTargetUploadLimit(
+  isGDrive: boolean,
+  params: {
+    uploadLimitKiB?: number;
+    uploadLimitValue?: number;
+    uploadLimitUnit?: UploadLimitUnit;
+  },
+): ResolvedUploadLimit {
+  if (
+    params.uploadLimitValue === undefined &&
+    params.uploadLimitUnit === undefined &&
+    params.uploadLimitKiB === undefined
+  ) {
+    if (isGDrive) {
+      return {
+        uploadLimitKiB: DEFAULT_GDRIVE_UPLOAD_LIMIT.kib,
+        uploadLimitValue: DEFAULT_GDRIVE_UPLOAD_LIMIT.value,
+        uploadLimitUnit: DEFAULT_GDRIVE_UPLOAD_LIMIT.unit,
+      };
+    }
+    return {
+      uploadLimitKiB: 0,
+      uploadLimitValue: 0,
+      uploadLimitUnit: "KiB",
+    };
+  }
+  if (params.uploadLimitValue !== undefined && params.uploadLimitUnit !== undefined) {
+    return {
+      uploadLimitValue: params.uploadLimitValue,
+      uploadLimitUnit: params.uploadLimitUnit,
+      uploadLimitKiB:
+        params.uploadLimitKiB ??
+        convertUploadLimitToKiB(params.uploadLimitValue, params.uploadLimitUnit),
+    };
+  }
+  const kib = params.uploadLimitKiB ?? 0;
+  return {
+    uploadLimitKiB: kib,
+    uploadLimitValue: params.uploadLimitValue ?? kib,
+    uploadLimitUnit: params.uploadLimitUnit ?? "KiB",
+  };
+}
+
 function buildTarget(params: {
   profileId: string;
   id: string;
@@ -491,8 +777,11 @@ function buildTarget(params: {
   selection?: SelectionConfig;
   retention?: RetentionConfig;
   uploadLimitKiB?: number;
+  uploadLimitValue?: number;
+  uploadLimitUnit?: UploadLimitUnit;
 }): TargetConfig {
   const isGDrive = params.type === "gdrive";
+  const uploadLimit = resolveTargetUploadLimit(isGDrive, params);
   const target: TargetConfig = {
     id: params.id,
     type: params.type,
@@ -526,7 +815,9 @@ function buildTarget(params: {
       autoUnlockStaleMinutes: 30,
       retryMaxAttempts: isGDrive ? 5 : 4,
       retryInitialDelaySec: isGDrive ? 10 : 5,
-      uploadLimitKiB: params.uploadLimitKiB ?? 0,
+      uploadLimitKiB: uploadLimit.uploadLimitKiB,
+      uploadLimitValue: uploadLimit.uploadLimitValue,
+      uploadLimitUnit: uploadLimit.uploadLimitUnit,
     },
   };
   if (!params.primary) {
@@ -552,7 +843,6 @@ export function createSecondaryTarget(
     id,
     type,
     primary: false,
-    uploadLimitKiB: type === "gdrive" ? 4096 : 0,
     options:
       type === "gdrive"
         ? {

@@ -14,6 +14,12 @@ function requireTarget<T>(val: T | undefined, label: string): T {
   return val;
 }
 
+function selectOption(ariaLabel: string, optionLabel: string | RegExp) {
+  const trigger = screen.getByRole("combobox", { name: ariaLabel });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+}
+
 describe("TargetEditor per-destination customization & progressive disclosure", () => {
   it("allows editing target folders, exclusion patterns, and schedule independently when inheritance is disabled", () => {
     // Arrange
@@ -71,7 +77,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(screen.getByText(/基本の保存先と同期中です/)).toBeTruthy();
   });
 
-  it("reveals mount check path, force-include patterns, and upload cap inside Advanced settings collapsible", () => {
+  it("reveals mount check path, force-include patterns, and write speed limit with unit selector inside Advanced settings", () => {
     // Arrange
     const profile = createDefaultProfile(
       "work",
@@ -83,18 +89,104 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
 
     render(<TargetEditor target={local} primary={local} lang="ja" onChange={() => {}} />);
 
-    // Assert collapsed initially
+    // Assert
     const advTrigger = screen.getByRole("button", { name: /高度な設定/ });
     expect(advTrigger.getAttribute("aria-expanded")).toBe("false");
 
     // Act
     fireEvent.click(advTrigger);
 
-    // Assert expanded
+    // Assert
     expect(advTrigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("接続確認パス（任意）")).toBeTruthy();
     expect(screen.getByLabelText("local 強制対象パターン")).toBeTruthy();
-    expect(screen.getByText(/通信速度上限/)).toBeTruthy();
+    expect(screen.getByText("書き込み速度上限（0 で無制限）")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "書き込み速度の単位" })).toBeTruthy();
+  });
+
+  it("synchronizes write speed limit value, unit, and KiB/s conversion and shows effective limit hint for Mbps/kbps", () => {
+    // Arrange
+    const gdrive = createSecondaryTarget("work", "gdrive", []);
+    const onChange = vi.fn();
+    render(<TargetEditor target={gdrive} lang="ja" onChange={onChange} />);
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: /高度な設定/ }));
+
+    // Assert
+    expect(screen.getByText("実効上限: 約 1,220 KiB/s")).toBeTruthy();
+
+    // Act
+    const limitInput = screen.getByLabelText("書き込み速度上限");
+    fireEvent.change(limitInput, { target: { value: "20" } });
+
+    // Assert
+    const afterValueChange = onChange.mock.calls[0]?.[0];
+    expect(afterValueChange?.recovery.uploadLimitValue).toBe(20);
+    expect(afterValueChange?.recovery.uploadLimitUnit).toBe("Mbps");
+    expect(afterValueChange?.recovery.uploadLimitKiB).toBe(2441);
+
+    // Act
+    selectOption("書き込み速度の単位", "MiB");
+
+    // Assert
+    const afterUnitChange = onChange.mock.calls[1]?.[0];
+    expect(afterUnitChange?.recovery.uploadLimitValue).toBe(10);
+    expect(afterUnitChange?.recovery.uploadLimitUnit).toBe("MiB");
+    expect(afterUnitChange?.recovery.uploadLimitKiB).toBe(10_240);
+  });
+
+  it("supports hourly minute, daily HH:MM, and weekly weekday + HH:MM schedule editing", () => {
+    // Arrange
+    const profile = createDefaultProfile(
+      "work",
+      "Work",
+      ["/home/user/Documents"],
+      "/var/backups/kura/work",
+    );
+    const local = requireTarget(profile.targets[0], "local");
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <TargetEditor target={local} primary={local} lang="ja" onChange={onChange} />,
+    );
+
+    // Act
+    selectOption("実行する分", "15");
+
+    // Assert
+    expect(onChange.mock.calls[0]?.[0]?.schedule).toBe("*-*-* *:15:00");
+
+    // Act
+    selectOption("local バックアップのタイミング", "毎日");
+
+    // Assert
+    const dailyTarget = onChange.mock.calls[1]?.[0];
+    expect(dailyTarget?.schedule).toBe("*-*-* 03:00:00");
+
+    // Act
+    rerender(
+      <TargetEditor target={dailyTarget} primary={dailyTarget} lang="ja" onChange={onChange} />,
+    );
+    selectOption("実行する時", "05");
+
+    // Assert
+    expect(onChange.mock.calls[2]?.[0]?.schedule).toBe("*-*-* 05:00:00");
+
+    // Act
+    selectOption("local バックアップのタイミング", "毎週");
+    const weeklyTarget = onChange.mock.calls[3]?.[0];
+
+    // Assert
+    expect(weeklyTarget?.schedule).toBe("Mon *-*-* 03:00:00");
+
+    // Act
+    rerender(
+      <TargetEditor target={weeklyTarget} primary={weeklyTarget} lang="ja" onChange={onChange} />,
+    );
+    selectOption("実行する曜日", "日曜");
+
+    // Assert
+    expect(onChange.mock.calls[4]?.[0]?.schedule).toBe("Sun *-*-* 03:00:00");
   });
 
   it("detects local destination overlapping a source folder", () => {

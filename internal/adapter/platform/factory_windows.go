@@ -82,28 +82,47 @@ type winTaskScheduler struct{}
 
 func (s *winTaskScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) error {
 	schtasks := systemExecutablePath("schtasks.exe")
+	desired := make(map[string]struct{}, len(jobs))
 	for _, job := range jobs {
 		if len(job.Command) == 0 {
 			return fmt.Errorf("empty command for scheduled job %q", job.ID)
 		}
-		quoted := make([]string, len(job.Command))
-		for i, arg := range job.Command {
+		for _, arg := range job.Command {
 			if hasControlOrNewline(arg) {
 				return fmt.Errorf("control character in scheduled command argument")
 			}
-			quoted[i] = windows.EscapeArg(arg)
 		}
 		taskName := `\Kura\` + sanitizeKey(job.ID)
-		schedule := "HOURLY"
-		if strings.EqualFold(job.OnCalendar, "daily") {
-			schedule = "DAILY"
-		}
-		cmdLine := strings.Join(quoted, " ")
-		if err := exec.CommandContext(ctx, schtasks, "/Create", "/F", "/TN", taskName, "/SC", schedule, "/TR", cmdLine).Run(); err != nil {
+		desired[strings.ToLower(taskName)] = struct{}{}
+		if err := registerWindowsTaskXML(ctx, schtasks, taskName, RenderWindowsTaskXML(job)); err != nil {
 			return err
 		}
 	}
+	if out, err := exec.CommandContext(ctx, schtasks, "/Query", "/FO", "CSV", "/NH").Output(); err == nil {
+		for _, existing := range parseSchtasksKuraNames(string(out)) {
+			if _, ok := desired[strings.ToLower(existing)]; !ok {
+				_ = exec.CommandContext(ctx, schtasks, "/Delete", "/F", "/TN", existing).Run()
+			}
+		}
+	}
 	return nil
+}
+
+func registerWindowsTaskXML(ctx context.Context, schtasks, taskName, xmlContent string) error {
+	tmp, err := os.CreateTemp("", "kura-task-*.xml")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := tmp.WriteString(xmlContent); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, schtasks, "/Create", "/F", "/TN", taskName, "/XML", tmpPath).Run()
 }
 
 func (s *winTaskScheduler) Status(ctx context.Context, jobID string) (domain.ScheduleStatus, error) {

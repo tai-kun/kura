@@ -6,10 +6,12 @@ package platform
 
 import (
 	"context"
+	"encoding/xml"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -157,5 +159,310 @@ func TestRenderSystemdUnits_EscapesPercentAndRejectsNewlines(t *testing.T) {
 	}
 	if errInject == nil {
 		t.Fatalf("expected error for newline injection in OnCalendar")
+	}
+}
+
+func TestRenderLaunchdPlist_StructuredAndFallback(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		name     string
+		calendar string
+		want     []string
+		notWant  []string
+	}{
+		{
+			name:     "hourly with minute",
+			calendar: "*-*-* *:15:00",
+			want:     []string{"<key>StartCalendarInterval</key>", "<key>Minute</key>", "<integer>15</integer>"},
+			notWant:  []string{"<key>StartInterval</key>", "<key>Hour</key>"},
+		},
+		{
+			name:     "daily with time",
+			calendar: "daily 03:30",
+			want:     []string{"<key>StartCalendarInterval</key>", "<key>Hour</key>", "<integer>3</integer>", "<key>Minute</key>", "<integer>30</integer>"},
+			notWant:  []string{"<key>StartInterval</key>", "<key>Weekday</key>"},
+		},
+		{
+			name:     "weekly",
+			calendar: "Sun *-*-* 03:00:00",
+			want:     []string{"<key>StartCalendarInterval</key>", "<key>Weekday</key>", "<integer>0</integer>", "<key>Hour</key>", "<integer>3</integer>", "<key>Minute</key>", "<integer>0</integer>"},
+			notWant:  []string{"<key>StartInterval</key>"},
+		},
+		{
+			name:     "monthly",
+			calendar: "*-*-15 04:30:00",
+			want:     []string{"<key>StartCalendarInterval</key>", "<key>Day</key>", "<integer>15</integer>", "<key>Hour</key>", "<integer>4</integer>", "<key>Minute</key>", "<integer>30</integer>"},
+			notWant:  []string{"<key>StartInterval</key>"},
+		},
+		{
+			name:     "custom expression falls back to StartInterval",
+			calendar: "Mon..Fri *-*-* 09:00:00",
+			want:     []string{"<key>StartInterval</key>", "<integer>3600</integer>"},
+			notWant:  []string{"<key>StartCalendarInterval</key>"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := domain.ScheduleJob{
+				ID:         "backup-work-local",
+				OnCalendar: tc.calendar,
+				Command:    []string{"/Applications/Kura.app/Contents/MacOS/kura", "run", "--profile", "work&1"},
+				Persistent: true,
+			}
+
+			// Act
+			plist := RenderLaunchdPlist("app.kura.backup.work", job)
+
+			// Assert
+			var parsed any
+			if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
+				t.Fatalf("rendered plist is not valid XML: %v\n%s", err, plist)
+			}
+			if !strings.Contains(plist, "<string>work&amp;1</string>") {
+				t.Fatalf("expected XML-escaped argument, got:\n%s", plist)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(plist, w) {
+					t.Fatalf("expected plist to contain %q, got:\n%s", w, plist)
+				}
+			}
+			for _, nw := range tc.notWant {
+				if strings.Contains(plist, nw) {
+					t.Fatalf("expected plist not to contain %q, got:\n%s", nw, plist)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderWindowsTaskXML_AllSchedulesAndEscaping(t *testing.T) {
+	// Arrange
+	now := time.Date(2026, 12, 7, 14, 20, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		calendar string
+		want     []string
+		order    []string
+	}{
+		{
+			name:     "hourly",
+			calendar: "*-*-* *:15:00",
+			want:     []string{"<CalendarTrigger>", "<Interval>PT1H</Interval>", "<Duration>P1D</Duration>", "<StartBoundary>2026-12-07T15:15:00</StartBoundary>", "<StartWhenAvailable>true</StartWhenAvailable>"},
+			order:    []string{"<Enabled>true</Enabled>", "<StartBoundary>", "<Repetition>", "<ScheduleByDay>"},
+		},
+		{
+			name:     "daily",
+			calendar: "daily 03:30",
+			want:     []string{"<CalendarTrigger>", "<StartBoundary>2026-12-08T03:30:00</StartBoundary>", "<ScheduleByDay>", "<DaysInterval>1</DaysInterval>", "<StartWhenAvailable>true</StartWhenAvailable>"},
+			order:    []string{"<Enabled>true</Enabled>", "<StartBoundary>", "<ScheduleByDay>"},
+		},
+		{
+			name:     "weekly",
+			calendar: "Sun *-*-* 03:00:00",
+			want:     []string{"<CalendarTrigger>", "<StartBoundary>2026-12-13T03:00:00</StartBoundary>", "<ScheduleByWeek>", "<Sunday />", "<WeeksInterval>1</WeeksInterval>"},
+			order:    []string{"<Enabled>true</Enabled>", "<StartBoundary>", "<ScheduleByWeek>"},
+		},
+		{
+			name:     "monthly",
+			calendar: "*-*-15 04:30:00",
+			want:     []string{"<CalendarTrigger>", "<StartBoundary>2026-12-15T04:30:00</StartBoundary>", "<ScheduleByMonth>", "<Day>15</Day>", "<January />", "<December />"},
+			order:    []string{"<Enabled>true</Enabled>", "<StartBoundary>", "<ScheduleByMonth>"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := domain.ScheduleJob{
+				ID:         "backup-work-local",
+				OnCalendar: tc.calendar,
+				Command:    []string{`C:\Program Files\Kura\kura.exe`, "run", "--profile", "work&<1>", "--note", "my backup"},
+				Persistent: true,
+			}
+
+			// Act
+			doc := RenderWindowsTaskXMLAt(job, now)
+
+			// Assert
+			var parsed any
+			if err := xml.Unmarshal([]byte(doc), &parsed); err != nil {
+				t.Fatalf("rendered Windows Task XML is not valid XML: %v\n%s", err, doc)
+			}
+			if !strings.Contains(doc, "work&amp;&lt;1&gt;") {
+				t.Fatalf("expected XML-escaped arguments, got:\n%s", doc)
+			}
+			if !strings.Contains(doc, `&#34;my backup&#34;`) {
+				t.Fatalf("expected quoted spaced argument in XML, got:\n%s", doc)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(doc, w) {
+					t.Fatalf("expected Windows Task XML to contain %q, got:\n%s", w, doc)
+				}
+			}
+			prevIdx := -1
+			for _, elem := range tc.order {
+				idx := strings.Index(doc, elem)
+				if idx <= prevIdx {
+					t.Fatalf("expected element %q after index %d in CalendarTrigger sequence, got %d\n%s", elem, prevIdx, idx, doc)
+				}
+				prevIdx = idx
+			}
+		})
+	}
+}
+
+func TestRenderSystemdTimer_NormalizesStructuredSchedules(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "daily 03:30", want: "OnCalendar=*-*-* 03:30:00"},
+		{raw: "weekly Sun 03:00", want: "OnCalendar=Sun *-*-* 03:00:00"},
+		{raw: "*-*-* *:15", want: "OnCalendar=*-*-* *:15:00"},
+		{raw: "hourly", want: "OnCalendar=hourly"},
+		{raw: "Mon..Fri *-*-* 09:00:00", want: "OnCalendar=Mon..Fri *-*-* 09:00:00"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			// Act
+			tmr, err := renderSystemdTimer(domain.ScheduleJob{ID: "job1", OnCalendar: tc.raw, Persistent: true})
+
+			// Assert
+			if err != nil {
+				t.Fatalf("renderSystemdTimer(%q): %v", tc.raw, err)
+			}
+			if !strings.Contains(tmr, tc.want) {
+				t.Fatalf("expected %q in timer unit, got:\n%s", tc.want, tmr)
+			}
+		})
+	}
+}
+
+func TestSystemdScheduler_SyncStampLifecycleAndSafety(t *testing.T) {
+	// Arrange
+	tmp := t.TempDir()
+	unitDir := filepath.Join(tmp, "units")
+	stampDir := filepath.Join(tmp, "stamps")
+	logFile := filepath.Join(tmp, "systemctl.log")
+	stateFile := filepath.Join(tmp, "systemctl.state")
+	stubBin := filepath.Join(tmp, "systemctl")
+
+	script := "#!/bin/sh\n" +
+		"echo \"$*\" >> " + logFile + "\n" +
+		"if [ \"$2\" = \"is-enabled\" ]; then\n" +
+		"  unit=\"$4\"\n" +
+		"  if [ -f " + stateFile + " ]; then\n" +
+		"    line=$(grep \"^${unit}=\" " + stateFile + " | tail -n 1)\n" +
+		"    val=${line#*=}\n" +
+		"    if [ \"$val\" = \"error\" ]; then exit 1; fi\n" +
+		"    if [ -n \"$val\" ]; then echo \"$val\"; [ \"$val\" = \"enabled\" ] || [ \"$val\" = \"enabled-runtime\" ]; exit $?; fi\n" +
+		"  fi\n" +
+		"  echo disabled\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(stubBin, []byte(script), 0o700); err != nil {
+		t.Fatalf("write stub systemctl: %v", err)
+	}
+
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	sched := &systemdScheduler{
+		unitDir:       unitDir,
+		timerStampDir: stampDir,
+		nowFn:         func() time.Time { return now },
+		systemctlBin:  stubBin,
+	}
+
+	localJob := domain.ScheduleJob{ID: "backup-work-local", OnCalendar: "hourly", Command: []string{"/usr/bin/kura", "run"}, Persistent: true}
+	gdriveJob := domain.ScheduleJob{ID: "backup-work-gdrive", OnCalendar: "daily 03:30", Command: []string{"/usr/bin/kura", "run"}, Persistent: true}
+
+	// Act 1: initial creation seeds stamp before enable --now
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{localJob}); err != nil {
+		t.Fatalf("initial Sync: %v", err)
+	}
+	localStamp := filepath.Join(stampDir, "stamp-kura-backup-work-local.timer")
+	info1, err := os.Stat(localStamp)
+	if err != nil {
+		t.Fatalf("expected initial stamp file created: %v", err)
+	}
+	if !info1.ModTime().Equal(now) {
+		t.Fatalf("expected stamp mtime %v, got %v", now, info1.ModTime())
+	}
+
+	// Act 2: mark local timer enabled-runtime and add gdrive timer; local stamp must not be overwritten and local timer not restarted
+	if err := os.WriteFile(stateFile, []byte("kura-backup-work-local.timer=enabled-runtime\n"), 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	_ = os.WriteFile(logFile, nil, 0o600)
+	now2 := now.Add(2 * time.Hour)
+	now = now2
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{localJob, gdriveJob}); err != nil {
+		t.Fatalf("second Sync: %v", err)
+	}
+	info2, err := os.Stat(localStamp)
+	if err != nil || !info2.ModTime().Equal(info1.ModTime()) {
+		t.Fatalf("expected existing enabled-runtime stamp preserved, got mtime=%v err=%v", info2.ModTime(), err)
+	}
+	gdriveStamp := filepath.Join(stampDir, "stamp-kura-backup-work-gdrive.timer")
+	gInfo, err := os.Stat(gdriveStamp)
+	if err != nil || !gInfo.ModTime().Equal(now2) {
+		t.Fatalf("expected new gdrive stamp seeded at %v, got mtime=%v err=%v", now2, gInfo.ModTime(), err)
+	}
+	log2, _ := os.ReadFile(logFile)
+	if strings.Contains(string(log2), "restart -- kura-backup-work-local.timer") || strings.Contains(string(log2), "enable --now -- kura-backup-work-local.timer") {
+		t.Fatalf("expected unchanged enabled-runtime local timer not restarted/re-enabled, log:\n%s", string(log2))
+	}
+
+	// Act 3: transient is-enabled error must not overwrite existing stamp
+	if err := os.WriteFile(stateFile, []byte("kura-backup-work-local.timer=error\nkura-backup-work-gdrive.timer=enabled\n"), 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	now = now.Add(3 * time.Hour)
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{localJob, gdriveJob}); err != nil {
+		t.Fatalf("third Sync: %v", err)
+	}
+	info3, err := os.Stat(localStamp)
+	if err != nil || !info3.ModTime().Equal(info1.ModTime()) {
+		t.Fatalf("expected transient is-enabled error not to overwrite existing stamp, got %v", info3.ModTime())
+	}
+
+	// Act 4: removing gdrive job deletes its stamp; re-enabling later re-seeds it
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{localJob}); err != nil {
+		t.Fatalf("fourth Sync: %v", err)
+	}
+	if _, err := os.Stat(gdriveStamp); !os.IsNotExist(err) {
+		t.Fatalf("expected removed timer stamp deleted, got err=%v", err)
+	}
+
+	// Act 5: explicitly disabled timer re-seeds stamp on re-enable
+	if err := os.WriteFile(stateFile, []byte("kura-backup-work-local.timer=disabled\n"), 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	now5 := now.Add(time.Hour)
+	now = now5
+	if err := sched.Sync(context.Background(), []domain.ScheduleJob{localJob}); err != nil {
+		t.Fatalf("fifth Sync: %v", err)
+	}
+	info5, err := os.Stat(localStamp)
+	if err != nil || !info5.ModTime().Equal(now5) {
+		t.Fatalf("expected disabled->enabled timer to re-seed stamp at %v, got %v err=%v", now5, info5.ModTime(), err)
+	}
+}
+
+func TestParseSchtasksKuraNames_FiltersOnlyKuraTasks(t *testing.T) {
+	// Arrange
+	csvOut := `"\Kura\backup-work-local","2026/12/07 03:00:00","Ready"
+"\Microsoft\Windows\UpdateOrchestrator\Schedule Scan","N/A","Ready"
+"\kura\prune-work-local","2026/12/13 03:00:00","Ready"
+`
+
+	// Act
+	names := parseSchtasksKuraNames(csvOut)
+
+	// Assert
+	if len(names) != 2 || names[0] != `\Kura\backup-work-local` || names[1] != `\kura\prune-work-local` {
+		t.Fatalf("unexpected parsed Kura task names: %v", names)
 	}
 }

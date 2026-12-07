@@ -57,10 +57,12 @@ func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		label := "app.kura.backup." + sanitizeKey(job.ID)
 		plistPath := filepath.Join(s.agentsDir, label+".plist")
 		desired[label+".plist"] = struct{}{}
-		content, err := renderLaunchdPlist(label, job)
-		if err != nil {
-			return err
+		for _, a := range job.Command {
+			if hasControlOrNewline(a) {
+				return fmt.Errorf("control character in launchd argument")
+			}
 		}
+		content := RenderLaunchdPlist(label, job)
 		if err := os.WriteFile(plistPath, []byte(content), 0o600); err != nil {
 			return err
 		}
@@ -86,44 +88,6 @@ func (s *launchdScheduler) Status(ctx context.Context, jobID string) (domain.Sch
 	label := "app.kura.backup." + sanitizeKey(jobID)
 	err := exec.CommandContext(ctx, darwinLaunchctlBin, "list", "--", label).Run()
 	return domain.ScheduleStatus{Enabled: err == nil}, nil
-}
-
-func renderLaunchdPlist(label string, job domain.ScheduleJob) (string, error) {
-	escapedLabel, err := escapeXMLText(label)
-	if err != nil {
-		return "", err
-	}
-	var args strings.Builder
-	for _, a := range job.Command {
-		if hasControlOrNewline(a) {
-			return "", fmt.Errorf("control character in launchd argument")
-		}
-		escaped, err := escapeXMLText(a)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&args, "    <string>%s</string>\n", escaped)
-	}
-	interval := 3600
-	if strings.EqualFold(job.OnCalendar, "daily") {
-		interval = 86400
-	}
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>%s</string>
-  <key>ProgramArguments</key>
-  <array>
-%s  </array>
-  <key>StartInterval</key>
-  <integer>%d</integer>
-  <key>RunAtLoad</key>
-  <false/>
-</dict>
-</plist>
-`, escapedLabel, args.String(), interval), nil
 }
 
 var keychainKeyRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$`)

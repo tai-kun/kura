@@ -80,14 +80,18 @@ export function formatSchedule(raw: string | undefined, lang: Language): string 
     return isJa ? "月次" : "Monthly";
   }
 
-  // "daily 03:00" or "*-*-* 03:00:00"
+  const hourlyMinuteMatch = /^\*-\*-\*\s+\*:(\d{2})(?::\d{2})?$/i.exec(value);
+  if (hourlyMinuteMatch?.[1]) {
+    const minute = hourlyMinuteMatch[1];
+    return isJa ? `毎時（${minute}分）` : `Hourly (:${minute})`;
+  }
+
   const dailyMatch = /^(?:daily\s+|(?:\*-\*-\*\s+))(\d{1,2}:\d{2})(?::\d{2})?$/i.exec(value);
   if (dailyMatch?.[1]) {
     const time = dailyMatch[1];
     return isJa ? `日次（${time}）` : `Daily (${time})`;
   }
 
-  // "weekly sun 02:30" or "Sun *-*-* 02:30:00"
   const weeklyMatch =
     /^(?:weekly\s+)?(sun|mon|tue|wed|thu|fri|sat)(?:\s+\*-\*-\*)?\s+(\d{1,2}:\d{2})(?::\d{2})?$/i.exec(
       value,
@@ -99,7 +103,6 @@ export function formatSchedule(raw: string | undefined, lang: Language): string 
     return isJa ? `週次（${dayLabel} ${time}）` : `Weekly (${dayLabel} ${time})`;
   }
 
-  // "*-*-01 04:00:00"
   const monthlyMatch = /^\*-\*-(\d{2})\s+(\d{1,2}:\d{2})(?::\d{2})?$/i.exec(value);
   if (monthlyMatch?.[1] && monthlyMatch[2]) {
     const dayNum = Number.parseInt(monthlyMatch[1], 10);

@@ -532,3 +532,43 @@ func TestProperty_StatefulBusinessRules_ProfileAndRunRecordInvariants(t *testing
 		t.Fatalf("vacuous run record invariant test: valid=%d invalid=%d", validRunCount, invalidRunCount)
 	}
 }
+
+func TestProperty_UploadLimitConversionAndInvariants(t *testing.T) {
+	// Arrange
+	rng := rand.New(rand.NewPCG(505, 606))
+	units := []UploadLimitUnit{"", UploadLimitUnitKbps, UploadLimitUnitMbps, UploadLimitUnitKiB, UploadLimitUnitMiB, UploadLimitUnit("mbps")}
+	validCount, invalidCount := 0, 0
+
+	// Act
+	for range 400 {
+		val := rng.IntN(200_000) - 10
+		unit := units[rng.IntN(len(units))]
+		kib := ConvertUploadLimitToKiB(val, unit)
+		if kib < 0 || kib > MaxUploadLimitKiB {
+			t.Fatalf("ConvertUploadLimitToKiB(%d, %q) out of bounds: %d", val, unit, kib)
+		}
+
+		rec := RecoveryConfig{
+			UploadLimitValue: val,
+			UploadLimitUnit:  unit,
+			UploadLimitKiB:   kib,
+		}
+		if rng.IntN(10) == 0 {
+			rec.UploadLimitKiB = MaxUploadLimitKiB + 1
+		}
+		err := checkRecoveryBounds(rec)
+		if err != nil {
+			invalidCount++
+			continue
+		}
+		validCount++
+		if rec.UploadLimitValue < 0 || rec.UploadLimitKiB < 0 || rec.UploadLimitKiB > MaxUploadLimitKiB || !IsValidUploadLimitUnit(rec.UploadLimitUnit) {
+			t.Fatalf("checkRecoveryBounds accepted invalid recovery config: %+v", rec)
+		}
+	}
+
+	// Assert
+	if validCount == 0 || invalidCount == 0 {
+		t.Fatalf("vacuous upload limit invariant test: valid=%d invalid=%d", validCount, invalidCount)
+	}
+}

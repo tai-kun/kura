@@ -38,29 +38,56 @@ func TestBackupUseCase_IdempotencyKeyPreventsDuplicateExecution(t *testing.T) {
 	}
 }
 
-func TestBackupUseCase_CircuitBreakerOpensAfterThreeTransientFailures(t *testing.T) {
-	// Arrange
+func TestBackupUseCase_CircuitBreakerAllowsInRunRetriesAndOpensAcrossRuns(t *testing.T) {
+	// Arrange: within a single run, 4 transient errors followed by success should not be blocked by the breaker
 	transient := domain.NewCodedError(domain.ErrCodeEngineTransient, map[string]any{"detail": "503"})
-	eng := &mockEngine{
-		backupErrs: []error{transient, transient, transient, nil},
+	cfg := makeTestConfig(t.TempDir())
+	cfg.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 5
+	engRecover := &mockEngine{
+		backupErrs: []error{transient, transient, transient, transient, nil},
 	}
-	uc := NewBackupUseCase(BackupDeps{
-		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
+	ucRecover := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
 		History:     &memHistoryStore{},
 		Registry:    stubRegistry{provider: stubProvider{}},
-		Engine:      eng,
+		Engine:      engRecover,
 	})
-	uc.sleepFn = func(context.Context, time.Duration) error { return nil }
+	ucRecover.sleepFn = func(context.Context, time.Duration) error { return nil }
 
-	// Act: 4th attempt should be short-circuited by open circuit breaker without invoking engine again
-	_, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	// Act
+	rec, recoverErr := ucRecover.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
 
 	// Assert
-	if domain.ErrorCode(err) != domain.ErrCodeEngineTransient {
-		t.Fatalf("expected transient/circuit-open error, got %v", err)
+	if recoverErr != nil || rec.Status != domain.RunStatusSuccess || engRecover.backupCalls != 5 {
+		t.Fatalf("expected 5th attempt inside single run to succeed, got status=%s calls=%d err=%v", rec.Status, engRecover.backupCalls, recoverErr)
 	}
-	if eng.backupCalls != 3 {
-		t.Fatalf("expected circuit breaker to open after 3 failures, got %d calls", eng.backupCalls)
+
+	// Arrange: 3 consecutive failed runs should open the circuit breaker before the 4th run invokes the engine
+	cfgOneAttempt := makeTestConfig(t.TempDir())
+	cfgOneAttempt.Profiles[0].Targets[0].Recovery.RetryMaxAttempts = 1
+	engFail := &mockEngine{
+		backupErrs: []error{transient, transient, transient, nil},
+	}
+	ucFail := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfgOneAttempt},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      engFail,
+	})
+	ucFail.sleepFn = func(context.Context, time.Duration) error { return nil }
+
+	// Act
+	for range 3 {
+		_, _ = ucFail.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	}
+	_, fourthErr := ucFail.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if domain.ErrorCode(fourthErr) != domain.ErrCodeEngineTransient {
+		t.Fatalf("expected transient/circuit-open error on 4th run, got %v", fourthErr)
+	}
+	if engFail.backupCalls != 3 {
+		t.Fatalf("expected 4th run short-circuited without invoking engine, got %d calls", engFail.backupCalls)
 	}
 }
 

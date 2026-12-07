@@ -4,15 +4,25 @@ export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
 export type TargetMode = "read_write" | "restore_only";
 export type RunStatus = "running" | "success" | "warning" | "failed" | "canceled" | "skipped";
 export type NotificationSeverity = "info" | "success" | "warning" | "error";
+export type UploadLimitUnit = "kbps" | "Mbps" | "KiB" | "MiB";
 
 export interface NotificationItem {
   id: string;
   title: string;
   description?: string;
+  detail?: string;
+  errorCode?: string;
   severity: NotificationSeverity;
   createdAt: string;
   read: boolean;
 }
+
+export interface DiagnosticsReadState {
+  lastSeenRunAt: string | null;
+  lastSeenRunIds: Array<string>;
+  seenHealthIssueKey: string | null;
+}
+
 export type ServiceKey = "profiles" | "runs" | "health" | "presets" | "mounts" | "update";
 
 export interface SelectionConfig {
@@ -44,6 +54,8 @@ export interface RecoveryConfig {
   retryMaxAttempts: number;
   retryInitialDelaySec: number;
   uploadLimitKiB: number;
+  uploadLimitValue?: number;
+  uploadLimitUnit?: UploadLimitUnit;
 }
 
 export interface TargetConfig {

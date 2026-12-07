@@ -3,6 +3,7 @@ package wailsapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -140,5 +141,38 @@ func TestProfileServiceSaveAndListProfileRoundTrip(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Name != "大切なファイル" {
 		t.Fatalf("unexpected persisted profiles: %+v", list)
+	}
+}
+
+func TestMarshalWailsErrorSerializesPlainAndRedactsSecrets(t *testing.T) {
+	// Arrange
+	plainErr := errors.New("rclone failed: client_secret=topSecret123 ya29.oauthLeak")
+	codedErr := domain.WrapCodedError(domain.ErrCodeEngineFailed, errors.New("cause token=1//refreshLeak"), map[string]any{
+		"detail": "stderr Bearer ya29.codedLeak",
+	})
+
+	// Act
+	rawPlain := MarshalWailsError(plainErr)
+	rawCoded := MarshalWailsError(codedErr)
+
+	// Assert
+	var decodedPlain, decodedCoded struct {
+		Code   string         `json:"code"`
+		Params map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(rawPlain, &decodedPlain); err != nil {
+		t.Fatalf("unmarshal plain error: %v", err)
+	}
+	if decodedPlain.Code != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected error.engine.failed for plain error, got %q", decodedPlain.Code)
+	}
+	if detail, _ := decodedPlain.Params["detail"].(string); detail == "" || strings.Contains(detail, "topSecret123") || strings.Contains(detail, "ya29.oauthLeak") {
+		t.Fatalf("expected redacted detail for plain error, got %q", detail)
+	}
+	if err := json.Unmarshal(rawCoded, &decodedCoded); err != nil {
+		t.Fatalf("unmarshal coded error: %v", err)
+	}
+	if detail, _ := decodedCoded.Params["detail"].(string); strings.Contains(detail, "ya29.codedLeak") || !strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("expected redacted detail for coded error, got %q", detail)
 	}
 }

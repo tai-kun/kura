@@ -8,10 +8,11 @@ import {
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
   ActiveMount,
+  DiagnosticsReadState,
   EnvHealth,
+  Language,
   NotificationItem,
   NotificationSeverity,
-  Language,
   PresetFolder,
   Profile,
   Progress,
@@ -39,15 +40,25 @@ export interface KuraSnapshot {
   updateProgress: UpdateProgress | null;
   activeProgress: Record<string, Progress>;
   notifications: Array<NotificationItem>;
+  diagnosticsRead: DiagnosticsReadState;
   serviceErrors: Partial<Record<ServiceKey, string>>;
   lastSyncedAt: string | null;
+}
+
+export interface UnreadDiagnosticsSummary {
+  unreadFailedCount: number;
+  unreadWarningCount: number;
+  hasUnreadHealthIssue: boolean;
+  total: number;
 }
 
 const LEGACY_SWR_STORAGE_KEY = "kura:swr:v1";
 const THEME_STORAGE_KEY = "kura:theme:v1";
 const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
+export const DIAGNOSTICS_READ_STORAGE_KEY = "kura:diagnostics-read:v1";
 export const LOW_SEVERITY_HISTORY_TTL_MS = 5 * 60 * 1000;
 const MAX_NOTIFICATION_HISTORY = 50;
+const MAX_SEEN_RUN_IDS = 100;
 const TOAST_DURATION_MS: Record<NotificationSeverity, number> = {
   info: 4500,
   success: 4500,
@@ -66,6 +77,7 @@ let initialLoadPromise: Promise<void> | null = null;
 let revalidateInFlight: { promise: Promise<void>; includeCritical: boolean } | null = null;
 let revalidateInFlightCount = 0;
 let fetchSeq = 0;
+let diagnosticsTabActive = false;
 let snapshot: KuraSnapshot = createInitialSnapshot();
 
 function tryStorage(op: () => void): void {
@@ -136,6 +148,132 @@ function readStoredDefaultExclude(): Array<string> {
   return patterns;
 }
 
+function emptyDiagnosticsReadState(): DiagnosticsReadState {
+  return {
+    lastSeenRunAt: null,
+    lastSeenRunIds: [],
+    seenHealthIssueKey: null,
+  };
+}
+
+function readStoredDiagnosticsRead(): DiagnosticsReadState {
+  let state = emptyDiagnosticsReadState();
+  tryStorage(() => {
+    const raw = localStorage.getItem(DIAGNOSTICS_READ_STORAGE_KEY);
+    if (!raw) {
+      return;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return;
+    }
+    const lastSeenRunAt =
+      "lastSeenRunAt" in parsed &&
+      typeof parsed.lastSeenRunAt === "string" &&
+      parsed.lastSeenRunAt.trim().length > 0
+        ? parsed.lastSeenRunAt
+        : null;
+    const lastSeenRunIds =
+      "lastSeenRunIds" in parsed && Array.isArray(parsed.lastSeenRunIds)
+        ? parsed.lastSeenRunIds
+            .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+            .slice(0, MAX_SEEN_RUN_IDS)
+        : [];
+    const seenHealthIssueKey =
+      "seenHealthIssueKey" in parsed &&
+      typeof parsed.seenHealthIssueKey === "string" &&
+      parsed.seenHealthIssueKey.trim().length > 0
+        ? parsed.seenHealthIssueKey
+        : null;
+    state = { lastSeenRunAt, lastSeenRunIds, seenHealthIssueKey };
+  });
+  return state;
+}
+
+/** Builds a non-sensitive deterministic key identifying active environment health issues. */
+export function buildHealthIssueKey(health: EnvHealth | null): string | null {
+  if (!health || health.healthy) {
+    return null;
+  }
+  const issues: Array<string> = [];
+  if (!health.restic.available) {
+    issues.push("restic");
+  }
+  if (!health.rclone.available) {
+    issues.push("rclone");
+  }
+  if (health.fuse.supported && !health.fuse.available) {
+    issues.push("fuse");
+  }
+  if (!health.schedulerOk) {
+    issues.push("scheduler");
+  }
+  if (issues.length === 0) {
+    issues.push("unhealthy");
+  }
+  return issues.join(",");
+}
+
+/** Computes unread failed/warning run counts and unread environment health status. */
+export function computeUnreadDiagnostics(
+  runs: ReadonlyArray<RunRecord>,
+  health: EnvHealth | null,
+  readState: DiagnosticsReadState,
+): UnreadDiagnosticsSummary {
+  const seenIds = new Set(readState.lastSeenRunIds);
+  const lastSeenMs = readState.lastSeenRunAt ? Date.parse(readState.lastSeenRunAt) : Number.NaN;
+  const hasValidLastSeen = !Number.isNaN(lastSeenMs);
+
+  let unreadFailedCount = 0;
+  let unreadWarningCount = 0;
+
+  for (const run of runs) {
+    if (run.status !== "failed" && run.status !== "warning") {
+      continue;
+    }
+    if (seenIds.has(run.id)) {
+      continue;
+    }
+    const runAt = run.finishedAt ?? run.startedAt;
+    const runMs = Date.parse(runAt);
+    if (hasValidLastSeen && !Number.isNaN(runMs) && runMs < lastSeenMs) {
+      continue;
+    }
+    if (run.status === "failed") {
+      unreadFailedCount += 1;
+    } else {
+      unreadWarningCount += 1;
+    }
+  }
+
+  const healthIssueKey = buildHealthIssueKey(health);
+  const hasUnreadHealthIssue =
+    healthIssueKey !== null && healthIssueKey !== readState.seenHealthIssueKey;
+
+  return {
+    unreadFailedCount,
+    unreadWarningCount,
+    hasUnreadHealthIssue,
+    total: unreadFailedCount + unreadWarningCount + (hasUnreadHealthIssue ? 1 : 0),
+  };
+}
+
+function mergeActiveProgress(
+  prev: KuraSnapshot["activeProgress"],
+  serverList: ReadonlyArray<Progress>,
+): KuraSnapshot["activeProgress"] {
+  const merged: KuraSnapshot["activeProgress"] = {};
+  for (const [key, item] of Object.entries(prev)) {
+    if (item.runId.startsWith("pending:")) {
+      merged[key] = item;
+    }
+  }
+  for (const item of serverList) {
+    merged[`${item.profileId}:${item.targetId}`] = item;
+  }
+  return merged;
+}
+
 const toErrorMessage = (reason: unknown): string =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -160,6 +298,7 @@ function createInitialSnapshot(): KuraSnapshot {
     updateProgress: null,
     activeProgress: {},
     notifications: [],
+    diagnosticsRead: readStoredDiagnosticsRead(),
     serviceErrors: {},
     lastSyncedAt: null,
   };
@@ -187,10 +326,12 @@ function attachRuntimeEvents(): void {
       updateSnapshot((prev) => {
         const activeProgress = { ...prev.activeProgress };
         delete activeProgress[`${rec.profileId}:${rec.targetId}`];
+        const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500);
         return {
           ...prev,
           activeProgress,
-          runs: [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500),
+          runs: nextRuns,
+          diagnosticsRead: syncDiagnosticsReadIfActive(nextRuns, prev.health, prev.diagnosticsRead),
         };
       }),
     ),
@@ -274,9 +415,19 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
     kuraApi.restore.listMounts(),
     kuraApi.system.listGDriveRemotes(),
     includeCritical ? kuraApi.update.getStatus() : Promise.resolve(null),
+    kuraApi.backup.listActiveProgress(),
   ])
     .then(
-      ([profilesRes, runsRes, healthRes, presetsRes, mountsRes, gdriveRemotesRes, updateRes]) => {
+      ([
+        profilesRes,
+        runsRes,
+        healthRes,
+        presetsRes,
+        mountsRes,
+        gdriveRemotesRes,
+        updateRes,
+        activeProgressRes,
+      ]) => {
         revalidateInFlightCount = Math.max(0, revalidateInFlightCount - 1);
         if (seq !== fetchSeq) {
           updateSnapshot((prev) =>
@@ -302,6 +453,11 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
             ? [profilesRes, runsRes, healthRes, presetsRes, mountsRes, updateRes]
             : [runsRes, healthRes, presetsRes, mountsRes];
           const anyFulfilled = results.some((r) => r.status === "fulfilled");
+          const nextRuns =
+            runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
+              ? runsRes.value
+              : prev.runs;
+          const nextHealth = healthRes.status === "fulfilled" ? healthRes.value : prev.health;
           return {
             ...prev,
             initialized: includeCritical ? true : prev.initialized,
@@ -312,11 +468,14 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
               Array.isArray(profilesRes.value)
                 ? profilesRes.value
                 : prev.profiles,
-            runs:
-              runsRes.status === "fulfilled" && Array.isArray(runsRes.value)
-                ? runsRes.value
-                : prev.runs,
-            health: healthRes.status === "fulfilled" ? healthRes.value : prev.health,
+            runs: nextRuns,
+            health: nextHealth,
+            diagnosticsRead: reconcileDiagnosticsRead(
+              nextRuns,
+              nextHealth,
+              healthRes.status === "fulfilled",
+              prev.diagnosticsRead,
+            ),
             presetFolders:
               presetsRes.status === "fulfilled" &&
               Array.isArray(presetsRes.value) &&
@@ -335,6 +494,10 @@ function fetchAndMerge(includeCritical: boolean): Promise<void> {
               includeCritical && updateRes.status === "fulfilled" && updateRes.value !== null
                 ? updateRes.value
                 : prev.updateStatus,
+            activeProgress:
+              activeProgressRes.status === "fulfilled" && Array.isArray(activeProgressRes.value)
+                ? mergeActiveProgress(prev.activeProgress, activeProgressRes.value)
+                : prev.activeProgress,
             serviceErrors: nextErrors,
             lastSyncedAt: anyFulfilled ? new Date().toISOString() : prev.lastSyncedAt,
           };
@@ -391,6 +554,110 @@ export function refreshKuraData(): Promise<void> {
   return fetchAndMerge(true);
 }
 
+function buildNextDiagnosticsReadState(
+  runs: ReadonlyArray<RunRecord>,
+  health: EnvHealth | null,
+  prev: DiagnosticsReadState,
+): DiagnosticsReadState {
+  let latestMs = prev.lastSeenRunAt ? Date.parse(prev.lastSeenRunAt) : Number.NaN;
+  let latestIso = !Number.isNaN(latestMs) ? prev.lastSeenRunAt : null;
+
+  const flaggedRuns = runs.filter((run) => run.status === "failed" || run.status === "warning");
+
+  for (const run of flaggedRuns) {
+    const runAt = run.finishedAt ?? run.startedAt;
+    const ms = Date.parse(runAt);
+    if (!Number.isNaN(ms) && (Number.isNaN(latestMs) || ms > latestMs)) {
+      latestMs = ms;
+      latestIso = runAt;
+    }
+  }
+
+  const seenIdSet = new Set<string>();
+  if (latestIso !== null && latestIso === prev.lastSeenRunAt) {
+    for (const id of prev.lastSeenRunIds) {
+      seenIdSet.add(id);
+    }
+  }
+  for (const run of flaggedRuns) {
+    const runAt = run.finishedAt ?? run.startedAt;
+    const ms = Date.parse(runAt);
+    if (Number.isNaN(ms) || (!Number.isNaN(latestMs) && ms === latestMs)) {
+      seenIdSet.add(run.id);
+    }
+  }
+
+  return {
+    lastSeenRunAt: latestIso,
+    lastSeenRunIds: [...seenIdSet].slice(0, MAX_SEEN_RUN_IDS),
+    seenHealthIssueKey: buildHealthIssueKey(health),
+  };
+}
+
+function diagnosticsReadEqual(a: DiagnosticsReadState, b: DiagnosticsReadState): boolean {
+  return (
+    a.lastSeenRunAt === b.lastSeenRunAt &&
+    a.seenHealthIssueKey === b.seenHealthIssueKey &&
+    a.lastSeenRunIds.length === b.lastSeenRunIds.length &&
+    a.lastSeenRunIds.every((id, idx) => id === b.lastSeenRunIds[idx])
+  );
+}
+
+function syncDiagnosticsReadIfActive(
+  runs: ReadonlyArray<RunRecord>,
+  health: EnvHealth | null,
+  prev: DiagnosticsReadState,
+): DiagnosticsReadState {
+  if (!diagnosticsTabActive) {
+    return prev;
+  }
+  const nextState = buildNextDiagnosticsReadState(runs, health, prev);
+  if (diagnosticsReadEqual(prev, nextState)) {
+    return prev;
+  }
+  tryStorage(() => localStorage.setItem(DIAGNOSTICS_READ_STORAGE_KEY, JSON.stringify(nextState)));
+  return nextState;
+}
+
+function reconcileDiagnosticsRead(
+  runs: ReadonlyArray<RunRecord>,
+  health: EnvHealth | null,
+  healthFulfilled: boolean,
+  prev: DiagnosticsReadState,
+): DiagnosticsReadState {
+  if (diagnosticsTabActive) {
+    return syncDiagnosticsReadIfActive(runs, health, prev);
+  }
+  if (healthFulfilled && health?.healthy && prev.seenHealthIssueKey !== null) {
+    const nextState: DiagnosticsReadState = { ...prev, seenHealthIssueKey: null };
+    tryStorage(() => localStorage.setItem(DIAGNOSTICS_READ_STORAGE_KEY, JSON.stringify(nextState)));
+    return nextState;
+  }
+  return prev;
+}
+
+/** Marks current diagnostics warnings/failures and environment health issues as read. */
+export function markDiagnosticsRead(): void {
+  const nextState = buildNextDiagnosticsReadState(
+    snapshot.runs,
+    snapshot.health,
+    snapshot.diagnosticsRead,
+  );
+  if (diagnosticsReadEqual(snapshot.diagnosticsRead, nextState)) {
+    return;
+  }
+  tryStorage(() => localStorage.setItem(DIAGNOSTICS_READ_STORAGE_KEY, JSON.stringify(nextState)));
+  updateSnapshot((curr) => ({ ...curr, diagnosticsRead: nextState }));
+}
+
+/** Tracks whether the diagnostics tab is active so newly arriving events stay read. */
+export function setDiagnosticsTabActive(active: boolean): void {
+  diagnosticsTabActive = active;
+  if (active) {
+    markDiagnosticsRead();
+  }
+}
+
 function clearNotificationTimer(id: string): void {
   const timer = notificationTimers.get(id);
   if (timer !== undefined) {
@@ -409,6 +676,8 @@ function clearAllNotificationTimers(): void {
 export interface PushNotificationInput {
   title: string;
   description?: string;
+  detail?: string;
+  errorCode?: string;
   severity?: NotificationSeverity;
 }
 
@@ -419,6 +688,8 @@ export function pushNotification(
   const title = (typeof input === "string" ? input : input.title).trim();
   const description =
     typeof input === "string" ? undefined : input.description?.trim() || undefined;
+  const detail = typeof input === "string" ? undefined : input.detail?.trim() || undefined;
+  const errorCode = typeof input === "string" ? undefined : input.errorCode?.trim() || undefined;
   const severity: NotificationSeverity =
     (typeof input === "string" ? severityArg : input.severity) ?? "info";
   if (!title && !description) {
@@ -433,6 +704,12 @@ export function pushNotification(
     createdAt: new Date().toISOString(),
     read: false,
   };
+  if (detail) {
+    item.detail = detail;
+  }
+  if (errorCode) {
+    item.errorCode = errorCode;
+  }
 
   updateSnapshot((prev) => {
     const next = [item, ...prev.notifications];
@@ -444,9 +721,17 @@ export function pushNotification(
     return { ...prev, notifications: next.slice(0, MAX_NOTIFICATION_HISTORY) };
   });
 
+  const toastDescription =
+    item.description ??
+    (item.detail
+      ? snapshot.lang === "ja"
+        ? "詳細は通知センターで確認できます"
+        : "See details in Notification Center"
+      : undefined);
+
   const toastOpts = {
     id,
-    description: item.description,
+    description: toastDescription,
     duration: TOAST_DURATION_MS[severity],
     priority: severity === "error" ? ("assertive" as const) : ("polite" as const),
   };
@@ -587,10 +872,12 @@ export function resetKuraStoreForTest(): void {
   revalidateInFlight = null;
   revalidateInFlightCount = 0;
   fetchSeq += 1;
+  diagnosticsTabActive = false;
   tryStorage(() => {
     localStorage.removeItem(LEGACY_SWR_STORAGE_KEY);
     localStorage.removeItem(THEME_STORAGE_KEY);
     localStorage.removeItem(DEFAULT_EXCLUDE_STORAGE_KEY);
+    localStorage.removeItem(DIAGNOSTICS_READ_STORAGE_KEY);
   });
   applyThemeToDocument("system");
   resetFallbackApiForTest();

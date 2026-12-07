@@ -1,5 +1,7 @@
 package domain
 
+import "math"
+
 const CurrentConfigVersion = 1
 
 type TargetMode string
@@ -8,6 +10,65 @@ const (
 	TargetModeReadWrite   TargetMode = "read_write"
 	TargetModeRestoreOnly TargetMode = "restore_only"
 )
+
+// UploadLimitUnit identifies the user-selected unit for upload bandwidth limits.
+type UploadLimitUnit string
+
+const (
+	UploadLimitUnitKbps UploadLimitUnit = "kbps"
+	UploadLimitUnitMbps UploadLimitUnit = "Mbps"
+	UploadLimitUnitKiB  UploadLimitUnit = "KiB"
+	UploadLimitUnitMiB  UploadLimitUnit = "MiB"
+)
+
+const MaxUploadLimitKiB = 10_000_000
+
+// IsValidUploadLimitUnit reports whether unit is empty or one of the four supported upload limit units.
+func IsValidUploadLimitUnit(unit UploadLimitUnit) bool {
+	switch unit {
+	case "", UploadLimitUnitKbps, UploadLimitUnitMbps, UploadLimitUnitKiB, UploadLimitUnitMiB:
+		return true
+	default:
+		return false
+	}
+}
+
+// ConvertUploadLimitToKiB converts a bandwidth limit in the given unit to KiB/s, clamped to MaxUploadLimitKiB.
+func ConvertUploadLimitToKiB(value int, unit UploadLimitUnit) int {
+	if value <= 0 {
+		return 0
+	}
+	v := int64(value)
+	var kib int64
+	switch unit {
+	case UploadLimitUnitKbps:
+		if v > math.MaxInt64/125 {
+			return MaxUploadLimitKiB
+		}
+		kib = (v * 125) / 1024
+		if kib == 0 {
+			kib = 1
+		}
+	case UploadLimitUnitMbps:
+		if v > math.MaxInt64/125000 {
+			return MaxUploadLimitKiB
+		}
+		kib = (v * 125000) / 1024
+	case UploadLimitUnitKiB:
+		kib = v
+	case UploadLimitUnitMiB:
+		if v > math.MaxInt64/1024 {
+			return MaxUploadLimitKiB
+		}
+		kib = v * 1024
+	default:
+		return 0
+	}
+	if kib > MaxUploadLimitKiB {
+		return MaxUploadLimitKiB
+	}
+	return int(kib)
+}
 
 type AppConfig struct {
 	Version       int                 `toml:"version" json:"version"`
@@ -90,10 +151,20 @@ type MaintenanceConfig struct {
 }
 
 type RecoveryConfig struct {
-	AutoUnlockStaleMinutes int `toml:"auto_unlock_stale_minutes" json:"autoUnlockStaleMinutes"`
-	RetryMaxAttempts       int `toml:"retry_max_attempts" json:"retryMaxAttempts"`
-	RetryInitialDelaySec   int `toml:"retry_initial_delay_sec" json:"retryInitialDelaySec"`
-	UploadLimitKiB         int `toml:"upload_limit_kib" json:"uploadLimitKiB"`
+	AutoUnlockStaleMinutes int             `toml:"auto_unlock_stale_minutes" json:"autoUnlockStaleMinutes"`
+	RetryMaxAttempts       int             `toml:"retry_max_attempts" json:"retryMaxAttempts"`
+	RetryInitialDelaySec   int             `toml:"retry_initial_delay_sec" json:"retryInitialDelaySec"`
+	UploadLimitKiB         int             `toml:"upload_limit_kib" json:"uploadLimitKiB"`
+	UploadLimitValue       int             `toml:"upload_limit_value,omitempty" json:"uploadLimitValue"`
+	UploadLimitUnit        UploadLimitUnit `toml:"upload_limit_unit,omitempty" json:"uploadLimitUnit,omitempty"`
+}
+
+// NormalizeUploadLimit synchronizes UploadLimitKiB from UploadLimitValue and UploadLimitUnit while preserving legacy KiB-only configs.
+func (r *RecoveryConfig) NormalizeUploadLimit() {
+	if r.UploadLimitUnit == "" {
+		return
+	}
+	r.UploadLimitKiB = ConvertUploadLimitToKiB(r.UploadLimitValue, r.UploadLimitUnit)
 }
 
 // EffectiveInheritSelection returns whether selection inheritance is active for a non-primary target.

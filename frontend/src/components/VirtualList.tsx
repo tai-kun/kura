@@ -73,6 +73,7 @@ export function VirtualList<T>({
       style={{
         height: Math.min(viewportHeight, Math.max(safeItemHeight, totalHeight)),
         overflowY: "auto",
+        scrollbarGutter: "stable",
         position: "relative",
         contain: "strict",
       }}

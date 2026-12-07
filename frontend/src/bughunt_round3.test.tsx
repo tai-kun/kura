@@ -24,6 +24,15 @@ async function renderApp(): Promise<void> {
   });
 }
 
+async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("combobox", { name: ariaLabel }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+  });
+}
+
 function makeHealth(appVersion: string, healthy: boolean): EnvHealth {
   return {
     healthy,
@@ -252,11 +261,8 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       fireEvent.click(screen.getByText("aaaa1111"));
     });
 
-    // Open Diff disclosure section, choose compare snapshot, and start diff on 'local'.
     fireEvent.click(screen.getByRole("button", { name: /2つの履歴の違いを見る/ }));
-    fireEvent.change(screen.getByLabelText("Compare snapshot"), {
-      target: { value: "snap-bbbb" },
-    });
+    await selectOption("Compare snapshot", /bbbb2222/);
     const diffButtons = screen.getAllByRole("button", { name: /2つの履歴の違いを見る/ });
     const runDiffBtn = diffButtons.at(-1);
     if (!runDiffBtn) {
@@ -264,10 +270,7 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
     }
     fireEvent.click(runDiffBtn);
 
-    // Switch Restore target to 'gdrive' before the 'local' diff resolves.
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText("Restore target"), { target: { value: "gdrive" } });
-    });
+    await selectOption("Restore target", /gdrive/);
 
     // Now the stale 'local' diff resolves.
     await act(async () => {
@@ -331,7 +334,7 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       throw new Error("Expected primary target");
     }
 
-    let currentTarget: TargetConfig = { ...initialTarget, schedule: "*-*-* 03:00:00" };
+    let currentTarget: TargetConfig = { ...initialTarget, schedule: "*-*-01 03:00:00" };
     const { rerender } = render(
       <TargetEditor
         target={currentTarget}
@@ -344,8 +347,8 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       />,
     );
 
-    const scheduleSelect = screen.getByLabelText<HTMLSelectElement>("local Backup schedule");
-    expect(scheduleSelect.value).toBe("custom");
+    const scheduleSelect = screen.getByRole("combobox", { name: "local Backup schedule" });
+    expect(scheduleSelect.textContent).toContain("Custom");
 
     const customInput = screen.getByPlaceholderText("e.g. *-*-* 03:00:00");
     fireEvent.change(customInput, { target: { value: "" } });
@@ -362,8 +365,9 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       />,
     );
 
-    // Clearing the text to type another OnCalendar expression must keep custom mode & input mounted.
-    expect(screen.getByLabelText<HTMLSelectElement>("local Backup schedule").value).toBe("custom");
+    expect(screen.getByRole("combobox", { name: "local Backup schedule" }).textContent).toContain(
+      "Custom",
+    );
     expect(screen.queryByPlaceholderText("e.g. *-*-* 03:00:00")).not.toBeNull();
   });
 

@@ -1,7 +1,8 @@
 import { Button } from "@ui-sdk/react/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { formatDateTime } from "../lib/formatters";
 import {
   clearNotifications,
@@ -14,6 +15,8 @@ import {
   AlertTriangleIcon,
   BellIcon,
   CheckCircleIcon,
+  CheckIcon,
+  CopyIcon,
   InfoCircleIcon,
   XCircleIcon,
   XIcon,
@@ -46,6 +49,72 @@ function SeverityIcon({ severity }: { severity: NotificationSeverity }) {
         </span>
       );
   }
+}
+
+function NotificationDetailCollapsible({ detail, lang }: { detail: string; lang: Language }) {
+  const isJa = lang === "ja";
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const rootRef = useCallback((_node: HTMLDivElement | null) => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = () => {
+    if (!navigator.clipboard?.writeText) {
+      return;
+    }
+    void navigator.clipboard
+      .writeText(detail)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
+      })
+      .catch(() => undefined);
+  };
+
+  return (
+    <div ref={rootRef} className="notif-detail-wrap">
+      <Collapsible className="notif-detail-collapsible">
+        <div className="notif-detail-actions">
+          <CollapsibleTrigger className="notif-detail-toggle">
+            {(state) =>
+              state.open
+                ? isJa
+                  ? "詳細を隠す"
+                  : "Hide details"
+                : isJa
+                  ? "詳細を表示"
+                  : "Show details"
+            }
+          </CollapsibleTrigger>
+          <Button
+            type="button"
+            className="notif-detail-copy"
+            aria-label={isJa ? "詳細をコピー" : "Copy details"}
+            onClick={handleCopy}
+          >
+            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+            <span>{copied ? (isJa ? "コピー済み" : "Copied") : isJa ? "コピー" : "Copy"}</span>
+          </Button>
+        </div>
+        <CollapsiblePanel className="notif-detail-panel">
+          <pre className="notif-detail-pre">{detail}</pre>
+        </CollapsiblePanel>
+      </Collapsible>
+    </div>
+  );
 }
 
 export function KuraToastRegion({ lang }: { lang: Language }) {
@@ -173,6 +242,7 @@ export function NotificationCenterButton({
                 <div className="notif-item-body">
                   <div className="notif-item-title">{n.title}</div>
                   {n.description && <div className="notif-item-desc">{n.description}</div>}
+                  {n.detail && <NotificationDetailCollapsible detail={n.detail} lang={lang} />}
                   <div className="notif-item-time">{formatDateTime(n.createdAt, lang)}</div>
                 </div>
                 <Button

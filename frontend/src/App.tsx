@@ -1,6 +1,7 @@
 import {
   Suspense,
   use,
+  useCallback,
   useMemo,
   useOptimistic,
   useRef,
@@ -27,7 +28,14 @@ import {
 } from "@ui-sdk/react/progress";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 
-import { createSecondaryTarget, embeddedCatalogs, kuraApi, openExternalUrl } from "./api/kura";
+import {
+  createSecondaryTarget,
+  embeddedCatalogs,
+  kuraApi,
+  openExternalUrl,
+  parseKuraError,
+} from "./api/kura";
+import type { ParsedKuraError } from "./api/kura";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FieldHelp } from "./components/FieldHelp";
 import {
@@ -40,7 +48,9 @@ import {
   SettingSwitchRow,
 } from "./components/FormControls";
 import {
+  CheckIcon,
   ChevronIcon,
+  CopyIcon,
   DashboardIcon,
   DiagnosticsIcon,
   KuraMarkIcon,
@@ -53,6 +63,8 @@ import {
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
+import { StatusIndicator } from "./components/StatusIndicator";
+import type { StatusIndicatorState } from "./components/StatusIndicator";
 import { TargetEditor } from "./components/TargetEditor";
 import { VirtualList } from "./components/VirtualList";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
@@ -61,12 +73,14 @@ import {
   changeStoreLanguage,
   changeStoreTheme,
   clearUpdateProgress,
+  computeUnreadDiagnostics,
   getInitialLoadPromise,
   getKuraSnapshot,
+  pushNotification,
   refreshKuraData,
   saveStoreDefaultExcludePatterns,
+  setDiagnosticsTabActive,
   setOptimisticProgress,
-  pushNotification,
   setStoreMounts,
   setStoreProfiles,
   setStoreUpdateStatus,
@@ -77,13 +91,16 @@ import type {
   DryRunScanResult,
   FileEntry,
   ForgetResult,
+  Language,
   NavTab,
   NotificationSeverity,
   Profile,
+  Progress,
   RecoverySheet,
   RunRecord,
   ServiceKey,
   SnapshotInfo,
+  TargetConfig,
   UpdateStatus,
 } from "./types/kura";
 
@@ -126,6 +143,12 @@ interface ConfirmSpec {
   onConfirm: () => void;
 }
 
+interface TargetStatusInfo {
+  indicator: StatusIndicatorState;
+  badgeClass: string;
+  label: string;
+}
+
 interface RestoreState {
   profileId: string;
   targetId: string;
@@ -155,6 +178,72 @@ const EMPTY_RESTORE: RestoreState = {
   overwrite: false,
   diff: [],
 };
+
+function RunDetailLogCollapsible({ detail, lang }: { detail: string; lang: Language }) {
+  const isJa = lang === "ja";
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const rootRef = useCallback((_node: HTMLDivElement | null) => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = () => {
+    if (!navigator.clipboard?.writeText) {
+      return;
+    }
+    void navigator.clipboard
+      .writeText(detail)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
+      })
+      .catch(() => undefined);
+  };
+
+  return (
+    <div ref={rootRef} className="notif-detail-wrap">
+      <Collapsible defaultOpen className="notif-detail-collapsible">
+        <div className="notif-detail-actions">
+          <CollapsibleTrigger className="notif-detail-toggle">
+            {(state) =>
+              state.open
+                ? isJa
+                  ? "詳細ログを隠す"
+                  : "Hide detail log"
+                : isJa
+                  ? "詳細ログを表示"
+                  : "Show detail log"
+            }
+          </CollapsibleTrigger>
+          <Button
+            type="button"
+            className="notif-detail-copy"
+            aria-label={isJa ? "詳細ログをコピー" : "Copy detail log"}
+            onClick={handleCopy}
+          >
+            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+            <span>{copied ? (isJa ? "コピー済み" : "Copied") : isJa ? "コピー" : "Copy"}</span>
+          </Button>
+        </div>
+        <CollapsiblePanel className="notif-detail-panel">
+          <pre className="notif-detail-pre">{detail}</pre>
+        </CollapsiblePanel>
+      </Collapsible>
+    </div>
+  );
+}
 
 export function App() {
   return (
@@ -218,6 +307,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const store = useSyncExternalStore(subscribeKuraStore, getKuraSnapshot, getKuraSnapshot);
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<"up_to_date" | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const [optimisticProfiles, applyOptimisticProfiles] = useOptimistic(
@@ -265,6 +355,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const fileCacheRef = useRef<Map<string, Array<FileEntry>>>(new Map());
   const reqIdRef = useRef({ snapshots: 0, files: 0, diff: 0 });
   const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
+  const workspaceCleanupRef = useCallback((_node: HTMLElement | null) => {
+    return () => {
+      setDiagnosticsTabActive(false);
+    };
+  }, []);
 
   const isJa = store.lang === "ja";
   const ui = (ja: string, en: string) => (isJa ? ja : en);
@@ -281,28 +376,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     return msg;
   };
 
-  const formatActionError = (err: unknown): string => {
-    const c =
-      err && typeof err === "object" && "cause" in err && err.cause && typeof err.cause === "object"
-        ? err.cause
-        : err;
-    if (c && typeof c === "object" && "code" in c && typeof c.code === "string") {
-      const params: Record<string, string | number> = {};
-      if ("params" in c && c.params && typeof c.params === "object") {
-        for (const [k, v] of Object.entries(c.params)) {
-          if (typeof v === "string" || typeof v === "number") {
-            params[k] = v;
-          }
-        }
-      }
-      return t(c.code, params);
-    }
-    return err instanceof Error
-      ? err.message in store.dict
-        ? t(err.message)
-        : err.message
-      : String(err);
-  };
+  const formatActionError = (err: unknown): ParsedKuraError =>
+    parseKuraError(err, t, ui("操作に失敗しました", "Operation failed"));
 
   const warningErrorCodes = new Set([
     "error.lock.too_fresh",
@@ -313,21 +388,17 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     "error.process.locked",
   ]);
 
-  const resolveActionSeverity = (err: unknown): NotificationSeverity => {
-    const c =
-      err && typeof err === "object" && "cause" in err && err.cause && typeof err.cause === "object"
-        ? err.cause
-        : err;
-    if (
-      c &&
-      typeof c === "object" &&
-      "code" in c &&
-      typeof c.code === "string" &&
-      warningErrorCodes.has(c.code)
-    ) {
-      return "warning";
-    }
-    return "error";
+  const resolveActionSeverity = (parsed: ParsedKuraError): NotificationSeverity =>
+    parsed.code && warningErrorCodes.has(parsed.code) ? "warning" : "error";
+
+  const pushActionError = (err: unknown): void => {
+    const parsed = formatActionError(err);
+    pushNotification({
+      title: parsed.summary,
+      detail: parsed.detail,
+      errorCode: parsed.code,
+      severity: resolveActionSeverity(parsed),
+    });
   };
 
   const formatRunErrorDetail = (rec: RunRecord): string | undefined => {
@@ -342,6 +413,15 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         }
       }
     }
+    if (!("detail" in params) && rec.detailLog) {
+      const firstLine = rec.detailLog
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      if (firstLine) {
+        params.detail = firstLine;
+      }
+    }
     return t(rec.errorCode, params);
   };
 
@@ -349,7 +429,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     try {
       await action();
     } catch (error) {
-      pushNotification(formatActionError(error), resolveActionSeverity(error));
+      pushActionError(error);
     }
   };
 
@@ -375,7 +455,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         await task();
       } catch (error) {
         onError?.();
-        pushNotification(formatActionError(error), resolveActionSeverity(error));
+        pushActionError(error);
       }
     });
   };
@@ -586,8 +666,43 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     );
   };
 
+  const handleCheckForUpdates = () => {
+    if (busy.updateCheck) {
+      return;
+    }
+    setUpdateCheckResult(null);
+    setBusyKey("updateCheck", true);
+    void (async () => {
+      try {
+        const status = await kuraApi.update.checkNow();
+        setStoreUpdateStatus(status);
+        if (status.available && status.release) {
+          setUpdateCheckResult(null);
+          pushNotification(t("update.badge", { version: status.release.version }), "info");
+        } else {
+          setUpdateCheckResult("up_to_date");
+          pushNotification(t("updates.up_to_date"), "info");
+        }
+      } catch (error) {
+        const parsed = formatActionError(error);
+        pushNotification({
+          title: t("updates.check_failed"),
+          description: parsed.summary,
+          detail: parsed.detail,
+          errorCode: parsed.code,
+          severity: "error",
+        });
+      } finally {
+        setBusyKey("updateCheck", false);
+      }
+    })();
+  };
+
   const handleRunBackupNow = (profile: Profile, tgt: Profile["targets"][0]) => {
     const key = `${profile.id}:${tgt.id}`;
+    if (getKuraSnapshot().activeProgress[key]) {
+      return;
+    }
     const slot = `backup:${key}`;
     const idempotencyKey = acquireIdempotencyKey(slot);
     setOptimisticProgress(key, {
@@ -613,12 +728,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         pushNotification({
           title: `${profile.name}（${t(`provider.${tgt.type}.name`)}）: ${statusLabel(rec.status)}`,
           description: formatRunErrorDetail(rec),
+          detail: rec.detailLog,
+          errorCode: rec.errorCode,
           severity,
         });
         await refreshKuraData();
       } catch (error) {
         setOptimisticProgress(key, null);
-        pushNotification(formatActionError(error), resolveActionSeverity(error));
+        pushActionError(error);
       } finally {
         idempotencyKeysRef.current.delete(slot);
       }
@@ -647,7 +764,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       apply(fresh);
     } catch (error) {
       if (reqIdRef.current[kind] === reqId) {
-        pushNotification(formatActionError(error), resolveActionSeverity(error));
+        pushActionError(error);
       }
     } finally {
       if (reqIdRef.current[kind] === reqId) {
@@ -696,8 +813,68 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const profilesLoadBlocked = Boolean(
     store.serviceErrors.profiles && optimisticProfiles.length === 0,
   );
-  const diagnosticsWarningCount =
-    (store.health && !store.health.healthy ? 1 : 0) + runsSummary.failedCount;
+  const unreadDiagnostics = useMemo(
+    () => computeUnreadDiagnostics(store.runs, store.health, store.diagnosticsRead),
+    [store.runs, store.health, store.diagnosticsRead],
+  );
+  const resolveTargetStatus = (
+    tgt: TargetConfig,
+    prog: Progress | undefined,
+    lastRun: RunRecord | undefined,
+  ): TargetStatusInfo => {
+    if (prog) {
+      return {
+        indicator: "running",
+        badgeClass: "badge running",
+        label: t("dashboard.status.running"),
+      };
+    }
+    if (tgt.mode === "restore_only" || !tgt.enabled || !lastRun) {
+      return {
+        indicator: "muted",
+        badgeClass: "badge",
+        label: t("dashboard.status.idle"),
+      };
+    }
+    switch (lastRun.status) {
+      case "success":
+        return {
+          indicator: "ok",
+          badgeClass: "badge ok",
+          label: t("dashboard.status.success"),
+        };
+      case "warning":
+        return {
+          indicator: "warn",
+          badgeClass: "badge warn",
+          label: t("dashboard.status.warning"),
+        };
+      case "failed":
+        return {
+          indicator: "err",
+          badgeClass: "badge err",
+          label: t("dashboard.status.failed"),
+        };
+      case "skipped":
+        return {
+          indicator: "warn",
+          badgeClass: "badge warn",
+          label: statusLabel("skipped"),
+        };
+      case "canceled":
+        return {
+          indicator: "muted",
+          badgeClass: "badge",
+          label: statusLabel("canceled"),
+        };
+      default:
+        return {
+          indicator: "muted",
+          badgeClass: "badge",
+          label: t("dashboard.status.idle"),
+        };
+    }
+  };
 
   const activeProgressList = Object.values(store.activeProgress);
   const firstActive = activeProgressList[0];
@@ -762,8 +939,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       value: "diagnostics",
       icon: <DiagnosticsIcon />,
       label: t("nav.diagnostics"),
-      badge: diagnosticsWarningCount > 0 && (
-        <span className="badge err">{diagnosticsWarningCount}</span>
+      badge: unreadDiagnostics.total > 0 && (
+        <span
+          className={`badge ${unreadDiagnostics.unreadFailedCount > 0 || unreadDiagnostics.hasUnreadHealthIssue ? "err" : "warn"}`}
+          data-testid="diagnostics-unread-badge"
+        >
+          {unreadDiagnostics.total > 99 ? "99+" : unreadDiagnostics.total}
+        </span>
       ),
     },
   ];
@@ -893,22 +1075,17 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     const key = `${profile.id}:${tgt.id}`;
                     const prog = store.activeProgress[key];
                     const lastRun = latestRunByKey.get(key);
+                    const isRunning = Boolean(prog);
                     const isCanceling = Boolean(prog && busy[`cancel:${prog.runId}`]);
-                    const dotTone =
-                      tgt.mode === "restore_only"
-                        ? "muted"
-                        : lastRun?.status === "failed"
-                          ? "err"
-                          : lastRun?.status === "warning"
-                            ? "warn"
-                            : "ok";
+                    const targetStatus = resolveTargetStatus(tgt, prog, lastRun);
                     return (
                       <div key={tgt.id} className="target-row">
                         <div className="target-row-header">
                           <div className="target-row-info">
-                            <span className={`dot ${dotTone}`} />
+                            <StatusIndicator state={targetStatus.indicator} size={14} />
                             <div className="row-compact" style={{ gap: "4px 8px", minWidth: 0 }}>
                               <span>{t(`provider.${tgt.type}.name`)}</span>
+                              <span className={targetStatus.badgeClass}>{targetStatus.label}</span>
                               <span className="badge">{t(`profiles.mode.${tgt.mode}`)}</span>
                               {lastRun?.errorCode === "error.target.unmounted" && (
                                 <span className="badge warn">{t("dashboard.unmounted")}</span>
@@ -918,11 +1095,16 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           <Button
                             className="target-row-action"
                             data-variant="solid"
-                            disabled={tgt.mode === "restore_only" || Boolean(prog)}
+                            disabled={tgt.mode === "restore_only" || !tgt.enabled || isRunning}
+                            aria-busy={isRunning || undefined}
                             onClick={() => handleRunBackupNow(profile, tgt)}
                           >
-                            <PlayIcon />
-                            {prog ? ui("実行中…", "Running…") : t("dashboard.run_now")}
+                            {isRunning ? (
+                              <StatusIndicator state="running" size={14} />
+                            ) : (
+                              <PlayIcon />
+                            )}
+                            {isRunning ? t("dashboard.running") : t("dashboard.run_now")}
                           </Button>
                         </div>
                         <div className="row target-meta">
@@ -938,7 +1120,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         </div>
                         {prog && (
                           <div style={{ marginTop: 10 }}>
-                            <SdkProgress value={Math.min(100, Math.round(prog.percent))}>
+                            <SdkProgress
+                              value={Math.min(100, Math.round(prog.percent))}
+                              aria-label={ui(
+                                `${profile.name} のバックアップ進捗`,
+                                `Backup progress for ${profile.name}`,
+                              )}
+                            >
                               <ProgressTrack>
                                 <ProgressIndicator />
                               </ProgressTrack>
@@ -1200,10 +1388,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                             patchRestore({ diff });
                           } catch (error) {
                             if (reqIdRef.current.diff === reqId) {
-                              pushNotification(
-                                formatActionError(error),
-                                resolveActionSeverity(error),
-                              );
+                              pushActionError(error);
                             }
                           } finally {
                             if (reqIdRef.current.diff === reqId) {
@@ -1874,48 +2059,43 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
 
         <div className="card flex-col stack" style={{ marginBottom: 0 }}>
-          <Collapsible>
-            <div className="row-between">
-              <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
-              <CollapsibleTrigger className="filters-trigger">
-                <span>{ui("絞り込み", "Filters")}</span>
-                {(diag.statusFilter || diag.opFilter) && (
-                  <span className="badge ok">
-                    {Number(Boolean(diag.statusFilter)) + Number(Boolean(diag.opFilter))}
-                  </span>
-                )}
-                <ChevronIcon />
-              </CollapsibleTrigger>
+          <div className="history-header">
+            <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
+            <div className="history-filters">
+              <SelectBox
+                ariaLabel="Filter status"
+                value={diag.statusFilter}
+                options={[
+                  ["", ui("すべての結果", "All statuses")],
+                  ["success", ui("成功", "success")],
+                  ["warning", ui("警告", "warning")],
+                  ["failed", ui("失敗", "failed")],
+                  ["skipped", ui("スキップ", "skipped")],
+                ]}
+                onChange={(statusFilter) => patchDiag({ statusFilter })}
+              />
+              <SelectBox
+                ariaLabel="Filter operation"
+                value={diag.opFilter}
+                options={[
+                  ["", ui("すべての作業", "All operations")],
+                  ["backup", ui("バックアップ", "backup")],
+                  ["prune", ui("古い履歴の整理", "prune")],
+                  ["check", ui("整合性チェック", "check")],
+                  ["restore", ui("復元", "restore")],
+                ]}
+                onChange={(opFilter) => patchDiag({ opFilter })}
+              />
+              {(diag.statusFilter || diag.opFilter) && (
+                <Button
+                  className="btn-compact"
+                  onClick={() => patchDiag({ statusFilter: "", opFilter: "" })}
+                >
+                  {ui("絞り込みを解除", "Reset filters")}
+                </Button>
+              )}
             </div>
-            <CollapsiblePanel>
-              <div className="row" style={{ marginTop: 10 }}>
-                <SelectBox
-                  ariaLabel="Filter status"
-                  value={diag.statusFilter}
-                  options={[
-                    ["", ui("すべての結果", "All statuses")],
-                    ["success", ui("成功", "success")],
-                    ["warning", ui("警告", "warning")],
-                    ["failed", ui("失敗", "failed")],
-                    ["skipped", ui("スキップ", "skipped")],
-                  ]}
-                  onChange={(statusFilter) => patchDiag({ statusFilter })}
-                />
-                <SelectBox
-                  ariaLabel="Filter operation"
-                  value={diag.opFilter}
-                  options={[
-                    ["", ui("すべての作業", "All operations")],
-                    ["backup", ui("バックアップ", "backup")],
-                    ["prune", ui("古い履歴の整理", "prune")],
-                    ["check", ui("整合性チェック", "check")],
-                    ["restore", ui("復元", "restore")],
-                  ]}
-                  onChange={(opFilter) => patchDiag({ opFilter })}
-                />
-              </div>
-            </CollapsiblePanel>
-          </Collapsible>
+          </div>
 
           {filteredRuns.length === 0 ? (
             <EmptyState title={t("diagnostics.history")} description={t("dashboard.never")}>
@@ -1999,15 +2179,15 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                     </dd>
                     {expandedRun.errorCode && (
                       <>
+                        <dt>{ui("エラー内容", "Error summary")}</dt>
+                        <dd>{formatRunErrorDetail(expandedRun)}</dd>
                         <dt>{ui("エラーコード", "Error code")}</dt>
                         <dd>{expandedRun.errorCode}</dd>
                       </>
                     )}
                   </dl>
                   {expandedRun.detailLog && (
-                    <div className="card-nested pre-box" style={{ maxHeight: 120 }}>
-                      {expandedRun.detailLog}
-                    </div>
+                    <RunDetailLogCollapsible detail={expandedRun.detailLog} lang={store.lang} />
                   )}
                 </div>
               )}
@@ -2022,7 +2202,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     <Tabs
       className="app-shell"
       value={tab}
-      onValueChange={(next) => next && startTransition(() => setTab(next))}
+      onValueChange={(next) => {
+        if (!next) {
+          return;
+        }
+        setDiagnosticsTabActive(next === "diagnostics");
+        startTransition(() => setTab(next));
+      }}
     >
       <header className="row-between top-nav">
         <div className="row">
@@ -2067,7 +2253,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
       </header>
 
-      <main className="flex-col main-content" aria-busy={isPending}>
+      <main ref={workspaceCleanupRef} className="flex-col main-content" aria-busy={isPending}>
         <div className="flex-col page-frame">
           {activeServiceErrors.length > 0 && !profilesLoadBlocked && (
             <div className="card row-between banner banner-error" role="alert">
@@ -2092,8 +2278,21 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       <footer className="row-between status-bar">
         <div className="row">
           <span className="row-compact" style={{ color: "var(--text-secondary)" }}>
-            <span className={`dot ${store.health?.healthy ? "ok" : "warn"}`} />
-            {store.health?.healthy ? t("status.healthy") : t("status.attention")}
+            <StatusIndicator
+              state={
+                store.health === null && store.revalidating
+                  ? "running"
+                  : store.health?.healthy
+                    ? "ok"
+                    : "warn"
+              }
+              size={14}
+            />
+            {store.health === null && store.revalidating
+              ? ui("確認中…", "Checking…")
+              : store.health?.healthy
+                ? t("status.healthy")
+                : t("status.attention")}
           </span>
           {store.revalidating && (
             <span style={{ color: "var(--accent)" }} aria-live="polite">
@@ -2103,7 +2302,10 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
 
         <div className="row">
-          <span title={activeBackupTitle}>{activeBackupText}</span>
+          <span className="row-compact" style={{ gap: 6 }} title={activeBackupTitle}>
+            {firstActive && <StatusIndicator state="running" size={12} />}
+            <span>{activeBackupText}</span>
+          </span>
           {optimisticMounts.length > 0 && (
             <>
               <span>{t("status.active_mounts", { count: optimisticMounts.length })}</span>
@@ -2186,6 +2388,22 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 </div>
               </PopoverContent>
             </Popover>
+          )}
+          {!optimisticUpdateStatus?.available && (
+            <Button
+              type="button"
+              disabled={Boolean(busy.updateCheck)}
+              aria-busy={busy.updateCheck || undefined}
+              onClick={handleCheckForUpdates}
+            >
+              {busy.updateCheck && <StatusIndicator state="running" size={12} />}
+              {busy.updateCheck ? t("updates.checking") : t("updates.check_now")}
+            </Button>
+          )}
+          {updateCheckResult === "up_to_date" && !optimisticUpdateStatus?.available && (
+            <span className="status-update-note" role="status">
+              {t("updates.up_to_date")}
+            </span>
           )}
           {displayVersion && (
             <span className="mono" data-testid="status-app-version">

@@ -26,6 +26,10 @@ const (
 	MaxTargetsPerProfile = 20
 	MaxPasswordLength    = 16384
 	MinPasswordLength    = 12
+
+	DefaultGDriveUploadLimitValue = 10
+	DefaultGDriveUploadLimitUnit  = domain.UploadLimitUnitMbps
+	DefaultGDriveUploadLimitKiB   = 1220
 )
 
 // ValidatePasswordKeyringKey verifies that a keyring key strictly follows Kura's namespace format.
@@ -207,7 +211,9 @@ func NewGDriveProfile(id, name string, paths []string, rcloneRemote, repoSubpath
 					AutoUnlockStaleMinutes: 30,
 					RetryMaxAttempts:       5,
 					RetryInitialDelaySec:   10,
-					UploadLimitKiB:         0,
+					UploadLimitKiB:         DefaultGDriveUploadLimitKiB,
+					UploadLimitValue:       DefaultGDriveUploadLimitValue,
+					UploadLimitUnit:        DefaultGDriveUploadLimitUnit,
 				},
 			},
 		},
@@ -241,7 +247,9 @@ func NewOptionalGDriveTarget(profileID, rcloneRemote, repoSubpath string) domain
 			AutoUnlockStaleMinutes: 30,
 			RetryMaxAttempts:       5,
 			RetryInitialDelaySec:   10,
-			UploadLimitKiB:         4096,
+			UploadLimitKiB:         DefaultGDriveUploadLimitKiB,
+			UploadLimitValue:       DefaultGDriveUploadLimitValue,
+			UploadLimitUnit:        DefaultGDriveUploadLimitUnit,
 		},
 	}
 }
@@ -302,6 +310,7 @@ func ResolveTarget(profile domain.Profile, targetID string) (domain.TargetConfig
 	if resolved.Mode == "" {
 		resolved.Mode = domain.TargetModeReadWrite
 	}
+	resolved.Recovery.NormalizeUploadLimit()
 
 	return resolved, nil
 }

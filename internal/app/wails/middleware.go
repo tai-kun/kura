@@ -21,13 +21,40 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// MarshalWailsError serializes domain.CodedError values into JSON so the frontend can localize errors with params.
+type wailsErrorPayload struct {
+	Code   string         `json:"code"`
+	Params map[string]any `json:"params,omitempty"`
+}
+
+// MarshalWailsError serializes errors into redacted JSON payloads so the frontend can localize codes and inspect details.
 func MarshalWailsError(err error) []byte {
+	if err == nil {
+		return nil
+	}
 	var ce *domain.CodedError
 	if errors.As(err, &ce) {
-		if encoded, mErr := json.Marshal(ce); mErr == nil {
+		params := domain.RedactErrorParams(ce.Params)
+		if ce.Cause != nil {
+			if params == nil {
+				params = make(map[string]any, 1)
+			}
+			if existing, ok := params["detail"].(string); !ok || existing == "" {
+				params["detail"] = domain.RedactSecrets(ce.Cause.Error())
+			}
+		}
+		if encoded, mErr := json.Marshal(wailsErrorPayload{Code: ce.Code, Params: params}); mErr == nil {
 			return encoded
 		}
+		return nil
+	}
+	payload := wailsErrorPayload{
+		Code: domain.ErrCodeEngineFailed,
+		Params: map[string]any{
+			"detail": domain.RedactSecrets(err.Error()),
+		},
+	}
+	if encoded, mErr := json.Marshal(payload); mErr == nil {
+		return encoded
 	}
 	return nil
 }
