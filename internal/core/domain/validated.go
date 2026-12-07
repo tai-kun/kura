@@ -90,6 +90,9 @@ func ParseScheduleExpr(raw string) (ScheduleExpr, error) {
 	if !scheduleExprRe.MatchString(trimmed) {
 		return ScheduleExpr{}, InvalidField("schedule", "contains disallowed characters or control characters")
 	}
+	if hasOutOfRangeScheduleTime(trimmed) {
+		return ScheduleExpr{}, InvalidField("schedule", "contains out-of-range schedule time or day")
+	}
 	return ScheduleExpr{value: trimmed}, nil
 }
 

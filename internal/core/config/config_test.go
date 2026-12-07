@@ -287,3 +287,74 @@ func TestValidateProfile_DetectsCircularBackupWithTildePath(t *testing.T) {
 		t.Fatalf("expected circular backup rejection with tilde source, got %v", err)
 	}
 }
+
+func TestGDriveDefaultsUse10MbpsUploadLimit(t *testing.T) {
+	// Arrange & Act
+	profile := NewGDriveProfile("cloud", "Cloud", []string{"/home/user/Docs"}, "kura-gdrive", "KuraBackups/cloud")
+	optional := NewOptionalGDriveTarget("work", "kura-gdrive", "KuraBackups/work")
+
+	// Assert
+	for _, tc := range []struct {
+		name string
+		rec  domain.RecoveryConfig
+	}{
+		{name: "NewGDriveProfile", rec: profile.Targets[0].Recovery},
+		{name: "NewOptionalGDriveTarget", rec: optional.Recovery},
+	} {
+		if tc.rec.UploadLimitValue != DefaultGDriveUploadLimitValue ||
+			tc.rec.UploadLimitUnit != DefaultGDriveUploadLimitUnit ||
+			tc.rec.UploadLimitKiB != DefaultGDriveUploadLimitKiB {
+			t.Fatalf("%s expected 10 Mbps (1220 KiB/s), got value=%d unit=%q kib=%d",
+				tc.name, tc.rec.UploadLimitValue, tc.rec.UploadLimitUnit, tc.rec.UploadLimitKiB)
+		}
+	}
+}
+
+func TestValidateAndResolvePreserveExplicitUnlimitedUploadLimit(t *testing.T) {
+	// Arrange
+	profile := NewGDriveProfile("cloud", "Cloud", []string{"/home/user/Docs"}, "kura-gdrive", "KuraBackups/cloud")
+	profile.Targets[0].Recovery.UploadLimitValue = 0
+	profile.Targets[0].Recovery.UploadLimitUnit = domain.UploadLimitUnitMbps
+	profile.Targets[0].Recovery.UploadLimitKiB = 0
+
+	// Act
+	err := ValidateProfile(profile, nil)
+	resolved, resolveErr := ResolveTarget(profile, "gdrive")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected explicit unlimited profile to validate, got %v", err)
+	}
+	if resolveErr != nil {
+		t.Fatalf("ResolveTarget failed: %v", resolveErr)
+	}
+	if resolved.Recovery.UploadLimitKiB != 0 || resolved.Recovery.UploadLimitValue != 0 {
+		t.Fatalf("expected explicit unlimited 0 to be preserved, got %+v", resolved.Recovery)
+	}
+}
+
+func TestValidateProfileRejectsInvalidUploadLimitAndOutOfRangeSchedule(t *testing.T) {
+	t.Run("rejects out-of-range schedule time", func(t *testing.T) {
+		p := NewLocalFirstProfile("work", "Work", []string{"/home/u/docs"}, "/mnt/usb/repo", "/mnt/usb", "")
+		p.Targets[0].Schedule = "daily 25:00"
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for out-of-range schedule, got %v", err)
+		}
+	})
+
+	t.Run("rejects invalid upload limit unit", func(t *testing.T) {
+		p := NewGDriveProfile("cloud", "Cloud", []string{"/home/u/docs"}, "kura-gdrive", "KuraBackups/cloud")
+		p.Targets[0].Recovery.UploadLimitUnit = domain.UploadLimitUnit("GBps")
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for invalid upload limit unit, got %v", err)
+		}
+	})
+
+	t.Run("rejects upload limit exceeding max KiB", func(t *testing.T) {
+		p := NewGDriveProfile("cloud", "Cloud", []string{"/home/u/docs"}, "kura-gdrive", "KuraBackups/cloud")
+		p.Targets[0].Recovery.UploadLimitKiB = domain.MaxUploadLimitKiB + 1
+		if err := ValidateProfile(p, nil); domain.ErrorCode(err) != domain.ErrCodeInvalidConfig {
+			t.Fatalf("expected invalid config for excessive upload_limit_kib, got %v", err)
+		}
+	})
+}

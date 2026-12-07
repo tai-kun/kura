@@ -193,8 +193,13 @@ func (s *TOMLConfigStore) loadEntry(ctx context.Context) (*configCacheEntry, dom
 	if cfg.Version == 0 {
 		cfg.Version = domain.CurrentConfigVersion
 	}
+	for i := range cfg.Profiles {
+		for j := range cfg.Profiles[i].Targets {
+			cfg.Profiles[i].Targets[j].Recovery.NormalizeUploadLimit()
+		}
+	}
 
-	if statErr == nil {
+	if statErr == nil && info != nil {
 		entry := &configCacheEntry{
 			modTime:   info.ModTime(),
 			size:      info.Size(),

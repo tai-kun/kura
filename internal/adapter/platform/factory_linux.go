@@ -4,12 +4,14 @@ package platform
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -31,14 +33,21 @@ func NewBundle() (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
+	home, _ := os.UserHomeDir()
 	cfgBase := os.Getenv("XDG_CONFIG_HOME")
 	if cfgBase == "" {
-		home, _ := os.UserHomeDir()
 		cfgBase = filepath.Join(home, ".config")
 	}
+	dataBase := os.Getenv("XDG_DATA_HOME")
+	if dataBase == "" {
+		dataBase = filepath.Join(home, ".local", "share")
+	}
 	return &Bundle{
-		Paths:            paths,
-		Scheduler:        &systemdScheduler{unitDir: filepath.Join(cfgBase, "systemd", "user")},
+		Paths: paths,
+		Scheduler: &systemdScheduler{
+			unitDir:       filepath.Join(cfgBase, "systemd", "user"),
+			timerStampDir: filepath.Join(dataBase, "systemd", "timers"),
+		},
 		SecretStore:      newLinuxSecretStore(),
 		MountChecker:     &linuxMountChecker{mountInfoPath: "/proc/self/mountinfo"},
 		Notifier:         &dbusNotifier{},
@@ -50,7 +59,64 @@ func NewBundle() (*Bundle, error) {
 }
 
 type systemdScheduler struct {
-	unitDir string
+	unitDir       string
+	timerStampDir string
+	nowFn         func() time.Time
+	systemctlBin  string
+}
+
+type syncedTimerState struct {
+	existed    bool
+	changed    bool
+	persistent bool
+}
+
+func (s *systemdScheduler) resolveTimerStampDir() string {
+	if strings.TrimSpace(s.timerStampDir) != "" {
+		return s.timerStampDir
+	}
+	dataBase := os.Getenv("XDG_DATA_HOME")
+	if dataBase == "" {
+		home, _ := os.UserHomeDir()
+		dataBase = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(dataBase, "systemd", "timers")
+}
+
+func (s *systemdScheduler) resolveSystemctl() (string, error) {
+	if strings.TrimSpace(s.systemctlBin) != "" {
+		return s.systemctlBin, nil
+	}
+	return resolveSystemBin("/usr/bin/systemctl", "/bin/systemctl")
+}
+
+func (s *systemdScheduler) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *systemdScheduler) ensureTimerStamp(unitBase string) error {
+	stampDir := s.resolveTimerStampDir()
+	if err := os.MkdirAll(stampDir, 0o700); err != nil {
+		return err
+	}
+	stampPath := filepath.Join(stampDir, "stamp-"+unitBase+".timer")
+	f, err := os.OpenFile(stampPath, os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // app-managed systemd timer stamp in XDG data dir
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	now := s.now()
+	return os.Chtimes(stampPath, now, now)
+}
+
+func (s *systemdScheduler) removeTimerStamp(unitBase string) {
+	stampDir := s.resolveTimerStampDir()
+	_ = os.Remove(filepath.Join(stampDir, "stamp-"+unitBase+".timer"))
 }
 
 func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) error {
@@ -58,10 +124,10 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		return err
 	}
 
-	desired := make(map[string]struct{}, len(jobs))
+	desired := make(map[string]syncedTimerState, len(jobs))
+	anyUnitModified := false
 	for _, job := range jobs {
 		unitBase := "kura-" + sanitizeKey(job.ID)
-		desired[unitBase] = struct{}{}
 
 		serviceContent, err := renderSystemdService(job)
 		if err != nil {
@@ -72,15 +138,34 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 			return err
 		}
 
-		if err := os.WriteFile(filepath.Join(s.unitDir, unitBase+".service"), []byte(serviceContent), 0o600); err != nil {
-			return err
+		servicePath := filepath.Join(s.unitDir, unitBase+".service")
+		timerPath := filepath.Join(s.unitDir, unitBase+".timer")
+		oldService, svcErr := os.ReadFile(servicePath) //nolint:gosec // app-managed systemd unit in user unitDir
+		oldTimer, tmrErr := os.ReadFile(timerPath)     //nolint:gosec // app-managed systemd unit in user unitDir
+		existed := tmrErr == nil
+		changed := svcErr != nil || tmrErr != nil || !bytes.Equal(oldService, []byte(serviceContent)) || !bytes.Equal(oldTimer, []byte(timerContent))
+
+		if svcErr != nil || !bytes.Equal(oldService, []byte(serviceContent)) {
+			if err := os.WriteFile(servicePath, []byte(serviceContent), 0o600); err != nil {
+				return err
+			}
 		}
-		if err := os.WriteFile(filepath.Join(s.unitDir, unitBase+".timer"), []byte(timerContent), 0o600); err != nil {
-			return err
+		if tmrErr != nil || !bytes.Equal(oldTimer, []byte(timerContent)) {
+			if err := os.WriteFile(timerPath, []byte(timerContent), 0o600); err != nil {
+				return err
+			}
+		}
+		if changed {
+			anyUnitModified = true
+		}
+		desired[unitBase] = syncedTimerState{
+			existed:    existed,
+			changed:    changed,
+			persistent: job.Persistent,
 		}
 	}
 
-	systemctlBin, systemctlErr := resolveSystemBin("/usr/bin/systemctl", "/bin/systemctl")
+	systemctlBin, systemctlErr := s.resolveSystemctl()
 
 	entries, _ := os.ReadDir(s.unitDir)
 	for _, e := range entries {
@@ -98,17 +183,46 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 			continue
 		}
 		if _, ok := desired[base]; !ok {
-			if strings.HasSuffix(name, ".timer") && systemctlErr == nil {
-				_ = exec.CommandContext(ctx, systemctlBin, "--user", "disable", "--now", "--", name).Run() //nolint:gosec // fixed system systemctl with -- separator
+			if strings.HasSuffix(name, ".timer") {
+				if systemctlErr == nil {
+					_ = exec.CommandContext(ctx, systemctlBin, "--user", "disable", "--now", "--", name).Run() //nolint:gosec // fixed system systemctl with -- separator
+				}
+				s.removeTimerStamp(base)
 			}
 			_ = os.Remove(filepath.Join(s.unitDir, name))
+			anyUnitModified = true
 		}
 	}
 
-	if systemctlErr == nil {
+	if systemctlErr != nil {
+		for base, st := range desired {
+			if !st.existed && st.persistent {
+				_ = s.ensureTimerStamp(base)
+			}
+		}
+		return nil
+	}
+
+	if anyUnitModified {
 		_ = exec.CommandContext(ctx, systemctlBin, "--user", "daemon-reload").Run() //nolint:gosec // fixed system systemctl
-		for base := range desired {
-			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", base+".timer").Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+	}
+	for base, st := range desired {
+		unit := base + ".timer"
+		out, enabledErr := exec.CommandContext(ctx, systemctlBin, "--user", "is-enabled", "--", unit).Output() //nolint:gosec // fixed system systemctl with sanitized unit name
+		state := strings.TrimSpace(string(out))
+		isAlreadyEnabled := enabledErr == nil && (state == "enabled" || state == "enabled-runtime")
+		isExplicitlyDisabled := isSystemdDisabledState(state)
+		switch {
+		case !st.existed || isExplicitlyDisabled:
+			// Pre-seed the systemd persistent timer stamp at current time so Persistent=true does not fire immediately on first enable.
+			if st.persistent {
+				_ = s.ensureTimerStamp(base)
+			}
+			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+		case isAlreadyEnabled && st.changed:
+			_ = exec.CommandContext(ctx, systemctlBin, "--user", "restart", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+		case !isAlreadyEnabled && st.changed:
+			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
 		}
 	}
 	return nil
@@ -176,6 +290,15 @@ func renderSystemdService(job domain.ScheduleJob) (string, error) {
 		descID, strings.Join(quoted, " ")), nil
 }
 
+func isSystemdDisabledState(state string) bool {
+	switch state {
+	case "disabled", "static", "not-found", "masked", "indirect", "generated":
+		return true
+	default:
+		return false
+	}
+}
+
 func renderSystemdTimer(job domain.ScheduleJob) (string, error) {
 	descID, err := escapeSystemdValue(job.ID)
 	if err != nil {
@@ -184,12 +307,16 @@ func renderSystemdTimer(job domain.ScheduleJob) (string, error) {
 	if hasControlOrNewline(job.OnCalendar) || strings.ContainsAny(job.OnCalendar, "[]") {
 		return "", fmt.Errorf("invalid OnCalendar value")
 	}
+	onCalendar := job.OnCalendar
+	if sched, ok := domain.ParseStructuredSchedule(job.OnCalendar); ok {
+		onCalendar = sched.SystemdOnCalendar()
+	}
 	persistent := "true"
 	if !job.Persistent {
 		persistent = "false"
 	}
 	return fmt.Sprintf("[Unit]\nDescription=Kura Schedule Timer (%s)\n\n[Timer]\nOnCalendar=%s\nPersistent=%s\n\n[Install]\nWantedBy=timers.target\n",
-		descID, job.OnCalendar, persistent), nil
+		descID, onCalendar, persistent), nil
 }
 
 type linuxMountChecker struct {
