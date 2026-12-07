@@ -269,23 +269,23 @@ func TestBugHunt_ResticRcloneProgram_SingleQuoteAndCommaInPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			rcloneConf := filepath.Join(dir, "rclone.conf")
-			if err := os.WriteFile(rcloneConf, []byte("[kura-local]\ntype = local\n"), 0o600); err != nil {
+			rcloneConfBody := "[kura-local-base]\ntype = local\n\n[kura-local]\ntype = alias\nremote = kura-local-base:" + filepath.Clean(dir) + "\n"
+			if err := os.WriteFile(rcloneConf, []byte(rcloneConfBody), 0o600); err != nil {
 				t.Fatalf("write rclone.conf: %v", err)
 			}
 			rcloneWrapped := placeRcloneCopyOrSymlink(t, rcloneBin, filepath.Join(dir, tc.dirName))
 			pwHelper := buildTestPasswordHelper(t, dir, "bughunt-pass-4")
 
-			repoDir := filepath.Join(dir, "rclone-repo")
 			eng := NewResticEngine(resticBin)
 			eng.SetRclonePath(rcloneWrapped)
 			eng.SetRuntimeDir(filepath.Join(dir, "runtime"))
 			spec := port.RepoSpec{
-				URI: "rclone:kura-local:" + filepath.ToSlash(repoDir),
+				URI: "rclone:kura-local:rclone-repo",
 				Env: map[string]string{"RCLONE_CONFIG": rcloneConf},
 			}
 
 			if err := eng.Init(context.Background(), spec, []string{pwHelper}); err != nil {
-				t.Fatalf("Init via rclone.program=%q failed: %v", rcloneWrapped, err)
+				t.Fatalf("Init via rclone.program=%q failed: %#v", rcloneWrapped, err)
 			}
 		})
 	}
