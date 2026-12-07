@@ -5,6 +5,7 @@ package cli
 import (
 	"archive/zip"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,18 +56,29 @@ func TestCLI_RealHeadlessBinaryCheckEnvAndDiag(t *testing.T) {
 	}
 
 	// Act 2: check-env --json (real DefaultEnvChecker against real restic/rclone in PATH)
+	_, resticInPath := exec.LookPath("restic")
 	envCmd := exec.Command(binPath, "check-env", "--json") //nolint:gosec // test-built kura-headless binary
 	envCmd.Env = env
 	envOut, err := envCmd.Output()
-	if err != nil {
-		t.Fatalf("kura-headless check-env --json failed: %v", err)
+	if resticInPath == nil {
+		if err != nil {
+			t.Fatalf("kura-headless check-env --json failed with restic in PATH: %v", err)
+		}
+	} else if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("kura-headless check-env --json unexpected error without restic: %v", err)
+		}
 	}
 	var health domain.EnvHealth
 	if err := json.Unmarshal(envOut, &health); err != nil {
 		t.Fatalf("unmarshal check-env JSON: %v\nraw=%s", err, envOut)
 	}
-	if _, err := exec.LookPath("restic"); err == nil && !health.Restic.Available {
+	if resticInPath == nil && !health.Restic.Available {
 		t.Fatalf("expected restic.available=true when restic is in PATH: %+v", health.Restic)
+	}
+	if resticInPath != nil && health.Restic.Available {
+		t.Fatalf("expected restic.available=false when restic is absent: %+v", health.Restic)
 	}
 	if _, err := exec.LookPath("rclone"); err == nil && !health.Rclone.Available {
 		t.Fatalf("expected rclone.available=true when rclone is in PATH: %+v", health.Rclone)

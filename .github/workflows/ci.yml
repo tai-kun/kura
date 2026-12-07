@@ -153,7 +153,7 @@ jobs:
         run: node scripts/e2e.mjs
 
   release-dry-run:
-    name: Release Build Dry-Run
+    name: Release Pipeline Dry-Run
     uses: ./.github/workflows/release-build.yml # zizmor: ignore[self-repository]
     with:
       release_tag: v0.0.0-dryrun.1
@@ -175,8 +175,10 @@ jobs:
         with:
           install: false
           cache: false
-      - name: Run actionlint with shellcheck
-        run: mise x actionlint@1.7.12 shellcheck@0.11.0 -- actionlint
+      - name: Run actionlint and shellcheck
+        run: |
+          mise x actionlint@1.7.12 shellcheck@0.11.0 -- actionlint
+          mise x shellcheck@0.11.0 -- shellcheck scripts/release-sign-and-verify.sh
       - name: Run zizmor workflow security audit
         run: mise x zizmor@1.33.1 -- zizmor --offline --persona=auditor .
       - name: Run gitleaks secret scan
