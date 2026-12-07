@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 )
@@ -118,14 +120,56 @@ func (r rawSnapshot) toDomain() domain.SnapshotInfo {
 	}
 }
 
+type rawForgetGroup struct {
+	Keep   []rawSnapshot `json:"keep"`
+	Remove []rawSnapshot `json:"remove"`
+}
+
 func parseSnapshotsJSON(data []byte) ([]domain.SnapshotInfo, error) {
+	return parseSnapshotsJSONWithMeta(data, false)
+}
+
+func parseSnapshotsJSONWithMeta(data []byte, truncated bool) ([]domain.SnapshotInfo, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, nil
 	}
 	var raw []rawSnapshot
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return nil, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
+	err := json.Unmarshal(trimmed, &raw)
+	if err != nil {
+		if extracted, ok := extractJSONArray(trimmed); ok {
+			if uErr := json.Unmarshal(extracted, &raw); uErr == nil {
+				err = nil
+			}
+		}
+	}
+	if err != nil {
+		var ndjson []rawSnapshot
+		forEachTrimmedLine(trimmed, func(line []byte) bool {
+			if len(line) < 2 {
+				return true
+			}
+			switch line[0] {
+			case '[':
+				var arr []rawSnapshot
+				if uErr := json.Unmarshal(line, &arr); uErr == nil {
+					ndjson = append(ndjson, arr...)
+				}
+			case '{':
+				var item rawSnapshot
+				if uErr := json.Unmarshal(line, &item); uErr == nil && (item.ID != "" || item.ShortID != "") {
+					ndjson = append(ndjson, item)
+				}
+			}
+			return true
+		})
+		if len(ndjson) > 0 {
+			raw = ndjson
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, wrapJSONParseError("snapshots", trimmed, truncated, err)
 	}
 	out := make([]domain.SnapshotInfo, len(raw))
 	for i, item := range raw {
@@ -135,16 +179,50 @@ func parseSnapshotsJSON(data []byte) ([]domain.SnapshotInfo, error) {
 }
 
 func parseForgetJSON(data []byte) (domain.ForgetResult, error) {
+	return parseForgetJSONWithMeta(data, false)
+}
+
+func parseForgetJSONWithMeta(data []byte, truncated bool) (domain.ForgetResult, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return domain.ForgetResult{}, nil
 	}
-	var groups []struct {
-		Keep   []rawSnapshot `json:"keep"`
-		Remove []rawSnapshot `json:"remove"`
+	var groups []rawForgetGroup
+	err := json.Unmarshal(trimmed, &groups)
+	if err != nil {
+		if extracted, ok := extractJSONArray(trimmed); ok {
+			if uErr := json.Unmarshal(extracted, &groups); uErr == nil {
+				err = nil
+			}
+		}
 	}
-	if err := json.Unmarshal(trimmed, &groups); err != nil {
-		return domain.ForgetResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
+	if err != nil {
+		var ndjson []rawForgetGroup
+		forEachTrimmedLine(trimmed, func(line []byte) bool {
+			if len(line) < 2 {
+				return true
+			}
+			switch line[0] {
+			case '[':
+				var arr []rawForgetGroup
+				if uErr := json.Unmarshal(line, &arr); uErr == nil {
+					ndjson = append(ndjson, arr...)
+				}
+			case '{':
+				var g rawForgetGroup
+				if uErr := json.Unmarshal(line, &g); uErr == nil && (len(g.Keep) > 0 || len(g.Remove) > 0) {
+					ndjson = append(ndjson, g)
+				}
+			}
+			return true
+		})
+		if len(ndjson) > 0 {
+			groups = ndjson
+			err = nil
+		}
+	}
+	if err != nil {
+		return domain.ForgetResult{}, wrapJSONParseError("forget", trimmed, truncated, err)
 	}
 	var res domain.ForgetResult
 	for _, g := range groups {
@@ -156,6 +234,38 @@ func parseForgetJSON(data []byte) (domain.ForgetResult, error) {
 		}
 	}
 	return res, nil
+}
+
+func extractJSONArray(data []byte) ([]byte, bool) {
+	start := bytes.IndexByte(data, '[')
+	end := bytes.LastIndexByte(data, ']')
+	if start < 0 || end <= start {
+		return nil, false
+	}
+	return data[start : end+1], true
+}
+
+func wrapJSONParseError(subcmd string, data []byte, truncated bool, err error) error {
+	const maxPreviewBytes = 256
+	redacted := domain.RedactSecrets(strings.TrimSpace(string(data)))
+	preview := truncateUTF8Bytes(redacted, maxPreviewBytes)
+	truncNote := ""
+	if truncated {
+		truncNote = ", truncated=true"
+	}
+	detail := fmt.Sprintf("parse restic %s JSON (len=%d%s, preview=%q): %v", subcmd, len(data), truncNote, preview, err)
+	return domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": detail})
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 type rawListFileNode struct {

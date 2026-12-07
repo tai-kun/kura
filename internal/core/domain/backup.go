@@ -77,6 +77,7 @@ type Progress struct {
 	BytesTotal  int64   `json:"bytesTotal"`
 	CurrentFile string  `json:"currentFile"`
 	SpeedBps    int64   `json:"speedBps"`
+	External    bool    `json:"external,omitempty"`
 }
 
 type BackupRequest struct {

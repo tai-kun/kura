@@ -113,6 +113,7 @@ export interface Progress {
   bytesTotal: number;
   currentFile: string;
   speedBps: number;
+  external?: boolean;
 }
 
 export interface SnapshotInfo {

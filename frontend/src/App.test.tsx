@@ -730,3 +730,177 @@ describe("VirtualList (virtualization & layout thrashing prevention)", () => {
     expect(cancelSpy).toHaveBeenCalledWith(77);
   });
 });
+
+describe("Declarative backup status & external/stale run reconciliation", () => {
+  it("reflects backup:progress events on Home, footer, and tab badge without clicking Run Now", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    let progressCb:
+      | ((p: {
+          runId: string;
+          profileId: string;
+          targetId: string;
+          percent: number;
+          bytesDone: number;
+          bytesTotal: number;
+          currentFile: string;
+          speedBps: number;
+        }) => void)
+      | undefined;
+    let completedCb: ((rec: Awaited<ReturnType<typeof kuraApi.backup.runNow>>) => void) | undefined;
+    vi.spyOn(kuraApi.events, "onBackupProgress").mockImplementation((cb) => {
+      progressCb = cb;
+      return () => {};
+    });
+    vi.spyOn(kuraApi.events, "onBackupCompleted").mockImplementation((cb) => {
+      completedCb = cb;
+      return () => {};
+    });
+    await renderApp();
+
+    // Act: backend emits progress without user clicking Run Now
+    await act(async () => {
+      progressCb?.({
+        runId: "auto-run-1",
+        profileId: "work",
+        targetId: "local",
+        percent: 48,
+        bytesDone: 480,
+        bytesTotal: 1000,
+        currentFile: "report.pdf",
+        speedBps: 2048,
+      });
+    });
+
+    // Assert: Home button disabled, progress bar & footer updated declaratively
+    const runningBtn = screen.getByRole("button", { name: /バックアップ中…/ });
+    expect(runningBtn.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/report\.pdf/)).toBeTruthy();
+    expect(screen.getByText("バックアップ実行中: 仕事用 (48%)")).toBeTruthy();
+
+    // Act: completion event finishes the run
+    await act(async () => {
+      completedCb?.({
+        id: "auto-run-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 5,
+        bytesAdded: 128,
+        bytesProcessed: 1024,
+        skippedCount: 0,
+      });
+    });
+
+    // Assert: UI returns to idle/succeeded state
+    expect(screen.getByRole("button", { name: "今すぐバックアップ" })).toBeTruthy();
+    expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
+  });
+
+  it("shows indeterminate progress and disables Run Now when an external process is actively running", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "cli-run-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: new Date().toISOString(),
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+
+    // Act
+    await renderApp();
+
+    // Assert
+    const runningBtn = screen.getByRole("button", { name: /バックアップ中…/ });
+    expect(runningBtn.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("バックグラウンドで実行中…")).toBeTruthy();
+    expect(screen.getByText("外部プロセスのためキャンセル不可")).toBeTruthy();
+    expect(screen.getByText("バックアップ実行中: 仕事用")).toBeTruthy();
+  });
+
+  it("does not disable Run Now for stale orphaned running history records and renders them as Interrupted in Diagnostics", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "orphan-run-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: "2025-01-01T00:00:00.000Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+
+    // Act
+    await renderApp();
+
+    // Assert: Home button stays enabled and footer is idle
+    const runBtn = screen.getByRole("button", { name: "今すぐバックアップ" });
+    expect(runBtn.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
+
+    // Act: open Diagnostics tab
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+    // Assert: orphaned running record is shown as 中断 (Interrupted), not 実行中
+    expect(screen.getAllByText("中断").length).toBeGreaterThan(0);
+  });
+
+  it("renders determinate progress and non-cancelable notice when an external process reports Progress with external=true", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listActiveProgress").mockResolvedValue([
+      {
+        runId: "ext-prog-1",
+        profileId: "work",
+        targetId: "local",
+        percent: 48,
+        bytesDone: 480,
+        bytesTotal: 1000,
+        currentFile: "archive.tar",
+        speedBps: 2048,
+        external: true,
+      },
+    ]);
+
+    // Act
+    await renderApp();
+
+    // Assert
+    const runningBtn = screen.getByRole("button", { name: /バックアップ中…/ });
+    expect(runningBtn.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/archive\.tar/)).toBeTruthy();
+    expect(screen.getByText("バックアップ実行中: 仕事用 (48%)")).toBeTruthy();
+    expect(screen.getByText("外部プロセスのためキャンセル不可")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "中止" })).toBeNull();
+  });
+});

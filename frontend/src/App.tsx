@@ -64,23 +64,30 @@ import { KuraToastRegion, NotificationCenterButton } from "./components/Notifica
 import { RetentionPopover } from "./components/RetentionPopover";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { StatusIndicator } from "./components/StatusIndicator";
-import type { StatusIndicatorState } from "./components/StatusIndicator";
 import { TargetEditor } from "./components/TargetEditor";
 import { VirtualList } from "./components/VirtualList";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
 import { INPUT_LIMITS } from "./lib/limits";
 import {
+  selectBackupViewState,
+  selectDashboardSummary,
+  selectFooterBackupSummary,
+  selectTargetView,
+} from "./state/kuraSelectors";
+import {
+  cancelBackupRun,
   changeStoreLanguage,
   changeStoreTheme,
   clearUpdateProgress,
   computeUnreadDiagnostics,
   getInitialLoadPromise,
   getKuraSnapshot,
+  notifyProfileMutated,
   pushNotification,
   refreshKuraData,
+  runBackupTarget,
   saveStoreDefaultExcludePatterns,
   setDiagnosticsTabActive,
-  setOptimisticProgress,
   setStoreMounts,
   setStoreProfiles,
   setStoreUpdateStatus,
@@ -95,12 +102,10 @@ import type {
   NavTab,
   NotificationSeverity,
   Profile,
-  Progress,
   RecoverySheet,
   RunRecord,
   ServiceKey,
   SnapshotInfo,
-  TargetConfig,
   UpdateStatus,
 } from "./types/kura";
 
@@ -141,12 +146,6 @@ interface ConfirmSpec {
   description: string;
   confirmLabel: string;
   onConfirm: () => void;
-}
-
-interface TargetStatusInfo {
-  indicator: StatusIndicatorState;
-  badgeClass: string;
-  label: string;
 }
 
 interface RestoreState {
@@ -480,34 +479,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     return tgt ? t(`provider.${tgt.type}.name`) : targetId;
   };
 
-  const latestRunByKey = useMemo(() => {
-    const map = new Map<string, RunRecord>();
-    for (const run of store.runs) {
-      const key = `${run.profileId}:${run.targetId}`;
-      if (!map.has(key)) {
-        map.set(key, run);
-      }
-    }
-    return map;
-  }, [store.runs]);
-
-  const runsSummary = useMemo(() => {
-    let maxBytesProcessed = 0;
-    let failedCount = 0;
-    for (const run of store.runs) {
-      if (run.bytesProcessed > maxBytesProcessed) {
-        maxBytesProcessed = run.bytesProcessed;
-      }
-      if (run.status === "failed") {
-        failedCount += 1;
-      }
-    }
-    return {
-      totalTargets: optimisticProfiles.reduce((acc, p) => acc + p.targets.length, 0),
-      maxBytesProcessed,
-      failedCount,
-    };
-  }, [store.runs, optimisticProfiles]);
+  const { normalizedRuns, activeJobs, targetViewContext } = useMemo(
+    () => selectBackupViewState(store.runs, store.activeProgress),
+    [store.runs, store.activeProgress],
+  );
+  const dashboardSummary = useMemo(
+    () => selectDashboardSummary(optimisticProfiles, normalizedRuns),
+    [optimisticProfiles, normalizedRuns],
+  );
 
   const selectedPathSet = useMemo(() => new Set(restore.selectedPaths), [restore.selectedPaths]);
   const effectiveSelectedProfileId = selectedProfileId || optimisticProfiles[0]?.id || "";
@@ -543,12 +522,14 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
   const filteredRuns = useMemo(
     () =>
-      store.runs.filter(
+      normalizedRuns.filter(
         (r) =>
-          (!diag.statusFilter || r.status === diag.statusFilter) &&
+          (!diag.statusFilter ||
+            r.status === diag.statusFilter ||
+            r.effectiveStatus === diag.statusFilter) &&
           (!diag.opFilter || r.operation === diag.opFilter),
       ),
-    [store.runs, diag.statusFilter, diag.opFilter],
+    [normalizedRuns, diag.statusFilter, diag.opFilter],
   );
   const expandedRun = diag.expandedRunId
     ? (filteredRuns.find((r) => r.id === diag.expandedRunId) ?? null)
@@ -584,6 +565,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           setDirtyTargetIds(new Set());
         }
         pushNotification(`${saved.name} — ${t("profiles.save")}`, "success");
+        notifyProfileMutated();
       },
     );
   };
@@ -638,6 +620,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             ? latestProfiles.map((p) => (p.id === saved.id ? saved : p))
             : [...latestProfiles, saved],
         );
+        notifyProfileMutated();
       },
       () => setDraftProfile(prevDraft),
     );
@@ -694,50 +677,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         });
       } finally {
         setBusyKey("updateCheck", false);
-      }
-    })();
-  };
-
-  const handleRunBackupNow = (profile: Profile, tgt: Profile["targets"][0]) => {
-    const key = `${profile.id}:${tgt.id}`;
-    if (getKuraSnapshot().activeProgress[key]) {
-      return;
-    }
-    const slot = `backup:${key}`;
-    const idempotencyKey = acquireIdempotencyKey(slot);
-    setOptimisticProgress(key, {
-      runId: `pending:${key}`,
-      profileId: profile.id,
-      targetId: tgt.id,
-      percent: 0,
-      bytesDone: 0,
-      bytesTotal: 0,
-      currentFile: ui("準備中…", "Preparing…"),
-      speedBps: 0,
-    });
-    void (async () => {
-      try {
-        const rec = await kuraApi.backup.runNow(profile.id, tgt.id, idempotencyKey);
-        setOptimisticProgress(key, null);
-        const severity: NotificationSeverity =
-          rec.status === "failed"
-            ? "error"
-            : rec.status === "warning" || rec.status === "skipped"
-              ? "warning"
-              : "success";
-        pushNotification({
-          title: `${profile.name}（${t(`provider.${tgt.type}.name`)}）: ${statusLabel(rec.status)}`,
-          description: formatRunErrorDetail(rec),
-          detail: rec.detailLog,
-          errorCode: rec.errorCode,
-          severity,
-        });
-        await refreshKuraData();
-      } catch (error) {
-        setOptimisticProgress(key, null);
-        pushActionError(error);
-      } finally {
-        idempotencyKeysRef.current.delete(slot);
       }
     })();
   };
@@ -817,84 +756,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     () => computeUnreadDiagnostics(store.runs, store.health, store.diagnosticsRead),
     [store.runs, store.health, store.diagnosticsRead],
   );
-  const resolveTargetStatus = (
-    tgt: TargetConfig,
-    prog: Progress | undefined,
-    lastRun: RunRecord | undefined,
-  ): TargetStatusInfo => {
-    if (prog) {
-      return {
-        indicator: "running",
-        badgeClass: "badge running",
-        label: t("dashboard.status.running"),
-      };
-    }
-    if (tgt.mode === "restore_only" || !tgt.enabled || !lastRun) {
-      return {
-        indicator: "muted",
-        badgeClass: "badge",
-        label: t("dashboard.status.idle"),
-      };
-    }
-    switch (lastRun.status) {
-      case "success":
-        return {
-          indicator: "ok",
-          badgeClass: "badge ok",
-          label: t("dashboard.status.success"),
-        };
-      case "warning":
-        return {
-          indicator: "warn",
-          badgeClass: "badge warn",
-          label: t("dashboard.status.warning"),
-        };
-      case "failed":
-        return {
-          indicator: "err",
-          badgeClass: "badge err",
-          label: t("dashboard.status.failed"),
-        };
-      case "skipped":
-        return {
-          indicator: "warn",
-          badgeClass: "badge warn",
-          label: statusLabel("skipped"),
-        };
-      case "canceled":
-        return {
-          indicator: "muted",
-          badgeClass: "badge",
-          label: statusLabel("canceled"),
-        };
-      default:
-        return {
-          indicator: "muted",
-          badgeClass: "badge",
-          label: t("dashboard.status.idle"),
-        };
-    }
-  };
-
-  const activeProgressList = Object.values(store.activeProgress);
-  const firstActive = activeProgressList[0];
-  const activeBackupText = !firstActive
-    ? t("status.backups_idle")
-    : activeProgressList.length === 1
-      ? t("status.active_backup_single", {
-          name: resolveProfileName(firstActive.profileId),
-          percent: Math.round(firstActive.percent),
-        })
-      : t("status.active_backup_multi", {
-          name: resolveProfileName(firstActive.profileId),
-          others: activeProgressList.length - 1,
-        });
-  const activeBackupTitle =
-    activeProgressList.length > 1
-      ? activeProgressList
-          .map((p) => `${resolveProfileName(p.profileId)} (${Math.round(p.percent)}%)`)
-          .join(", ")
-      : undefined;
+  const footerBackupSummary = selectFooterBackupSummary(
+    optimisticProfiles,
+    activeJobs,
+    store.lang,
+    t,
+  );
 
   const rawAppVersion = (
     store.health?.appVersion ||
@@ -917,8 +784,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       value: "dashboard",
       icon: <DashboardIcon />,
       label: t("nav.dashboard"),
-      badge: activeProgressList.length > 0 && (
-        <span className="badge ok">{activeProgressList.length}</span>
+      badge: footerBackupSummary.hasActive && (
+        <span className="badge ok">{footerBackupSummary.activeCount}</span>
       ),
     },
     {
@@ -1024,25 +891,27 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 [
                   t("nav.profiles"),
                   String(optimisticProfiles.length),
-                  `${runsSummary.totalTargets} ${ui("保存先", "destinations")}`,
+                  `${dashboardSummary.totalTargets} ${ui("保存先", "destinations")}`,
                   true,
                   false,
                 ],
                 [
                   ui("保護データ量", "Protected data"),
-                  formatBytes(runsSummary.maxBytesProcessed),
-                  `+${formatBytes(store.runs[0]?.bytesAdded ?? 0)} ${ui("直近増分", "latest delta")}`,
+                  formatBytes(dashboardSummary.maxBytesProcessed),
+                  `+${formatBytes(dashboardSummary.latestRun?.bytesAdded ?? 0)} ${ui("直近増分", "latest delta")}`,
                   false,
                   false,
                 ],
                 [
                   ui("直近の実行", "Latest run"),
-                  store.runs[0]
-                    ? store.runs[0].status === "success"
+                  dashboardSummary.latestRun
+                    ? dashboardSummary.latestRun.effectiveStatus === "success"
                       ? ui("正常", "Healthy")
-                      : statusLabel(store.runs[0].status)
+                      : dashboardSummary.latestRun.effectiveStatus === "stale_running"
+                        ? t("dashboard.status.interrupted")
+                        : statusLabel(dashboardSummary.latestRun.effectiveStatus)
                     : t("dashboard.never"),
-                  formatDateTime(store.runs[0]?.startedAt, store.lang),
+                  formatDateTime(dashboardSummary.latestRun?.startedAt, store.lang),
                   false,
                   false,
                 ],
@@ -1072,22 +941,24 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 {profile.targets
                   .filter((tgt) => tgt.primary || tgt.enabled)
                   .map((tgt) => {
-                    const key = `${profile.id}:${tgt.id}`;
-                    const prog = store.activeProgress[key];
-                    const lastRun = latestRunByKey.get(key);
-                    const isRunning = Boolean(prog);
-                    const isCanceling = Boolean(prog && busy[`cancel:${prog.runId}`]);
-                    const targetStatus = resolveTargetStatus(tgt, prog, lastRun);
+                    const view = selectTargetView(
+                      profile,
+                      tgt,
+                      store,
+                      undefined,
+                      targetViewContext,
+                    );
+                    const lastRunForMeta = view.lastCompletedRun ?? view.latestRun;
                     return (
                       <div key={tgt.id} className="target-row">
                         <div className="target-row-header">
                           <div className="target-row-info">
-                            <StatusIndicator state={targetStatus.indicator} size={14} />
+                            <StatusIndicator state={view.statusIndicator} size={14} />
                             <div className="row-compact" style={{ gap: "4px 8px", minWidth: 0 }}>
                               <span>{t(`provider.${tgt.type}.name`)}</span>
-                              <span className={targetStatus.badgeClass}>{targetStatus.label}</span>
+                              <span className={view.badgeClass}>{view.statusLabel}</span>
                               <span className="badge">{t(`profiles.mode.${tgt.mode}`)}</span>
-                              {lastRun?.errorCode === "error.target.unmounted" && (
+                              {view.lastCompletedRun?.errorCode === "error.target.unmounted" && (
                                 <span className="badge warn">{t("dashboard.unmounted")}</span>
                               )}
                             </div>
@@ -1095,70 +966,107 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           <Button
                             className="target-row-action"
                             data-variant="solid"
-                            disabled={tgt.mode === "restore_only" || !tgt.enabled || isRunning}
-                            aria-busy={isRunning || undefined}
-                            onClick={() => handleRunBackupNow(profile, tgt)}
+                            disabled={!view.canRunNow}
+                            aria-busy={view.isRunning || undefined}
+                            onClick={() => void runBackupTarget(profile.id, tgt.id)}
                           >
-                            {isRunning ? (
+                            {view.isRunning ? (
                               <StatusIndicator state="running" size={14} />
                             ) : (
                               <PlayIcon />
                             )}
-                            {isRunning ? t("dashboard.running") : t("dashboard.run_now")}
+                            {view.isRunning ? t("dashboard.running") : t("dashboard.run_now")}
                           </Button>
                         </div>
                         <div className="row target-meta">
                           <span>
                             {t("dashboard.last_run")}:{" "}
-                            {lastRun
-                              ? formatDateTime(lastRun.startedAt, store.lang)
+                            {lastRunForMeta
+                              ? formatDateTime(lastRunForMeta.startedAt, store.lang)
                               : t("dashboard.never")}
                           </span>
                           <span>
                             {t("dashboard.next_run")}: {formatSchedule(tgt.schedule, store.lang)}
                           </span>
                         </div>
-                        {prog && (
+                        {view.activeJob && (
                           <div style={{ marginTop: 10 }}>
-                            <SdkProgress
-                              value={Math.min(100, Math.round(prog.percent))}
-                              aria-label={ui(
-                                `${profile.name} のバックアップ進捗`,
-                                `Backup progress for ${profile.name}`,
-                              )}
-                            >
-                              <ProgressTrack>
-                                <ProgressIndicator />
-                              </ProgressTrack>
-                              <ProgressValue />
-                            </SdkProgress>
-                            <div
-                              className="row-between"
-                              style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
-                            >
-                              <span className="truncate-text" title={prog.currentFile}>
-                                {prog.currentFile} ({formatBytes(prog.speedBps)}/s)
-                              </span>
-                              <Button
-                                disabled={isCanceling || prog.runId.startsWith("pending:")}
-                                onClick={() => {
-                                  const runId = prog.runId;
-                                  setBusyKey(`cancel:${runId}`, true);
-                                  void runSafe(async () => {
-                                    try {
-                                      await kuraApi.backup.cancel(runId);
-                                    } catch (error) {
-                                      setBusyKey(`cancel:${runId}`, false);
-                                      throw error;
-                                    }
-                                  });
-                                }}
-                              >
-                                {isCanceling
-                                  ? ui("キャンセル中…", "Canceling…")
-                                  : t("dashboard.cancel")}
-                              </Button>
-                            </div>
+                            {view.activeJob.progress ? (
+                              <>
+                                <SdkProgress
+                                  value={Math.min(100, Math.round(view.activeJob.progress.percent))}
+                                  aria-label={ui(
+                                    `${profile.name} のバックアップ進捗`,
+                                    `Backup progress for ${profile.name}`,
+                                  )}
+                                >
+                                  <ProgressTrack>
+                                    <ProgressIndicator />
+                                  </ProgressTrack>
+                                  <ProgressValue />
+                                </SdkProgress>
+                                <div
+                                  className="row-between"
+                                  style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
+                                >
+                                  <span
+                                    className="truncate-text"
+                                    title={view.activeJob.progress.currentFile || undefined}
+                                  >
+                                    {view.activeJob.progress.currentFile ||
+                                      t("dashboard.running_background")}{" "}
+                                    ({formatBytes(view.activeJob.progress.speedBps)}/s)
+                                  </span>
+                                  {!view.activeJob.canCancel &&
+                                  !view.activeJob.runId.startsWith("pending:") ? (
+                                    <span
+                                      style={{ color: "var(--text-muted)", whiteSpace: "nowrap" }}
+                                    >
+                                      {t("dashboard.cancel_external_unavailable")}
+                                    </span>
+                                  ) : (
+                                    <Button
+                                      disabled={view.isCanceling || !view.activeJob.canCancel}
+                                      onClick={() => {
+                                        if (view.activeJob) {
+                                          void cancelBackupRun(view.activeJob.runId);
+                                        }
+                                      }}
+                                    >
+                                      {view.isCanceling
+                                        ? ui("キャンセル中…", "Canceling…")
+                                        : t("dashboard.cancel")}
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <SdkProgress
+                                  aria-label={ui(
+                                    `${profile.name} のバックアップ進捗`,
+                                    `Backup progress for ${profile.name}`,
+                                  )}
+                                >
+                                  <ProgressTrack>
+                                    <ProgressIndicator />
+                                  </ProgressTrack>
+                                </SdkProgress>
+                                <div
+                                  className="row-between"
+                                  style={{ fontSize: 12, marginTop: 4, flexWrap: "nowrap" }}
+                                >
+                                  <span className="truncate-text">
+                                    {t("dashboard.running_background")}
+                                  </span>
+                                  <span
+                                    style={{ color: "var(--text-muted)", whiteSpace: "nowrap" }}
+                                  >
+                                    {t("dashboard.cancel_external_unavailable")}
+                                  </span>
+                                </div>
+                              </>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2137,9 +2045,19 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         {profName} / {tgtLabel}（{opLabel(r.operation)}）
                       </span>
                       <span
-                        className={`badge ${r.status === "success" ? "ok" : r.status === "failed" ? "err" : "warn"}`}
+                        className={`badge ${
+                          r.effectiveStatus === "success"
+                            ? "ok"
+                            : r.effectiveStatus === "failed"
+                              ? "err"
+                              : r.effectiveStatus === "running"
+                                ? "running"
+                                : "warn"
+                        }`}
                       >
-                        {statusLabel(r.status)}
+                        {r.effectiveStatus === "stale_running"
+                          ? t("dashboard.status.interrupted")
+                          : statusLabel(r.effectiveStatus)}
                       </span>
                       <span style={{ whiteSpace: "nowrap" }}>
                         {ui("スキップ", "skipped")}: {r.skippedCount}
@@ -2302,9 +2220,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         </div>
 
         <div className="row">
-          <span className="row-compact" style={{ gap: 6 }} title={activeBackupTitle}>
-            {firstActive && <StatusIndicator state="running" size={12} />}
-            <span>{activeBackupText}</span>
+          <span className="row-compact" style={{ gap: 6 }} title={footerBackupSummary.title}>
+            {footerBackupSummary.hasActive && <StatusIndicator state="running" size={12} />}
+            <span>{footerBackupSummary.text}</span>
           </span>
           {optimisticMounts.length > 0 && (
             <>

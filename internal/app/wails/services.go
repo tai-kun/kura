@@ -458,6 +458,23 @@ func (s *BackupService) UnlockManual(ctx context.Context, profileID, targetID st
 }
 
 func (s *BackupService) ListRuns(ctx context.Context, filter domain.RunFilter) ([]domain.RunRecord, error) {
+	runs, err := s.history.QueryRuns(ctx, filter)
+	if err != nil || s.backup == nil {
+		return runs, err
+	}
+	hasRunning := false
+	for _, r := range runs {
+		if r.Status == domain.RunStatusRunning {
+			hasRunning = true
+			break
+		}
+	}
+	if !hasRunning {
+		return runs, nil
+	}
+	if recErr := s.backup.ReconcileStaleRunningRuns(ctx); recErr != nil {
+		return runs, nil //nolint:nilerr // best-effort orphan reconciliation must not fail history listing
+	}
 	return s.history.QueryRuns(ctx, filter)
 }
 

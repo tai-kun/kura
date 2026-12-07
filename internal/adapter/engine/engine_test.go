@@ -771,3 +771,63 @@ func TestCommandArgs_RcloneTimeoutAndProxyEnvAndCancelConfig(t *testing.T) {
 		t.Fatalf("expected graceful cancel and 10s WaitDelay, got cancel=%v waitDelay=%v", cmd.Cancel != nil, cmd.WaitDelay)
 	}
 }
+
+func TestParseSnapshotsAndForgetJSON_FallbacksAndDiagnostics(t *testing.T) {
+	// Arrange
+	snapWithNoise := []byte("warning: cache refreshed\n" + `[{"id":"11111111","short_id":"11111111"}]` + "\n")
+	forgetNDJSON := []byte(`{"keep":[{"id":"22222222","short_id":"22222222"}],"remove":[]}` + "\n")
+	badJSON := []byte(`{"broken":"token=ya29.secretPreviewLeak"`)
+
+	// Act
+	snaps, errSnap := parseSnapshotsJSON(snapWithNoise)
+	forgetRes, errForget := parseForgetJSON(forgetNDJSON)
+	_, errBad := parseForgetJSONWithMeta(badJSON, true)
+
+	// Assert
+	if errSnap != nil || len(snaps) != 1 || snaps[0].ID != "11111111" {
+		t.Fatalf("expected snapshot JSON extraction fallback to succeed, got len=%d err=%v", len(snaps), errSnap)
+	}
+	if errForget != nil || len(forgetRes.KeptSnapshots) != 1 || forgetRes.KeptSnapshots[0].ID != "22222222" {
+		t.Fatalf("expected forget NDJSON fallback to succeed, got %+v err=%v", forgetRes, errForget)
+	}
+	if domain.ErrorCode(errBad) != domain.ErrCodeEngineFailed {
+		t.Fatalf("expected ErrCodeEngineFailed for bad JSON, got %v", errBad)
+	}
+	detail := domain.ErrorDetail(errBad)
+	if !strings.Contains(detail, "parse restic forget JSON") || !strings.Contains(detail, "truncated=true") || strings.Contains(detail, "ya29.secretPreviewLeak") {
+		t.Fatalf("expected subcmd, truncated flag, and redacted preview in detail, got %q", detail)
+	}
+}
+
+func TestLimitedBufferTruncatedAndClassifyContext(t *testing.T) {
+	// Arrange
+	buf := newLimitedBuffer(4)
+	_, _ = buf.Write([]byte("abcdef"))
+
+	// Act
+	err := classifyResticErrorWithContext("backup", nil, 1, "unexpected end of JSON input", errors.New("exit status 1"))
+	lockMissingErr := classifyResticErrorWithContext("cat", nil, 1, "lock file does not exist", errors.New("exit status 1"))
+
+	// Assert
+	if !buf.Truncated() || buf.String() != "abcd" {
+		t.Fatalf("expected limitedBuffer truncated=true and content abcd, got truncated=%v content=%q", buf.Truncated(), buf.String())
+	}
+	if detail := domain.ErrorDetail(err); !strings.Contains(detail, "restic backup (exit 1)") || !strings.Contains(detail, "unexpected end of JSON input") {
+		t.Fatalf("expected subcommand and exit code context in detail, got %q", detail)
+	}
+	corruptLockErr := classifyResticErrorWithContext("cat", nil, 1, "ciphertext verification failed", errors.New("exit status 1"))
+	truncatedUTF8 := wrapJSONParseError("snapshots", []byte(strings.Repeat("あ", 120)+" token="+"ya29."+"tailSecret"), false, errors.New("unexpected end of JSON input"))
+	snapArrayLine, snapArrayErr := parseSnapshotsJSON([]byte("notice: ok\n" + `[{"id":"33333333","short_id":"33333333"}]` + "\n"))
+	if !isDisappearedLockError(lockMissingErr) {
+		t.Fatalf("expected disappeared lock error to be recognized")
+	}
+	if isDisappearedLockError(corruptLockErr) {
+		t.Fatalf("expected corrupt lock error to fail closed")
+	}
+	if detail := domain.ErrorDetail(truncatedUTF8); !utf8.ValidString(detail) || strings.Contains(detail, "ya29.tailSecret") {
+		t.Fatalf("expected valid UTF-8 redacted preview, got %q", detail)
+	}
+	if snapArrayErr != nil || len(snapArrayLine) != 1 || snapArrayLine[0].ID != "33333333" {
+		t.Fatalf("expected snapshots array-line fallback to succeed, got len=%d err=%v", len(snapArrayLine), snapArrayErr)
+	}
+}
