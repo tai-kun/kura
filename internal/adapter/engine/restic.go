@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,11 +189,16 @@ func (e *ResticEngine) Snapshots(
 	passwordCmd []string,
 	tags []string,
 ) ([]domain.SnapshotInfo, error) {
-	stdout, _, truncated, err := e.runSubcommandWithMeta(ctx, spec, passwordCmd, appendTagArgs([]string{"snapshots", "--json"}, tags)...)
+	var snaps []domain.SnapshotInfo
+	err := e.runSubcommandStream(ctx, spec, passwordCmd, func(r io.Reader) error {
+		var parseErr error
+		snaps, parseErr = parseSnapshotsJSONStream(r)
+		return parseErr
+	}, appendTagArgs([]string{"snapshots", "--json"}, tags)...)
 	if err != nil {
 		return nil, err
 	}
-	return parseSnapshotsJSONWithMeta(stdout, truncated)
+	return snaps, nil
 }
 
 // Forget applies retention policy and enforces min_keep_guard before destructive removal.
@@ -226,11 +232,16 @@ func (e *ResticEngine) Forget(
 		if dryRun {
 			subArgs = append(subArgs, "--dry-run")
 		}
-		stdout, _, truncated, err := e.runSubcommandWithMeta(ctx, spec, req.PasswordCmd, subArgs...)
+		var res domain.ForgetResult
+		err := e.runSubcommandStream(ctx, spec, req.PasswordCmd, func(r io.Reader) error {
+			var parseErr error
+			res, parseErr = parseForgetJSONStream(r)
+			return parseErr
+		}, subArgs...)
 		if err != nil {
 			return domain.ForgetResult{}, err
 		}
-		return parseForgetJSONWithMeta(stdout, truncated)
+		return res, nil
 	}
 
 	if req.Retention.MinKeepGuard >= 1 {
@@ -388,11 +399,16 @@ func (e *ResticEngine) ListFiles(
 	if !snapshotIDRe.MatchString(snapshotID) {
 		return nil, domain.NewCodedError(domain.ErrCodeInvalidConfig, map[string]any{"field": "snapshot_id"})
 	}
-	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, "ls", "--json", "--", snapshotID)
+	var entries []domain.FileEntry
+	err := e.runSubcommandStream(ctx, spec, passwordCmd, func(r io.Reader) error {
+		var parseErr error
+		entries, parseErr = parseListFilesNDJSONStream(r)
+		return parseErr
+	}, "ls", "--json", "--", snapshotID)
 	if err != nil {
 		return nil, err
 	}
-	return parseListFilesNDJSON(stdout), nil
+	return entries, nil
 }
 
 // Diff compares two snapshots, falling back to plain-text parsing on older restic versions without --json.
@@ -548,6 +564,59 @@ func (e *ResticEngine) runSubcommandWithMeta(ctx context.Context, spec port.Repo
 		subcmd = subArgs[0]
 	}
 	return e.run(ctx, spec, subcmd, args)
+}
+
+func (e *ResticEngine) runSubcommandStream(
+	ctx context.Context,
+	spec port.RepoSpec,
+	passwordCmd []string,
+	parseFn func(io.Reader) error,
+	subArgs ...string,
+) error {
+	args, err := e.commandArgs(spec, passwordCmd, subArgs...)
+	if err != nil {
+		return err
+	}
+	subcmd := ""
+	if len(subArgs) > 0 {
+		subcmd = subArgs[0]
+	}
+	return e.runStream(ctx, spec, subcmd, args, parseFn)
+}
+
+func (e *ResticEngine) runStream(
+	ctx context.Context,
+	spec port.RepoSpec,
+	subcmd string,
+	args []string,
+	parseFn func(io.Reader) error,
+) error {
+	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
+	configureResticCancel(cmd)
+	cmd.Env = buildResticEnv(spec)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
+	}
+	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return classifyResticErrorWithContext(subcmd, ctx.Err(), -1, stderrBuf.String(), err)
+	}
+
+	var parseErr error
+	if parseFn != nil {
+		parseErr = parseFn(stdout)
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		return classifyResticErrorWithContext(subcmd, ctx.Err(), extractExitCode(waitErr), stderrBuf.String(), waitErr)
+	}
+	return parseErr
 }
 
 func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]string, error) {

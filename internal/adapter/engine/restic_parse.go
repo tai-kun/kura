@@ -6,7 +6,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,17 +95,27 @@ func parseBackupNDJSONBytes(line []byte) (backupEvent, error) {
 	}
 }
 
+const (
+	maxSnapshotPaths      = 64
+	streamPreviewCapBytes = 1024
+	maxErrorPreviewBytes  = 256
+)
+
+var truncatedPEMRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$`)
+
+type rawSnapshotSummary struct {
+	TotalBytesProcessed int64 `json:"total_bytes_processed"`
+}
+
 type rawSnapshot struct {
-	ID       string    `json:"id"`
-	ShortID  string    `json:"short_id"`
-	Time     time.Time `json:"time"`
-	Hostname string    `json:"hostname"`
-	Username string    `json:"username"`
-	Paths    []string  `json:"paths"`
-	Tags     []string  `json:"tags"`
-	Summary  *struct {
-		TotalBytesProcessed int64 `json:"total_bytes_processed"`
-	} `json:"summary"`
+	ID       string              `json:"id"`
+	ShortID  string              `json:"short_id"`
+	Time     time.Time           `json:"time"`
+	Hostname string              `json:"hostname"`
+	Username string              `json:"username"`
+	Paths    []string            `json:"paths"`
+	Tags     []string            `json:"tags"`
+	Summary  *rawSnapshotSummary `json:"summary"`
 }
 
 func (r rawSnapshot) toDomain() domain.SnapshotInfo {
@@ -120,140 +133,512 @@ func (r rawSnapshot) toDomain() domain.SnapshotInfo {
 	}
 }
 
-type rawForgetGroup struct {
-	Keep   []rawSnapshot `json:"keep"`
-	Remove []rawSnapshot `json:"remove"`
+type streamCaptureReader struct {
+	r          io.Reader
+	totalBytes int64
+	preview    []byte
+	maxPreview int
+}
+
+func newStreamCaptureReader(r io.Reader) *streamCaptureReader {
+	return &streamCaptureReader{
+		r:          r,
+		maxPreview: streamPreviewCapBytes,
+	}
+}
+
+func (s *streamCaptureReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.totalBytes += int64(n)
+		if len(s.preview) < s.maxPreview {
+			take := min(n, s.maxPreview-len(s.preview))
+			s.preview = append(s.preview, p[:take]...)
+		}
+	}
+	return n, err
 }
 
 func parseSnapshotsJSON(data []byte) ([]domain.SnapshotInfo, error) {
-	return parseSnapshotsJSONWithMeta(data, false)
+	return parseSnapshotsJSONStream(bytes.NewReader(data))
 }
 
-func parseSnapshotsJSONWithMeta(data []byte, truncated bool) ([]domain.SnapshotInfo, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
-	}
-	var raw []rawSnapshot
-	err := json.Unmarshal(trimmed, &raw)
+func parseSnapshotsJSONStream(r io.Reader) ([]domain.SnapshotInfo, error) {
+	capReader := newStreamCaptureReader(r)
+	br := bufio.NewReaderSize(capReader, 32*1024)
+	skippedNoise, err := skipLeadingNonJSONLines(br)
 	if err != nil {
-		if extracted, ok := extractJSONArray(trimmed); ok {
-			if uErr := json.Unmarshal(extracted, &raw); uErr == nil {
-				err = nil
+		if errors.Is(err, io.EOF) {
+			if skippedNoise {
+				return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, io.ErrUnexpectedEOF)
 			}
+			return nil, nil
+		}
+		return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, err)
+	}
+
+	dec := json.NewDecoder(br)
+	var out []domain.SnapshotInfo
+	foundValue := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if foundValue {
+				break
+			}
+			return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, err)
+		}
+		if tok == nil {
+			foundValue = true
+			continue
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			if foundValue {
+				break
+			}
+			return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, fmt.Errorf("unexpected JSON token %v", tok))
+		}
+		switch delim {
+		case '[':
+			readAnyElem := false
+			for dec.More() {
+				snap, valid, err := decodeRawSnapshot(dec)
+				if err != nil {
+					if foundValue && !readAnyElem {
+						return out, nil
+					}
+					return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, err)
+				}
+				readAnyElem = true
+				if valid {
+					out = append(out, snap.toDomain())
+				}
+			}
+			endTok, err := dec.Token()
+			if err != nil || endTok != json.Delim(']') {
+				if err == nil {
+					err = fmt.Errorf("expected closing ], got %v", endTok)
+				}
+				return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, err)
+			}
+			foundValue = true
+		case '{':
+			snap, err := decodeRawSnapshotBody(dec)
+			if err != nil {
+				return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, err)
+			}
+			if snap.ID != "" || snap.ShortID != "" {
+				out = append(out, snap.toDomain())
+			}
+			foundValue = true
+		default:
+			if foundValue {
+				break
+			}
+			return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, fmt.Errorf("unexpected JSON delimiter %v", delim))
 		}
 	}
-	if err != nil {
-		var ndjson []rawSnapshot
-		forEachTrimmedLine(trimmed, func(line []byte) bool {
-			if len(line) < 2 {
-				return true
-			}
-			switch line[0] {
-			case '[':
-				var arr []rawSnapshot
-				if uErr := json.Unmarshal(line, &arr); uErr == nil {
-					ndjson = append(ndjson, arr...)
-				}
-			case '{':
-				var item rawSnapshot
-				if uErr := json.Unmarshal(line, &item); uErr == nil && (item.ID != "" || item.ShortID != "") {
-					ndjson = append(ndjson, item)
-				}
-			}
-			return true
-		})
-		if len(ndjson) > 0 {
-			raw = ndjson
-			err = nil
-		}
-	}
-	if err != nil {
-		return nil, wrapJSONParseError("snapshots", trimmed, truncated, err)
-	}
-	out := make([]domain.SnapshotInfo, len(raw))
-	for i, item := range raw {
-		out[i] = item.toDomain()
+	if !foundValue && skippedNoise {
+		return nil, wrapStreamJSONParseError("snapshots", capReader.totalBytes, capReader.preview, io.ErrUnexpectedEOF)
 	}
 	return out, nil
 }
 
 func parseForgetJSON(data []byte) (domain.ForgetResult, error) {
-	return parseForgetJSONWithMeta(data, false)
+	return parseForgetJSONStream(bytes.NewReader(data))
 }
 
-func parseForgetJSONWithMeta(data []byte, truncated bool) (domain.ForgetResult, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return domain.ForgetResult{}, nil
-	}
-	var groups []rawForgetGroup
-	err := json.Unmarshal(trimmed, &groups)
+func parseForgetJSONStream(r io.Reader) (domain.ForgetResult, error) {
+	capReader := newStreamCaptureReader(r)
+	br := bufio.NewReaderSize(capReader, 32*1024)
+	skippedNoise, err := skipLeadingNonJSONLines(br)
 	if err != nil {
-		if extracted, ok := extractJSONArray(trimmed); ok {
-			if uErr := json.Unmarshal(extracted, &groups); uErr == nil {
-				err = nil
+		if errors.Is(err, io.EOF) {
+			if skippedNoise {
+				return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, io.ErrUnexpectedEOF)
 			}
+			return domain.ForgetResult{}, nil
 		}
+		return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, err)
 	}
-	if err != nil {
-		var ndjson []rawForgetGroup
-		forEachTrimmedLine(trimmed, func(line []byte) bool {
-			if len(line) < 2 {
-				return true
-			}
-			switch line[0] {
-			case '[':
-				var arr []rawForgetGroup
-				if uErr := json.Unmarshal(line, &arr); uErr == nil {
-					ndjson = append(ndjson, arr...)
-				}
-			case '{':
-				var g rawForgetGroup
-				if uErr := json.Unmarshal(line, &g); uErr == nil && (len(g.Keep) > 0 || len(g.Remove) > 0) {
-					ndjson = append(ndjson, g)
-				}
-			}
-			return true
-		})
-		if len(ndjson) > 0 {
-			groups = ndjson
-			err = nil
-		}
-	}
-	if err != nil {
-		return domain.ForgetResult{}, wrapJSONParseError("forget", trimmed, truncated, err)
-	}
+
+	dec := json.NewDecoder(br)
 	var res domain.ForgetResult
-	for _, g := range groups {
-		for _, s := range g.Keep {
-			res.KeptSnapshots = append(res.KeptSnapshots, s.toDomain())
+	foundValue := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		for _, s := range g.Remove {
-			res.RemovedSnapshots = append(res.RemovedSnapshots, s.toDomain())
+		if err != nil {
+			if foundValue {
+				break
+			}
+			return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, err)
 		}
+		if tok == nil {
+			foundValue = true
+			continue
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			if foundValue {
+				break
+			}
+			return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, fmt.Errorf("unexpected JSON token %v", tok))
+		}
+		switch delim {
+		case '[':
+			readAnyElem := false
+			for dec.More() {
+				if err := decodeForgetGroup(dec, &res); err != nil {
+					if foundValue && !readAnyElem {
+						return res, nil
+					}
+					return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, err)
+				}
+				readAnyElem = true
+			}
+			endTok, err := dec.Token()
+			if err != nil || endTok != json.Delim(']') {
+				if err == nil {
+					err = fmt.Errorf("expected closing ], got %v", endTok)
+				}
+				return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, err)
+			}
+			foundValue = true
+		case '{':
+			if err := decodeForgetGroupBody(dec, &res); err != nil {
+				return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, err)
+			}
+			foundValue = true
+		default:
+			if foundValue {
+				break
+			}
+			return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, fmt.Errorf("unexpected JSON delimiter %v", delim))
+		}
+	}
+	if !foundValue && skippedNoise {
+		return domain.ForgetResult{}, wrapStreamJSONParseError("forget", capReader.totalBytes, capReader.preview, io.ErrUnexpectedEOF)
 	}
 	return res, nil
 }
 
-func extractJSONArray(data []byte) ([]byte, bool) {
-	start := bytes.IndexByte(data, '[')
-	end := bytes.LastIndexByte(data, ']')
-	if start < 0 || end <= start {
-		return nil, false
+func skipLeadingNonJSONLines(br *bufio.Reader) (bool, error) {
+	skipped := false
+	for {
+		for {
+			b, err := br.Peek(1)
+			if err != nil {
+				return skipped, err
+			}
+			if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
+				_, _ = br.ReadByte()
+				continue
+			}
+			break
+		}
+		b, err := br.Peek(1)
+		if err != nil {
+			return skipped, err
+		}
+		switch b[0] {
+		case '{':
+			return skipped, nil
+		case '[':
+			if isLikelyJSONArrayStart(br) {
+				return skipped, nil
+			}
+		case 'n':
+			if isStandaloneJSONNull(br) {
+				return skipped, nil
+			}
+		}
+		skipped = true
+		if _, err := br.ReadBytes('\n'); err != nil {
+			return skipped, err
+		}
 	}
-	return data[start : end+1], true
 }
 
-func wrapJSONParseError(subcmd string, data []byte, truncated bool, err error) error {
-	const maxPreviewBytes = 256
-	redacted := domain.RedactSecrets(strings.TrimSpace(string(data)))
-	preview := truncateUTF8Bytes(redacted, maxPreviewBytes)
-	truncNote := ""
-	if truncated {
-		truncNote = ", truncated=true"
+func isLikelyJSONArrayStart(br *bufio.Reader) bool {
+	peeked, err := br.Peek(64)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false
 	}
-	detail := fmt.Sprintf("parse restic %s JSON (len=%d%s, preview=%q): %v", subcmd, len(data), truncNote, preview, err)
+	for i := 1; i < len(peeked); i++ {
+		c := peeked[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		switch c {
+		case '{', ']', '[', '"', 'n', 't', 'f', '-':
+			return true
+		default:
+			return c >= '0' && c <= '9'
+		}
+	}
+	return true
+}
+
+func isStandaloneJSONNull(br *bufio.Reader) bool {
+	head, err := br.Peek(64)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	if len(head) < 4 || !bytes.Equal(head[:4], []byte("null")) {
+		return false
+	}
+	for i := 4; i < len(head); i++ {
+		switch head[i] {
+		case ' ', '\t':
+			continue
+		case '\r', '\n':
+			return true
+		default:
+			return false
+		}
+	}
+	return errors.Is(err, io.EOF)
+}
+
+func decodeForgetGroup(dec *json.Decoder, res *domain.ForgetResult) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		return nil
+	}
+	if tok != json.Delim('{') {
+		return fmt.Errorf("expected forget group object, got %v", tok)
+	}
+	return decodeForgetGroupBody(dec, res)
+}
+
+func decodeForgetGroupBody(dec *json.Decoder, res *domain.ForgetResult) error {
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fmt.Errorf("expected object key, got %v", keyTok)
+		}
+		switch key {
+		case "keep":
+			snaps, err := decodeSnapshotArray(dec)
+			if err != nil {
+				return err
+			}
+			res.KeptSnapshots = append(res.KeptSnapshots, snaps...)
+		case "remove":
+			snaps, err := decodeSnapshotArray(dec)
+			if err != nil {
+				return err
+			}
+			res.RemovedSnapshots = append(res.RemovedSnapshots, snaps...)
+		default:
+			if err := skipJSONValue(dec); err != nil {
+				return err
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if endTok != json.Delim('}') {
+		return fmt.Errorf("expected closing }, got %v", endTok)
+	}
+	return nil
+}
+
+func decodeSnapshotArray(dec *json.Decoder) ([]domain.SnapshotInfo, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if tok != json.Delim('[') {
+		return nil, fmt.Errorf("expected snapshot array, got %v", tok)
+	}
+	var out []domain.SnapshotInfo
+	for dec.More() {
+		snap, valid, err := decodeRawSnapshot(dec)
+		if err != nil {
+			return nil, err
+		}
+		if valid {
+			out = append(out, snap.toDomain())
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if endTok != json.Delim(']') {
+		return nil, fmt.Errorf("expected closing ], got %v", endTok)
+	}
+	return out, nil
+}
+
+func decodeRawSnapshot(dec *json.Decoder) (rawSnapshot, bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return rawSnapshot{}, false, err
+	}
+	if tok == nil {
+		return rawSnapshot{}, false, nil
+	}
+	if tok != json.Delim('{') {
+		return rawSnapshot{}, false, fmt.Errorf("expected snapshot object, got %v", tok)
+	}
+	snap, err := decodeRawSnapshotBody(dec)
+	if err != nil {
+		return rawSnapshot{}, false, err
+	}
+	return snap, true, nil
+}
+
+func decodeRawSnapshotBody(dec *json.Decoder) (rawSnapshot, error) {
+	var snap rawSnapshot
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return rawSnapshot{}, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return rawSnapshot{}, fmt.Errorf("expected snapshot key, got %v", keyTok)
+		}
+		switch key {
+		case "id":
+			if err := dec.Decode(&snap.ID); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "short_id":
+			if err := dec.Decode(&snap.ShortID); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "time":
+			if err := dec.Decode(&snap.Time); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "hostname":
+			if err := dec.Decode(&snap.Hostname); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "username":
+			if err := dec.Decode(&snap.Username); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "tags":
+			if err := dec.Decode(&snap.Tags); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "summary":
+			if err := dec.Decode(&snap.Summary); err != nil {
+				return rawSnapshot{}, err
+			}
+		case "paths":
+			paths, err := decodeCappedStringArray(dec, maxSnapshotPaths)
+			if err != nil {
+				return rawSnapshot{}, err
+			}
+			snap.Paths = paths
+		default:
+			if err := skipJSONValue(dec); err != nil {
+				return rawSnapshot{}, err
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return rawSnapshot{}, err
+	}
+	if endTok != json.Delim('}') {
+		return rawSnapshot{}, fmt.Errorf("expected closing }, got %v", endTok)
+	}
+	return snap, nil
+}
+
+func decodeCappedStringArray(dec *json.Decoder, limit int) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if tok != json.Delim('[') {
+		return nil, fmt.Errorf("expected string array, got %v", tok)
+	}
+	var out []string
+	for dec.More() {
+		var s string
+		if err := dec.Decode(&s); err != nil {
+			return nil, err
+		}
+		if len(out) < limit {
+			out = append(out, s)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if endTok != json.Delim(']') {
+		return nil, fmt.Errorf("expected closing ], got %v", endTok)
+	}
+	return out, nil
+}
+
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	if delim != '[' && delim != '{' {
+		return fmt.Errorf("unexpected JSON delimiter %v", delim)
+	}
+	depth := 1
+	for depth > 0 {
+		next, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := next.(json.Delim); ok {
+			switch d {
+			case '[', '{':
+				depth++
+			case ']', '}':
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+func wrapStreamJSONParseError(subcmd string, totalBytes int64, previewData []byte, err error) error {
+	redacted := domain.RedactSecrets(strings.TrimSpace(string(previewData)))
+	if strings.Contains(redacted, "-----BEGIN ") && strings.Contains(redacted, "PRIVATE KEY-----") {
+		redacted = truncatedPEMRe.ReplaceAllString(redacted, "[REDACTED]")
+	}
+	preview := truncateUTF8Bytes(redacted, maxErrorPreviewBytes)
+	detail := fmt.Sprintf("parse restic %s JSON (bytes=%d, preview=%q): %v", subcmd, totalBytes, preview, err)
 	return domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": detail})
 }
 
@@ -298,6 +683,37 @@ func parseListFilesNDJSON(data []byte) []domain.FileEntry {
 		return true
 	})
 	return entries
+}
+
+func parseListFilesNDJSONStream(r io.Reader) ([]domain.FileEntry, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var (
+		entries []domain.FileEntry
+		raw     rawListFileNode
+	)
+	for {
+		line, err := br.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			if entry, isNode, fastOK := fastParseListFileLine(trimmed); fastOK {
+				if isNode {
+					entries = append(entries, entry)
+				}
+			} else {
+				raw = rawListFileNode{}
+				if uErr := json.Unmarshal(trimmed, &raw); uErr == nil && (raw.StructType == "node" || raw.MessageType == "node") {
+					entries = append(entries, domain.FileEntry{
+						Name: raw.Name, Type: raw.Type, Path: raw.Path, Size: raw.Size, MTime: raw.MTime, Mode: raw.Mode,
+					})
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return entries, nil
+			}
+			return entries, err
+		}
+	}
 }
 
 type rawDiffLine struct {
