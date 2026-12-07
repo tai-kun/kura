@@ -110,6 +110,7 @@ func (e *ResticEngine) Backup(
 
 	var res domain.BackupResult
 	detailLog := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+	nonJSONStdout := newHeadTailBuffer(8*1024, 24*1024)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -119,6 +120,8 @@ func (e *ResticEngine) Backup(
 		}
 		ev, parseErr := parseBackupNDJSONBytes(line)
 		if parseErr != nil {
+			_, _ = nonJSONStdout.Write(line)
+			_, _ = nonJSONStdout.Write([]byte("\n"))
 			continue
 		}
 		switch ev.kind {
@@ -166,7 +169,11 @@ func (e *ResticEngine) Backup(
 			}
 			return res, nil
 		}
-		return res, classifyResticError(ctx.Err(), exitCode, stderrBuf.String(), waitErr)
+		errOutput := stderrBuf.String()
+		if strings.TrimSpace(errOutput) == "" && nonJSONStdout.Len() > 0 {
+			errOutput = nonJSONStdout.String()
+		}
+		return res, classifyResticErrorWithContext("backup", ctx.Err(), exitCode, errOutput, waitErr)
 	}
 	if scanErr != nil {
 		return res, domain.WrapCodedError(domain.ErrCodeEngineFailed, scanErr, map[string]any{"detail": scanErr.Error()})
@@ -181,11 +188,11 @@ func (e *ResticEngine) Snapshots(
 	passwordCmd []string,
 	tags []string,
 ) ([]domain.SnapshotInfo, error) {
-	stdout, _, err := e.runSubcommand(ctx, spec, passwordCmd, appendTagArgs([]string{"snapshots", "--json"}, tags)...)
+	stdout, _, truncated, err := e.runSubcommandWithMeta(ctx, spec, passwordCmd, appendTagArgs([]string{"snapshots", "--json"}, tags)...)
 	if err != nil {
 		return nil, err
 	}
-	return parseSnapshotsJSON(stdout)
+	return parseSnapshotsJSONWithMeta(stdout, truncated)
 }
 
 // Forget applies retention policy and enforces min_keep_guard before destructive removal.
@@ -219,11 +226,11 @@ func (e *ResticEngine) Forget(
 		if dryRun {
 			subArgs = append(subArgs, "--dry-run")
 		}
-		stdout, _, err := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
+		stdout, _, truncated, err := e.runSubcommandWithMeta(ctx, spec, req.PasswordCmd, subArgs...)
 		if err != nil {
 			return domain.ForgetResult{}, err
 		}
-		return parseForgetJSON(stdout)
+		return parseForgetJSONWithMeta(stdout, truncated)
 	}
 
 	if req.Retention.MinKeepGuard >= 1 {
@@ -322,7 +329,17 @@ func (e *ResticEngine) ListLocks(
 			}
 			lockOut, _, runErr := e.runSubcommand(workerCtx, spec, passwordCmd, "cat", "lock", "--no-lock", "--json", "--", lockID)
 			if runErr != nil {
+				if isDisappearedLockError(runErr) {
+					return
+				}
 				setErr(runErr)
+				return
+			}
+			trimmedLock := bytes.TrimSpace(lockOut)
+			if len(trimmedLock) == 0 {
+				setErr(domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+					"detail": fmt.Sprintf("parse lock %s: empty lock output", lockID),
+				}))
 				return
 			}
 			var raw struct {
@@ -331,7 +348,7 @@ func (e *ResticEngine) ListLocks(
 				Hostname  string    `json:"hostname"`
 				PID       int       `json:"pid"`
 			}
-			if uErr := json.Unmarshal(bytes.TrimSpace(lockOut), &raw); uErr != nil {
+			if uErr := json.Unmarshal(trimmedLock, &raw); uErr != nil {
 				setErr(domain.WrapCodedError(domain.ErrCodeEngineFailed, uErr, map[string]any{
 					"detail": fmt.Sprintf("parse lock %s: %v", lockID, uErr),
 				}))
@@ -346,7 +363,13 @@ func (e *ResticEngine) ListLocks(
 	if firstErr != nil {
 		return nil, firstErr
 	}
-	return locks, nil
+	validLocks := make([]domain.LockInfo, 0, len(locks))
+	for _, l := range locks {
+		if l.ID != "" {
+			validLocks = append(validLocks, l)
+		}
+	}
+	return validLocks, nil
 }
 
 // Unlock removes stale locks from the repository without using --remove-all.
@@ -511,11 +534,20 @@ func appendTagArgs(dst, tags []string) []string {
 }
 
 func (e *ResticEngine) runSubcommand(ctx context.Context, spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]byte, string, error) {
+	stdout, stderr, _, err := e.runSubcommandWithMeta(ctx, spec, passwordCmd, subArgs...)
+	return stdout, stderr, err
+}
+
+func (e *ResticEngine) runSubcommandWithMeta(ctx context.Context, spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]byte, string, bool, error) {
 	args, err := e.commandArgs(spec, passwordCmd, subArgs...)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
-	return e.run(ctx, spec, args)
+	subcmd := ""
+	if len(subArgs) > 0 {
+		subcmd = subArgs[0]
+	}
+	return e.run(ctx, spec, subcmd, args)
 }
 
 func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, subArgs ...string) ([]string, error) {
@@ -539,7 +571,7 @@ func (e *ResticEngine) commandArgs(spec port.RepoSpec, passwordCmd []string, sub
 	return append(args, subArgs...), nil
 }
 
-func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []string) ([]byte, string, error) {
+func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, subcmd string, args []string) ([]byte, string, bool, error) {
 	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
 	configureResticCancel(cmd)
 	cmd.Env = buildResticEnv(spec)
@@ -550,14 +582,15 @@ func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, args []strin
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Run(); err != nil {
-		return stdoutBuf.Bytes(), stderrBuf.String(), classifyResticError(ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
+		return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), classifyResticErrorWithContext(subcmd, ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
 	}
-	return stdoutBuf.Bytes(), stderrBuf.String(), nil
+	return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), nil
 }
 
 type limitedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func newLimitedBuffer(limit int) *limitedBuffer { return &limitedBuffer{limit: limit} }
@@ -567,15 +600,19 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	if l.buf.Len() < l.limit {
 		if rem := l.limit - l.buf.Len(); len(p) > rem {
 			p = p[:rem]
+			l.truncated = true
 		}
 		_, _ = l.buf.Write(p)
+	} else if len(p) > 0 {
+		l.truncated = true
 	}
 	return total, nil
 }
 
-func (l *limitedBuffer) Bytes() []byte  { return l.buf.Bytes() }
-func (l *limitedBuffer) String() string { return l.buf.String() }
-func (l *limitedBuffer) Len() int       { return l.buf.Len() }
+func (l *limitedBuffer) Bytes() []byte   { return l.buf.Bytes() }
+func (l *limitedBuffer) String() string  { return l.buf.String() }
+func (l *limitedBuffer) Len() int        { return l.buf.Len() }
+func (l *limitedBuffer) Truncated() bool { return l.truncated }
 
 func configureResticCancel(cmd *exec.Cmd) {
 	cmd.WaitDelay = resticCancelWaitDelay
@@ -936,11 +973,39 @@ func writeFilesList(runtimeDir string, files []string) (string, func(), error) {
 }
 
 func classifyResticError(ctxErr error, exitCode int, stderr string, cause error) error {
+	return classifyResticErrorWithContext("", ctxErr, exitCode, stderr, cause)
+}
+
+func formatResticErrorDetail(subcmd string, exitCode int, detail string) string {
+	if subcmd == "" {
+		return detail
+	}
+	prefix := "restic " + subcmd
+	if exitCode >= 0 {
+		prefix = fmt.Sprintf("restic %s (exit %d)", subcmd, exitCode)
+	}
+	if detail == "" {
+		return prefix
+	}
+	return prefix + ": " + detail
+}
+
+func isDisappearedLockError(err error) bool {
+	lower := strings.ToLower(domain.ErrorDetail(err))
+	for _, needle := range []string{"no such file", "does not exist", "not found"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyResticErrorWithContext(subcmd string, ctxErr error, exitCode int, stderr string, cause error) error {
 	trimmed := strings.TrimSpace(domain.RedactSecrets(stderr))
 	if errors.Is(ctxErr, context.Canceled) || exitCode == 130 {
 		var params map[string]any
 		if trimmed != "" {
-			params = map[string]any{"detail": trimmed}
+			params = map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)}
 		}
 		return domain.WrapCodedError(domain.ErrCodeCanceled, cause, params)
 	}
@@ -952,14 +1017,14 @@ func classifyResticError(ctxErr error, exitCode int, stderr string, cause error)
 		if detail == "" {
 			detail = context.DeadlineExceeded.Error()
 		}
-		return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": detail})
+		return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, detail)})
 	}
 	lower := strings.ToLower(trimmed)
 	if exitCode == 10 || strings.Contains(lower, "is there a repository at the following location") || strings.Contains(lower, "repository does not exist") {
-		return domain.WrapCodedError(domain.ErrCodeEngineRepoNotFound, cause, map[string]any{"detail": trimmed})
+		return domain.WrapCodedError(domain.ErrCodeEngineRepoNotFound, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
 	if exitCode == 11 || strings.Contains(lower, "already locked") || strings.Contains(lower, "unable to create lock") {
-		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": trimmed})
+		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
 	for _, needle := range []string{
 		"429", "502", "503", "504", "timeout", "timed out",
@@ -969,13 +1034,13 @@ func classifyResticError(ctxErr error, exitCode int, stderr string, cause error)
 		"unexpected eof", "backend error",
 	} {
 		if strings.Contains(lower, needle) {
-			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": trimmed})
+			return domain.WrapCodedError(domain.ErrCodeEngineTransient, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 		}
 	}
 	if trimmed == "" && cause != nil {
 		trimmed = domain.RedactSecrets(cause.Error())
 	}
-	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": trimmed})
+	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 }
 
 func extractExitCode(err error) int {
