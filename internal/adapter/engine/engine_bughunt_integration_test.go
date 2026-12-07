@@ -4,11 +4,11 @@ package engine
 
 import (
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -30,21 +30,38 @@ func placeRcloneCopyOrSymlink(t *testing.T, rcloneBin, destDir string) string {
 			return dst
 		}
 	}
-	srcFile, err := os.Open(rcloneBin) //nolint:gosec // copies resolved system rclone binary for integration test
-	if err != nil {
-		t.Fatalf("open rclone binary: %v", err)
+	// Build a tiny forwarding wrapper instead of copying rcloneBin directly because
+	// package-manager shims (e.g. Chocolatey on Windows) break when relocated.
+	srcDir := t.TempDir()
+	mainGo := `package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+)
+
+func main() {
+	cmd := exec.Command(` + strconv.Quote(rcloneBin) + `, os.Args[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.ExitCode())
+		}
+		os.Exit(1)
 	}
-	defer func() { _ = srcFile.Close() }()
-	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700) //nolint:gosec // test temp binary
-	if err != nil {
-		t.Fatalf("create copied rclone binary: %v", err)
+}
+`
+	mainPath := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(mainPath, []byte(mainGo), 0o600); err != nil {
+		t.Fatalf("write rclone wrapper main.go: %v", err)
 	}
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		_ = dstFile.Close()
-		t.Fatalf("copy rclone binary: %v", err)
-	}
-	if err := dstFile.Close(); err != nil {
-		t.Fatalf("close copied rclone binary: %v", err)
+	cmd := exec.Command("go", "build", "-o", dst, mainPath) //nolint:gosec // compiles tiny test wrapper in temp dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build rclone wrapper: %v (%s)", err, string(out))
 	}
 	return dst
 }
