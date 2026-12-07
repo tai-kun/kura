@@ -23,6 +23,15 @@ async function renderApp(): Promise<void> {
   });
 }
 
+async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("combobox", { name: ariaLabel }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+  });
+}
+
 describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
   it("renders empty state with 3-step onboarding guide and clear Japanese CTAs", async () => {
     // Arrange & Act
@@ -40,28 +49,17 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     await renderApp();
     expect(screen.getByText("ホーム")).toBeTruthy();
 
-    // Act: switch theme to dark, then light, then system
-    const themeSelect = screen.getByLabelText("テーマ");
-    await act(async () => {
-      fireEvent.change(themeSelect, { target: { value: "dark" } });
-    });
+    // Act
+    await selectOption("テーマ", "ダーク");
     expect(document.documentElement.dataset.theme).toBe("dark");
 
-    await act(async () => {
-      fireEvent.change(themeSelect, { target: { value: "light" } });
-    });
+    await selectOption("テーマ", "ライト");
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    await act(async () => {
-      fireEvent.change(themeSelect, { target: { value: "system" } });
-    });
+    await selectOption("テーマ", "システム（既定）");
     expect(["light", "dark"]).toContain(document.documentElement.dataset.theme);
 
-    // Act: switch language via select
-    const langSelect = screen.getByLabelText("言語");
-    await act(async () => {
-      fireEvent.change(langSelect, { target: { value: "en" } });
-    });
+    await selectOption("言語", "English");
 
     // Assert
     expect(screen.getByText("Dashboard")).toBeTruthy();
@@ -95,7 +93,7 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     expect(screen.getByText(/接続確認パス/)).toBeTruthy();
   });
 
-  it("supports progressive disclosure in History & Diagnostics filters and expandable run rows", async () => {
+  it("always shows History & Diagnostics filters and displays localized error summary and copyable detail log in expanded run rows", async () => {
     // Arrange
     const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
     vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
@@ -122,15 +120,216 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
 
     // Act
     fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
-    fireEvent.click(screen.getByRole("button", { name: /絞り込み/ }));
 
-    // Assert filter controls + resolved profile/provider label + expandable detail log
-    expect(screen.getByLabelText("Filter status")).toBeTruthy();
-    expect(screen.getByLabelText("Filter operation")).toBeTruthy();
+    // Assert
+    expect(screen.getByRole("combobox", { name: "Filter status" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Filter operation" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "絞り込みを解除" })).toBeNull();
+
+    // Act
+    await selectOption("Filter status", "失敗");
+    expect(screen.getByRole("button", { name: "絞り込みを解除" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "絞り込みを解除" }));
+    expect(screen.queryByRole("button", { name: "絞り込みを解除" })).toBeNull();
+
     const rowBtn = screen.getByRole("button", { name: /仕事用 \/ パソコン・外付けドライブ/ });
     fireEvent.click(rowBtn);
+
+    // Assert
+    expect(
+      screen.getByText("バックアップ処理の実行に失敗しました: disk full on /mnt/backup"),
+    ).toBeTruthy();
     expect(screen.getByText("error.engine.failed")).toBeTruthy();
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
+  });
+
+  it("shows target status badges on Home, disables Run Now while backing up, and guards double invocation", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    let resolveRun: ((rec: Awaited<ReturnType<typeof kuraApi.backup.runNow>>) => void) | undefined;
+    const runSpy = vi.spyOn(kuraApi.backup, "runNow").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve;
+        }),
+    );
+    await renderApp();
+
+    // Assert
+    expect(screen.getByText("待機中")).toBeTruthy();
+
+    // Act
+    const runBtn = screen.getByRole("button", { name: "今すぐバックアップ" });
+    await act(async () => {
+      fireEvent.click(runBtn);
+    });
+
+    // Assert
+    const runningBtn = screen.getByRole("button", { name: /バックアップ中…/ });
+    expect(runningBtn.hasAttribute("disabled")).toBe(true);
+    expect(runningBtn.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText("バックアップ中")).toBeTruthy();
+
+    // Act
+    fireEvent.click(runningBtn);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRun?.({
+        id: "run-ok-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-06T02:00:00Z",
+        finishedAt: "2026-12-06T02:01:00Z",
+        filesNew: 2,
+        filesChanged: 0,
+        filesUnmodified: 5,
+        bytesAdded: 512,
+        bytesProcessed: 1024,
+        skippedCount: 0,
+      });
+    });
+
+    // Assert
+    expect(screen.getByRole("button", { name: "今すぐバックアップ" })).toBeTruthy();
+  });
+
+  it("manages History & Diagnostics unread badge and keeps newly arriving events read while viewing diagnostics", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    let completedCb: ((rec: Awaited<ReturnType<typeof kuraApi.backup.runNow>>) => void) | undefined;
+    vi.spyOn(kuraApi.events, "onBackupCompleted").mockImplementation((cb) => {
+      completedCb = cb;
+      return () => {};
+    });
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "run-fail-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "failed",
+        startedAt: "2026-12-06T01:00:00Z",
+        finishedAt: "2026-12-06T01:01:00Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+    await renderApp();
+
+    // Assert
+    expect(screen.getByTestId("diagnostics-unread-badge").textContent).toBe("1");
+
+    // Act
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    });
+
+    // Assert
+    expect(screen.queryByTestId("diagnostics-unread-badge")).toBeNull();
+
+    // Act
+    await act(async () => {
+      completedCb?.({
+        id: "run-fail-2",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "failed",
+        startedAt: "2026-12-06T02:00:00Z",
+        finishedAt: "2026-12-06T02:01:00Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      });
+    });
+
+    // Assert
+    expect(screen.queryByTestId("diagnostics-unread-badge")).toBeNull();
+  });
+
+  it("supports manual update checks for up-to-date, available update, and structured error details", async () => {
+    // Arrange
+    let resolveCheck:
+      | ((status: Awaited<ReturnType<typeof kuraApi.update.checkNow>>) => void)
+      | undefined;
+    const checkSpy = vi
+      .spyOn(kuraApi.update, "checkNow")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCheck = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          JSON.stringify({
+            code: "error.operation.timeout",
+            detail: "GET https://api.github.com/releases/latest: i/o timeout",
+          }),
+        ),
+      );
+    await renderApp();
+
+    // Act
+    const checkBtn = screen.getByRole("button", { name: "アップデートを確認" });
+    await act(async () => {
+      fireEvent.click(checkBtn);
+    });
+
+    // Assert
+    const checkingBtn = screen.getByRole("button", { name: /確認中…/ });
+    expect(checkingBtn.hasAttribute("disabled")).toBe(true);
+
+    // Act
+    await act(async () => {
+      resolveCheck?.({
+        currentVersion: "0.2.1",
+        available: false,
+        skipped: false,
+        checkEnabled: true,
+        canSelfUpgrade: true,
+        installMode: "user_binary",
+      });
+    });
+
+    // Assert
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText("最新バージョンです").length).toBeGreaterThan(0);
+
+    // Act
+    await selectOption("言語", "English");
+    expect(screen.getByText("Up to date")).toBeTruthy();
+    await selectOption("Language", "日本語");
+
+    // Act
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "アップデートを確認" }));
+    });
+
+    // Assert
+    const errToast = document.querySelector('[data-slot="toast"][data-type="error"]');
+    expect(errToast?.textContent).toContain("アップデートの確認に失敗しました");
+    fireEvent.click(screen.getByTestId("notification-center-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: "詳細を表示" }));
+    expect(
+      screen.getByText("GET https://api.github.com/releases/latest: i/o timeout"),
+    ).toBeTruthy();
   });
 
   it("highlights PQ-TLS not-ready status in error color with remediation help popover", async () => {

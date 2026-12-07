@@ -24,6 +24,15 @@ async function renderApp(): Promise<void> {
   });
 }
 
+async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("combobox", { name: ariaLabel }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+  });
+}
+
 describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
   it("uses the profile's actual primary target ID instead of hardcoded 'local' on Restore tab", async () => {
     const gdriveOnly = createDefaultProfile(
@@ -91,9 +100,7 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     });
     expect(screen.getByText(/report\.pdf/)).toBeTruthy();
 
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText("Restore target"), { target: { value: "gdrive" } });
-    });
+    await selectOption("Restore target", /gdrive/);
 
     expect(screen.queryByText("aaaa1111")).toBeNull();
     expect(screen.queryByText(/report\.pdf/)).toBeNull();
