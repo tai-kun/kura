@@ -426,6 +426,23 @@ async function main() {
       }
       return res.result?.value;
     };
+    const waitFor = async (predicate, label, timeoutMs = 5000, intervalMs = 100) => {
+      const deadline = Date.now() + timeoutMs;
+      let lastError = null;
+      while (Date.now() < deadline) {
+        try {
+          if (await predicate()) {
+            return;
+          }
+          lastError = null;
+        } catch (err) {
+          lastError = err;
+        }
+        await sleep(intervalMs);
+      }
+      const suffix = lastError ? ` (last error: ${lastError.message})` : "";
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}${suffix}`);
+    };
 
     ws.onMessage((text) => {
       const msg = JSON.parse(text);
@@ -562,16 +579,36 @@ async function main() {
     console.log("PASS [5/6] Updater badge, ApplyUpgrade, and SkipVersion flow verified");
 
     // 6. Verify unsigned local build (canSelfUpgrade=false) opens release page via Browser.OpenURL
+    const expectedReleaseUrl = "https://github.com/tai-kun/kura/releases/tag/v0.3.0";
     updateState = { ...updateState, available: true, skipped: false, canSelfUpgrade: false };
     await send("Page.reload", { ignoreCache: true });
-    await sleep(800);
-    await evalJS(`[...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.click()`);
-    await sleep(200);
-    await evalJS(`[...document.querySelectorAll('.update-popover button')].find((b) => b.textContent?.includes('リリースページを開く'))?.click()`);
-    await sleep(250);
+    await waitFor(
+      () =>
+        evalJS(
+          `[...document.querySelectorAll('footer button')].some((b) => b.textContent?.includes('v0.3.0'))`,
+        ),
+      "update badge button for v0.3.0 after reload",
+    );
+    await evalJS(
+      `[...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.click()`,
+    );
+    await waitFor(
+      () =>
+        evalJS(
+          `[...document.querySelectorAll('.update-popover button')].some((b) => b.textContent?.includes('リリースページを開く'))`,
+        ),
+      "open release page button in update popover",
+    );
+    await evalJS(
+      `[...document.querySelectorAll('.update-popover button')].find((b) => b.textContent?.includes('リリースページを開く'))?.click()`,
+    );
+    await waitFor(
+      () => openedUrls.includes(expectedReleaseUrl),
+      "release URL to be opened via Browser.OpenURL",
+    );
     assert.equal(applyUpgradeCalls, 1, "Unsigned build must not call ApplyUpgrade");
     assert.ok(
-      openedUrls.includes("https://github.com/tai-kun/kura/releases/tag/v0.3.0"),
+      openedUrls.includes(expectedReleaseUrl),
       `Expected release URL to be opened via Browser.OpenURL, got: ${JSON.stringify(openedUrls)}`,
     );
     assert.deepEqual(pageErrors, [], `Unexpected page exceptions: ${pageErrors.join("; ")}`);
