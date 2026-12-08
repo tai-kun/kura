@@ -112,3 +112,35 @@ export function formatSchedule(raw: string | undefined, lang: Language): string 
 
   return value;
 }
+
+export interface MiddleEllipsisPath {
+  start: string;
+  end: string;
+}
+
+/**
+ * Splits a file/folder path into start and end parts so CSS flexbox truncates
+ * the middle with an ellipsis while keeping both prefix and trailing filename visible.
+ */
+export function splitPathForMiddleEllipsis(path: string): MiddleEllipsisPath {
+  if (path.length <= 12) {
+    return { start: path, end: "" };
+  }
+  const normalized = path.replaceAll("\\", "/");
+  const lastSlash = normalized.lastIndexOf("/");
+  if (lastSlash >= 4 && lastSlash < path.length - 1) {
+    const tailLen = path.length - lastSlash;
+    if (tailLen <= 32) {
+      return {
+        start: path.slice(0, lastSlash),
+        end: path.slice(lastSlash),
+      };
+    }
+  }
+  const tailLen = Math.min(18, Math.max(6, Math.floor(path.length * 0.4)));
+  const splitAt = path.length - tailLen;
+  return {
+    start: path.slice(0, splitAt),
+    end: path.slice(splitAt),
+  };
+}

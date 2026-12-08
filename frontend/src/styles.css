@@ -1044,14 +1044,102 @@ th {
   flex-direction: column;
   overflow: visible;
 }
-.restore-split {
+[data-slot="resizable"].restore-resizable {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  gap: 16px;
+  min-width: 0;
+  display: flex;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   overflow: visible;
+}
+[data-slot="resizable-panel"].restore-resizable-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  overflow: visible;
+}
+[data-slot="resizable-panel"].restore-resizable-panel > .restore-pane {
+  flex: 1;
+}
+[data-slot="resizable-handle"].restore-resize-handle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  border-radius: 6px;
+  transition: background-color 140ms var(--ease-out);
+}
+[data-slot="resizable-handle"].restore-resize-handle:is(
+    [data-hovering],
+    [data-dragging],
+    :focus-visible
+  ) {
+  background: var(--accent-soft);
+  outline-offset: -2px;
+}
+.restore-resize-grip {
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.5;
+  transition:
+    background-color 140ms var(--ease-out),
+    opacity 140ms var(--ease-out);
+}
+[data-slot="resizable-handle"].restore-resize-handle:is(
+    [data-hovering],
+    [data-dragging],
+    :focus-visible
+  )
+  .restore-resize-grip {
+  background: var(--accent);
+  opacity: 1;
+}
+.restore-file-row-text {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.restore-file-path {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.restore-file-path-start {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 24px;
+  flex: 0 1 auto;
+}
+.restore-file-path-end {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.restore-file-size {
+  flex: 0 0 auto;
+  white-space: pre;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .restore-pane {
   min-height: 0;
