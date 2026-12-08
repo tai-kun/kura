@@ -581,11 +581,80 @@ export function SnapshotDiffDialog({
           )}
 
           {loading ? (
-            <div className="restore-diff-loading">
-              <div className="skeleton skeleton-line" style={{ width: "65%" }} />
-              <div className="skeleton skeleton-line" style={{ width: "88%" }} />
-              <div className="skeleton skeleton-line" style={{ width: "72%" }} />
-            </div>
+            <>
+              <div
+                className="restore-diff-stat-bar restore-diff-stat-bar-skeleton"
+                aria-hidden="true"
+              />
+
+              <div className="restore-diff-toolbar">
+                <div
+                  className="restore-diff-chips"
+                  role="group"
+                  aria-label={ui("変更種別フィルタ", "Filter by change type")}
+                >
+                  <button type="button" className="restore-diff-chip" disabled>
+                    <span>{ui("すべて", "All")}</span>
+                  </button>
+                  <button type="button" className="restore-diff-chip is-added" disabled>
+                    <span className="restore-diff-dot is-added" aria-hidden="true" />
+                    <span>{ui("追加", "Added")}</span>
+                  </button>
+                  <button type="button" className="restore-diff-chip is-modified" disabled>
+                    <span className="restore-diff-dot is-modified" aria-hidden="true" />
+                    <span>{ui("変更", "Modified")}</span>
+                  </button>
+                  <button type="button" className="restore-diff-chip is-removed" disabled>
+                    <span className="restore-diff-dot is-removed" aria-hidden="true" />
+                    <span>{ui("削除", "Removed")}</span>
+                  </button>
+                </div>
+
+                <Input
+                  className="restore-diff-search"
+                  aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
+                  placeholder={ui("パスで絞り込み", "Filter by path")}
+                  value=""
+                  disabled
+                  readOnly
+                />
+              </div>
+
+              <div
+                className="restore-diff-tree-container restore-diff-skeleton-tree"
+                aria-busy="true"
+              >
+                {[
+                  { kind: "folder", level: 0, width: "22%" },
+                  { kind: "folder", level: 1, width: "28%" },
+                  { kind: "file", level: 2, width: "44%" },
+                  { kind: "file", level: 2, width: "52%" },
+                  { kind: "file", level: 2, width: "38%" },
+                  { kind: "folder", level: 1, width: "34%" },
+                  { kind: "file", level: 2, width: "46%" },
+                  { kind: "file", level: 2, width: "32%" },
+                  { kind: "folder", level: 1, width: "26%" },
+                  { kind: "file", level: 2, width: "50%" },
+                ].map((row, idx) => (
+                  <div
+                    key={idx}
+                    className={`restore-diff-skeleton-row is-${row.kind}`}
+                    style={{
+                      paddingInlineStart: `calc(var(--diff-gutter, 50px) + ${row.level * 18 + 8}px)`,
+                    }}
+                  >
+                    {row.kind === "file" && (
+                      <span className="skeleton-pill restore-diff-skeleton-pill" />
+                    )}
+                    <span
+                      className="skeleton-line restore-diff-skeleton-name"
+                      style={{ width: row.width }}
+                    />
+                    <span className="skeleton-line restore-diff-skeleton-meta" />
+                  </div>
+                ))}
+              </div>
+            </>
           ) : counts.total === 0 ? (
             <EmptyState
               icon={false}
@@ -732,26 +801,36 @@ export function SnapshotDiffDialog({
 
           <div className="row-between restore-diff-footer">
             <div className="row-compact">
-              {!loading && counts.total > 0 && (
+              {loading ? (
                 <>
-                  <span className="restore-diff-footer-count">
-                    {filtered.length === counts.total
-                      ? ui(`${counts.total} 件を表示中`, `Showing ${counts.total}`)
-                      : ui(
-                          `${counts.total} 件中 ${filtered.length} 件を表示`,
-                          `Showing ${filtered.length} of ${counts.total}`,
-                        )}
-                  </span>
-                  <Button
-                    type="button"
-                    className="btn-compact"
-                    disabled={filtered.length === 0}
-                    onClick={handleCopy}
-                  >
-                    {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    {copied ? ui("コピーしました", "Copied") : ui("差分をコピー", "Copy diff")}
+                  <span className="skeleton-line" style={{ width: 88, height: 14 }} />
+                  <Button type="button" className="btn-compact" disabled>
+                    <CopyIcon size={13} />
+                    {ui("差分をコピー", "Copy diff")}
                   </Button>
                 </>
+              ) : (
+                counts.total > 0 && (
+                  <>
+                    <span className="restore-diff-footer-count">
+                      {filtered.length === counts.total
+                        ? ui(`${counts.total} 件を表示中`, `Showing ${counts.total}`)
+                        : ui(
+                            `${counts.total} 件中 ${filtered.length} 件を表示`,
+                            `Showing ${filtered.length} of ${counts.total}`,
+                          )}
+                    </span>
+                    <Button
+                      type="button"
+                      className="btn-compact"
+                      disabled={filtered.length === 0}
+                      onClick={handleCopy}
+                    >
+                      {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                      {copied ? ui("コピーしました", "Copied") : ui("差分をコピー", "Copy diff")}
+                    </Button>
+                  </>
+                )
               )}
             </div>
             <DialogClose>{ui("閉じる", "Close")}</DialogClose>

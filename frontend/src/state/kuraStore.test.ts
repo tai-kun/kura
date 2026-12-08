@@ -12,6 +12,7 @@ import {
   FAST_SYNC_INTERVAL_MS,
   FOCUS_SYNC_THROTTLE_MS,
   LOW_SEVERITY_HISTORY_TTL_MS,
+  TOAST_AUTO_DISMISS_MS,
   buildHealthIssueKey,
   cancelBackupRun,
   changeStoreTheme,
@@ -738,5 +739,28 @@ describe("kuraStore declarative backup actions, deduplicated notifications & ada
     // Assert
     expect(getKuraSnapshot().runs).toHaveLength(0);
     expect(getKuraSnapshot().notifications).toHaveLength(0);
+  });
+
+  it("auto-dismisses toasts after 5 seconds for all severities without deleting them from notification history", () => {
+    vi.useFakeTimers();
+    try {
+      expect(TOAST_AUTO_DISMISS_MS).toBe(5000);
+      const spy = vi.spyOn(kuraToaster, "error");
+      const id = pushNotification({
+        title: "Fatal error",
+        severity: "error",
+        description: "Disk full",
+      });
+      expect(spy).toHaveBeenCalledWith(
+        "Fatal error",
+        expect.objectContaining({ id, duration: 5000 }),
+      );
+      vi.advanceTimersByTime(5000);
+      // Notification remains in the notification center list after the toast retracts
+      expect(getKuraSnapshot().notifications.some((n) => n.id === id)).toBe(true);
+      spy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -198,11 +198,11 @@ export function VirtualList<T>({
                     height: safeItemHeight,
                     display: "flex",
                     alignItems: "center",
-                    overflow: "hidden",
+                    overflow: "visible",
                     minWidth: 0,
                     boxSizing: "border-box",
                     borderBottom: "1px solid var(--border)",
-                    paddingInline: 0,
+                    paddingInline: 4,
                   }}
                 >
                   {renderItem(item, index)}

@@ -68,11 +68,12 @@ export const FOCUS_SYNC_THROTTLE_MS = 3000;
 const MAX_NOTIFICATION_HISTORY = 50;
 const MAX_SEEN_RUN_IDS = 100;
 const MAX_NOTIFIED_RUN_IDS = 200;
+export const TOAST_AUTO_DISMISS_MS = 5000;
 const TOAST_DURATION_MS: Record<NotificationSeverity, number> = {
-  info: 4500,
-  success: 4500,
-  warning: 8000,
-  error: Number.POSITIVE_INFINITY,
+  info: TOAST_AUTO_DISMISS_MS,
+  success: TOAST_AUTO_DISMISS_MS,
+  warning: TOAST_AUTO_DISMISS_MS,
+  error: TOAST_AUTO_DISMISS_MS,
 };
 
 const WARNING_ERROR_CODES = new Set([

@@ -49,15 +49,19 @@ import {
   SettingSwitchRow,
 } from "./components/FormControls";
 import {
-  ChevronIcon,
+  ChevronRightIcon,
   DashboardIcon,
   DiagnosticsIcon,
+  GlobeIcon,
   KuraMarkIcon,
   LinkIcon,
+  MonitorIcon,
+  MoonIcon,
   PlayIcon,
   PlusIcon,
   ProfilesIcon,
   RestoreIcon,
+  SunIcon,
 } from "./components/Icons";
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
@@ -194,12 +198,39 @@ export function App() {
   );
 }
 
-function SkeletonLines({ title }: { title?: boolean }) {
+function RestoreFilesSkeleton() {
+  const widths = ["62%", "48%", "74%", "56%", "68%", "44%", "70%", "52%"];
   return (
-    <div className="stack" aria-busy="true">
-      {title && <div className="skeleton-line skeleton-title" />}
-      <div className="skeleton-line" />
-      <div className="skeleton-line skeleton-short" />
+    <div className="restore-files-skeleton" aria-busy="true">
+      {widths.map((w, idx) => (
+        <div key={idx} className="restore-files-skeleton-row">
+          <span className="skeleton-box" />
+          <span className="skeleton-line" style={{ width: w }} />
+          <span className="skeleton-line restore-files-skeleton-size" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EnvTableSkeleton() {
+  const widths = ["42%", "58%", "36%", "48%", "52%", "44%"];
+  return (
+    <div className="table-scroll" aria-busy="true">
+      <table className="kv-table kv-skeleton-table">
+        <tbody>
+          {widths.map((w, idx) => (
+            <tr key={idx}>
+              <td>
+                <span className="skeleton-line" style={{ width: "68%" }} />
+              </td>
+              <td>
+                <span className="skeleton-line" style={{ width: w }} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -209,24 +240,50 @@ function AppSkeleton() {
     <div className="app-shell" aria-busy="true" aria-label="Loading Kura">
       <header className="row-between top-nav">
         <div className="row">
-          <span className="row-compact brand">Kura</span>
-          <div className="skeleton-line" style={{ width: 320 }} />
+          <span className="row-compact brand">
+            <KuraMarkIcon />
+            <span>Kura</span>
+          </span>
+          <div className="row-compact">
+            {[72, 88, 108, 84].map((w, i) => (
+              <div key={i} className="skeleton-line" style={{ width: w, height: 22 }} />
+            ))}
+          </div>
         </div>
-        <div className="skeleton-line" style={{ width: 96 }} />
+        <div className="row-compact">
+          <div className="skeleton-box" style={{ width: 32, height: 32, borderRadius: 8 }} />
+          <div className="skeleton-box" style={{ width: 32, height: 32, borderRadius: 8 }} />
+        </div>
       </header>
       <main className="flex-col main-content">
         <div className="flex-col page-frame">
           <div className="vault-summary">
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="stack stat-card">
-                <SkeletonLines title />
+                <div className="skeleton-line" style={{ width: "48%", height: 12 }} />
+                <div className="skeleton-line" style={{ width: "36%", height: 26 }} />
+                <div className="skeleton-line" style={{ width: "70%", height: 12 }} />
               </div>
             ))}
           </div>
           <div className="grid-2">
             {[0, 1].map((i) => (
-              <div key={i} className="card">
-                <SkeletonLines title />
+              <div key={i} className="card stack">
+                <div className="row-between">
+                  <div className="skeleton-line skeleton-title" style={{ width: "42%" }} />
+                  <div
+                    className="skeleton-line"
+                    style={{ width: 92, height: 30, borderRadius: 8 }}
+                  />
+                </div>
+                <div
+                  className="skeleton-line"
+                  style={{ width: "100%", height: 42, borderRadius: 8 }}
+                />
+                <div
+                  className="skeleton-line"
+                  style={{ width: "100%", height: 42, borderRadius: 8 }}
+                />
               </div>
             ))}
           </div>
@@ -1060,7 +1117,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             ariaLabel="Restore target"
             value={effectiveRestoreTargetId}
             options={effectiveRestoreTargets.map(
-              (tgt) => [tgt.id, `${t(`provider.${tgt.type}.name`)} (${tgt.id})`] as const,
+              (tgt) => [tgt.id, t(`provider.${tgt.type}.name`)] as const,
             )}
             onChange={(targetId) => {
               reqIdRef.current.snapshots += 1;
@@ -1117,7 +1174,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 !store.health.fuse.available ||
                 !effectiveRestoreProfileId ||
                 !effectiveRestoreTargetId ||
-                busy.mount
+                busy.mount ||
+                busy.snapshots
               }
               onClick={() =>
                 runBusy("mount", async () => {
@@ -1137,7 +1195,85 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
         <div className="restore-body">
           {busy.snapshots && restore.snapshots.length === 0 ? (
-            <SkeletonLines title />
+            <div className="restore-split" aria-busy="true">
+              <div className="restore-pane restore-snapshot-pane">
+                <div className="restore-snapshot-scroll">
+                  <table className="restore-snapshot-table">
+                    <thead>
+                      <tr>
+                        <th className="snapshot-check-col">
+                          <span className="sr-only">{ui("比較選択", "Compare")}</span>
+                        </th>
+                        <th>{ui("履歴ID", "ID")}</th>
+                        <th>{ui("日時", "Time")}</th>
+                        <th>{ui("容量", "Size")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[0, 1, 2, 3, 4, 5].map((i) => (
+                        <tr key={i} className="snapshot-skeleton-row">
+                          <td className="snapshot-check-cell">
+                            <span className="skeleton-box" />
+                          </td>
+                          <td>
+                            <span className="skeleton-line" style={{ width: 68 }} />
+                          </td>
+                          <td>
+                            <span className="skeleton-line" style={{ width: 136 }} />
+                          </td>
+                          <td>
+                            <span className="skeleton-line" style={{ width: 56 }} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="restore-pane restore-files-pane">
+                <div className="restore-filter-bar">
+                  <SelectBox
+                    ariaLabel={ui("絞り込み方法", "Filter mode")}
+                    value={restore.filterMode}
+                    disabled
+                    options={[
+                      ["name", ui("ファイル名", "File name")],
+                      ["ext", ui("拡張子", "Extension")],
+                      ["glob", ui("globパターン", "Glob pattern")],
+                    ]}
+                    onChange={() => undefined}
+                  />
+                  <Input
+                    className="restore-filter-input"
+                    aria-label={ui("ファイル名で絞り込み", "Filter by file name")}
+                    placeholder={ui("ファイル名で絞り込み", "Filter by file name")}
+                    value=""
+                    disabled
+                    readOnly
+                  />
+                </div>
+                <div className="restore-files-area">
+                  <RestoreFilesSkeleton />
+                </div>
+                <div className="restore-controls">
+                  <LabeledField
+                    label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
+                  >
+                    <Input
+                      disabled
+                      readOnly
+                      value={restore.destDir}
+                      placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
+                    />
+                  </LabeledField>
+                  <div className="restore-action-row">
+                    <Button data-variant="solid" disabled>
+                      {t("restore.to_folder")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
           ) : restore.snapshots.length === 0 ? (
             <EmptyState
               title={ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}
@@ -1160,7 +1296,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         </th>
                         <th>{ui("履歴ID", "ID")}</th>
                         <th>{ui("日時", "Time")}</th>
-                        <th>{ui("パソコン名", "Host")}</th>
                         <th>{ui("容量", "Size")}</th>
                       </tr>
                     </thead>
@@ -1248,7 +1383,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                               <code>{s.shortId}</code>
                             </td>
                             <td>{formatDateTime(s.time, store.lang)}</td>
-                            <td>{s.hostname}</td>
                             <td>{formatBytes(s.size ?? 0)}</td>
                           </tr>
                         );
@@ -1319,6 +1453,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   <SelectBox
                     ariaLabel={ui("絞り込み方法", "Filter mode")}
                     value={restore.filterMode}
+                    disabled={Boolean(busy.files && restore.files.length === 0)}
                     options={[
                       ["name", ui("ファイル名", "File name")],
                       ["ext", ui("拡張子", "Extension")],
@@ -1347,6 +1482,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           ? ui("例：**/*.md, ~/Documents/*.pdf", "e.g. **/*.md, ~/Documents/*.pdf")
                           : ui("ファイル名で絞り込み", "Filter by file name")
                     }
+                    disabled={Boolean(busy.files && restore.files.length === 0)}
                     value={restore.filter}
                     onChange={(e) => patchRestore({ filter: e.target.value })}
                   />
@@ -1354,7 +1490,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
 
                 <div className="restore-files-area">
                   {busy.files && restore.files.length === 0 ? (
-                    <SkeletonLines />
+                    <RestoreFilesSkeleton />
                   ) : filteredFiles.length === 0 ? (
                     <EmptyState
                       icon={false}
@@ -1445,6 +1581,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                       className={restore.overwrite ? "btn-danger-solid" : undefined}
                       disabled={
                         busy.restore ||
+                        busy.files ||
+                        busy.snapshots ||
                         !restore.selectedId ||
                         (!restore.overwrite && restore.destDir.trim().length === 0)
                       }
@@ -1746,7 +1884,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         <Collapsible>
                           <div className="row-between disclosure-bar">
                             <CollapsibleTrigger className="disclosure-trigger">
-                              <ChevronIcon />
+                              <ChevronRightIcon />
                               <span>
                                 {ui("詳細設定を編集", "Edit settings")} ·{" "}
                                 {ui("自動実行", "Schedule")}:{" "}
@@ -1999,7 +2137,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                   )}
                 </p>
               ) : (
-                <SkeletonLines />
+                <EnvTableSkeleton />
               )}
             </div>
 
@@ -2033,7 +2171,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
               <div className="row">
                 <Button
                   data-variant="solid"
-                  disabled={diag.outPath.trim().length === 0 || busy.diag}
+                  disabled={
+                    diag.outPath.trim().length === 0 ||
+                    busy.diag ||
+                    (store.health === null && !store.serviceErrors.health)
+                  }
                   onClick={() =>
                     runBusy("diag", async () => {
                       const out = diag.outPath.trim();
@@ -2105,6 +2247,23 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         <div className="row-compact" style={{ flexShrink: 0 }}>
           <SelectBox
             ariaLabel={ui("テーマ", "Theme")}
+            title={
+              store.theme === "light"
+                ? ui("テーマ: ライト", "Theme: Light")
+                : store.theme === "dark"
+                  ? ui("テーマ: ダーク", "Theme: Dark")
+                  : ui("テーマ: システム（既定）", "Theme: System (Default)")
+            }
+            contentAlign="end"
+            triggerIcon={
+              store.theme === "light" ? (
+                <SunIcon size={16} />
+              ) : store.theme === "dark" ? (
+                <MoonIcon size={16} />
+              ) : (
+                <MonitorIcon size={16} />
+              )
+            }
             value={store.theme}
             options={[
               ["system", ui("システム（既定）", "System (Default)")],
@@ -2117,6 +2276,9 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           />
           <SelectBox
             ariaLabel={ui("言語", "Language")}
+            title={store.lang === "ja" ? "言語: 日本語" : "Language: English"}
+            contentAlign="end"
+            triggerIcon={<GlobeIcon size={16} />}
             value={store.lang}
             options={[
               ["ja", "日本語"],
@@ -2266,6 +2428,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           {!optimisticUpdateStatus?.available && (
             <Button
               type="button"
+              className="status-update-btn"
               disabled={Boolean(busy.updateCheck)}
               aria-busy={busy.updateCheck || undefined}
               onClick={handleCheckForUpdates}

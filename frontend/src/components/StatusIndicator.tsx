@@ -10,9 +10,9 @@ export interface StatusIndicatorProps {
 }
 
 const STATE_COLOR: Record<StatusIndicatorState, string> = {
-  ok: "var(--ok)",
+  ok: "var(--indicator-ok)",
   running: "var(--accent)",
-  warn: "var(--warn)",
+  warn: "var(--indicator-warn)",
   err: "var(--err)",
   muted: "var(--text-muted)",
 };

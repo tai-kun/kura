@@ -35,6 +35,7 @@ import { FieldHelp } from "./FieldHelp";
 import {
   CheckIcon,
   ChevronIcon,
+  ChevronRightIcon,
   CopyIcon,
   EmptyBoxIcon,
   EyeIcon,
@@ -236,19 +237,25 @@ const fromSelectInternal = (v: string): string => (v === EMPTY_SELECT_SENTINEL ?
 
 export function SelectBox(props: {
   ariaLabel?: string;
+  title?: string;
   value: string;
   onChange: (value: string) => void;
   options: ReadonlyArray<readonly [string, string]>;
   className?: string;
   disabled?: boolean;
+  triggerIcon?: ReactNode;
+  contentAlign?: "start" | "center" | "end";
 }) {
   const items = props.options.map(([v, label]) => ({
     value: toSelectInternal(v),
     label,
   }));
-  const triggerClassName = props.className
-    ? `kura-select-trigger ${props.className}`
+  const baseTriggerClass = props.triggerIcon
+    ? "kura-select-trigger kura-select-icon-trigger"
     : "kura-select-trigger";
+  const triggerClassName = props.className
+    ? `${baseTriggerClass} ${props.className}`
+    : baseTriggerClass;
 
   return (
     <Select
@@ -264,23 +271,37 @@ export function SelectBox(props: {
       <SelectTrigger
         className={triggerClassName}
         aria-label={props.ariaLabel}
+        title={props.title}
         render={
           props.ariaLabel
             ? (triggerProps) => {
                 // Prevent outer Field's aria-labelledby from overriding explicit ariaLabel on multi-control rows.
                 const { "aria-labelledby": _ignored, ...rest } = triggerProps;
-                return <button type="button" {...rest} aria-label={props.ariaLabel} />;
+                return (
+                  <button
+                    type="button"
+                    {...rest}
+                    aria-label={props.ariaLabel}
+                    title={props.title}
+                  />
+                );
               }
             : undefined
         }
       >
-        <SelectValue className="kura-select-value" />
-        <ChevronIcon size={14} className="kura-select-chevron" />
+        {props.triggerIcon ? (
+          props.triggerIcon
+        ) : (
+          <>
+            <SelectValue className="kura-select-value" />
+            <ChevronIcon size={14} className="kura-select-chevron" />
+          </>
+        )}
       </SelectTrigger>
       <SelectContent
         className="kura-select-content"
         side="bottom"
-        align="start"
+        align={props.contentAlign ?? "start"}
         sideOffset={4}
         collisionPadding={8}
       >
@@ -471,7 +492,7 @@ export function DisclosureSection(props: {
   return (
     <Collapsible>
       <CollapsibleTrigger className="disclosure-trigger">
-        <ChevronIcon />
+        <ChevronRightIcon />
         <span>{props.label}</span>
         {props.badge}
       </CollapsibleTrigger>

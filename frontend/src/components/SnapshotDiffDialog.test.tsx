@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DiffEntry } from "../types/kura";
 import { SnapshotDiffDialog } from "./SnapshotDiffDialog";
 
 describe("SnapshotDiffDialog (virtualized Tree)", () => {
+  afterEach(() => cleanup());
+
   it("virtualizes 2,000 diff entries using visibleTreeRows so only nearby DOM nodes mount", () => {
     const entries: Array<DiffEntry> = Array.from({ length: 2000 }, (_, i) => ({
       modifier: i % 3 === 0 ? "+" : i % 3 === 1 ? "M" : "-",
@@ -30,5 +32,24 @@ describe("SnapshotDiffDialog (virtualized Tree)", () => {
     // Collapsing the root folder reduces visible rows to 1
     fireEvent.click(screen.getByText("~/Archive"));
     expect(tree.querySelectorAll('[data-slot="tree-item"]').length).toBe(1);
+  });
+
+  it("renders a full-layout skeleton and disables action buttons while loading", () => {
+    render(
+      <SnapshotDiffDialog
+        open
+        onOpenChange={() => undefined}
+        title="2つの履歴の違いを見る"
+        entries={[]}
+        loading
+        lang="ja"
+      />,
+    );
+
+    expect(document.querySelector(".restore-diff-skeleton-tree")).not.toBeNull();
+    const copyBtn = screen.getByRole("button", { name: "差分をコピー" });
+    expect(copyBtn.hasAttribute("disabled")).toBe(true);
+    const searchInput = screen.getByLabelText("差分をパスで絞り込み");
+    expect(searchInput.hasAttribute("disabled")).toBe(true);
   });
 });

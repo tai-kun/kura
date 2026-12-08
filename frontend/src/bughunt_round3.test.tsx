@@ -267,7 +267,7 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
 
     // Close the diff dialog and switch target while the stale diff request is still in flight.
     fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
-    await selectOption("Restore target", /gdrive/);
+    await selectOption("Restore target", "Google ドライブ");
 
     // Now the stale 'local' diff resolves.
     await act(async () => {

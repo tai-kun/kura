@@ -11,9 +11,11 @@
   --text-muted: #666666;
   --accent: #2b4c7e;
   --accent-soft: #ebf0f7;
-  --ok: #146c35;
-  --warn: #9a4406;
+  --ok: #15803d;
+  --warn: #b45309;
   --err: #c81e1e;
+  --indicator-ok: #16a34a;
+  --indicator-warn: #f59e0b;
   --diff-added: #16a34a;
   --diff-added-fg: #15803d;
   --diff-modified: #f59e0b;
@@ -73,6 +75,8 @@
   --ok: #4cc38a;
   --warn: #e5a93c;
   --err: #f87171;
+  --indicator-ok: #4ade80;
+  --indicator-warn: #fbbf24;
   --diff-added: #4ade80;
   --diff-added-fg: #4ade80;
   --diff-modified: #fbbf24;
@@ -184,13 +188,19 @@ th,
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
+}
+.page-frame > [data-slot="tabs-panel"]:not([hidden]) {
+  padding: 4px;
+  margin: -4px;
 }
 .scroll-y {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  padding: 4px;
+  margin: -4px;
 }
 .stack {
   display: flex;
@@ -226,7 +236,7 @@ th,
   margin: 0 auto;
 }
 .page-frame > [data-slot="tabs-panel"]:not([hidden]) {
-  padding-block-start: 0;
+  padding-block-start: 4px;
 }
 
 .top-nav,
@@ -339,6 +349,23 @@ th,
   .status-indicator-running svg {
     animation: none;
   }
+}
+.status-bar [data-slot="button"].status-update-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.status-bar [data-slot="button"].status-update-btn:hover:not(:disabled) {
+  background: var(--surface-alt);
+  border-color: transparent;
+  color: var(--text);
 }
 .status-update-note {
   color: var(--text-secondary);
@@ -635,6 +662,27 @@ th,
   opacity: 0.55;
   cursor: not-allowed;
 }
+[data-slot="select-trigger"].kura-select-icon-trigger {
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+[data-slot="select-trigger"].kura-select-icon-trigger:hover:not(:disabled):not([data-disabled]) {
+  border-color: var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+}
+[data-slot="select-trigger"].kura-select-icon-trigger:is([data-open], [aria-expanded="true"]) {
+  border-color: var(--accent);
+  background: var(--surface-alt);
+  color: var(--text);
+}
 .kura-select-value {
   min-width: 0;
   flex: 1;
@@ -858,7 +906,7 @@ th,
   transition: transform 180ms var(--ease-out);
 }
 .disclosure-trigger[aria-expanded="true"] svg {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 .diag-subtabs {
   gap: 12px;
@@ -994,7 +1042,7 @@ th {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 .restore-split {
   flex: 1;
@@ -1003,19 +1051,20 @@ th {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  overflow: hidden;
+  overflow: visible;
 }
 .restore-pane {
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 .restore-snapshot-pane {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
+  overflow: hidden;
 }
 .restore-snapshot-scroll {
   flex: 1;
@@ -2710,10 +2759,10 @@ th {
   color: var(--accent);
 }
 .notif-icon-success {
-  color: var(--ok);
+  color: var(--indicator-ok);
 }
 .notif-icon-warning {
-  color: var(--warn);
+  color: var(--indicator-warn);
 }
 .notif-icon-error {
   color: var(--err);
@@ -2960,4 +3009,122 @@ th {
   max-height: 160px;
   overflow-y: auto;
   scrollbar-gutter: stable;
+}
+
+/* === UI-Matched Full-Size Skeletons === */
+.skeleton-box {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--skeleton-base);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.skeleton-pill {
+  display: inline-block;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--skeleton-base);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.snapshot-skeleton-row td {
+  height: 39px;
+  vertical-align: middle;
+}
+.snapshot-skeleton-row .skeleton-line {
+  display: inline-block;
+  height: 14px;
+  vertical-align: middle;
+}
+.restore-files-skeleton {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.restore-files-skeleton-row {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+.restore-files-skeleton-row .skeleton-line {
+  height: 13px;
+}
+.restore-files-skeleton-size {
+  margin-left: auto;
+  width: 54px;
+  flex-shrink: 0;
+}
+.kv-skeleton-table td {
+  height: 36px;
+}
+.kv-skeleton-table .skeleton-line {
+  display: inline-block;
+  height: 14px;
+}
+.restore-diff-stat-bar-skeleton {
+  background: var(--skeleton-base);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+.restore-diff-skeleton-tree {
+  --diff-gutter: 50px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.restore-diff-skeleton-row {
+  position: relative;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 8px;
+  flex-shrink: 0;
+}
+.restore-diff-skeleton-pill {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: calc(var(--diff-gutter) - 12px);
+}
+.restore-diff-skeleton-name {
+  height: 13px;
+}
+.restore-diff-skeleton-meta {
+  margin-left: auto;
+  width: 48px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+/* === Focus Ring Clipping Prevention === */
+[data-slot="collapsible-panel"] {
+  padding: 4px;
+  margin: -4px;
+}
+.split-pane {
+  overflow: visible;
+}
+.virtual-list {
+  padding: 4px;
+}
+.top-nav [data-slot="tabs-tab"]:focus-visible,
+.diag-subtabs-list [data-slot="tabs-tab"]:focus-visible,
+.snapshot-row:focus-visible,
+.history-row:focus-visible,
+.history-col-filter-btn:focus-visible,
+.restore-diff-tree [data-slot="tree-item"]:focus-visible,
+.restore-diff-tree [data-slot="tree-label"]:focus-visible,
+.status-bar :focus-visible,
+.notif-popover :focus-visible,
+[data-slot="toast"].kura-toast :focus-visible,
+.restore-compare-footer :focus-visible,
+.history-selection-footer :focus-visible {
+  outline-offset: -2px;
 }
