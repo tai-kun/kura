@@ -248,6 +248,13 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
               return DEMO_EMPTY ? [] : [{ id: "m1", profileId: "work-docs", targetId: "local-ssd", mountDir: "/tmp/kura-mount-work-docs", mountedAt: "2026-12-04T09:00:00+09:00" }];
             case "RestoreService.ListSnapshots": return DEMO_SNAPSHOTS;
             case "RestoreService.ListFiles": return DEMO_FILES;
+            case "RestoreService.DiffSnapshots":
+              return [
+                { modifier: "+", path: "~/Documents/2026-tax-receipts.pdf" },
+                { modifier: "M", path: "~/Documents/architecture-notes.md" },
+                { modifier: "M", path: "~/Projects/kura/docs/spec.md" },
+                { modifier: "-", path: "~/Documents/old-draft-2025.md" },
+              ];
             case "SystemService.HealthCheck":
               return {
                 healthy: true, os: "linux", arch: "amd64", appVersion: DEMO_VERSION,
@@ -581,6 +588,22 @@ async function main() {
     await run(`document.querySelector("tbody tr")?.click()`);
     await sleep(300);
     await captureTo(auditDir, "04_restore_default.png");
+
+    // 29, 30, 31: Numbered compare checkboxes (1 selected -> 2 selected -> diff dialog)
+    await run(`document.querySelectorAll(".compare-checkbox")[0]?.click()`);
+    await sleep(200);
+    await captureTo(auditDir, "29_restore_compare_select_one.png");
+
+    await run(`document.querySelectorAll(".compare-checkbox")[1]?.click()`);
+    await sleep(200);
+    await captureTo(auditDir, "30_restore_compare_select_two.png");
+
+    await clickButton("差分を表示する");
+    await sleep(250);
+    await captureTo(auditDir, "31_restore_diff_dialog.png");
+
+    await clickButton("閉じる");
+    await sleep(200);
 
     await run(`(() => {
       const trigger = [...document.querySelectorAll('.disclosure-trigger')].find((el) => el.textContent?.includes("高度な復元オプション"));
