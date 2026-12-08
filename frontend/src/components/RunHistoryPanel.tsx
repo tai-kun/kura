@@ -109,6 +109,27 @@ function toIsoMonth(ymd: string | undefined): ISOMonth | undefined {
   return match?.[1];
 }
 
+function currentIsoMonth(): ISOMonth {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+function previousIsoMonth(isoMonth: ISOMonth): ISOMonth {
+  const match = /^(\d{4})-(\d{2})$/.exec(isoMonth);
+  if (!match) {
+    return isoMonth;
+  }
+  let year = Number.parseInt(match[1] ?? "0", 10);
+  let month = Number.parseInt(match[2] ?? "0", 10) - 1;
+  if (month < 1) {
+    month = 12;
+    year -= 1;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+
 function formatCompactDate(ymd: string): string {
   const parts = ymd.split("-");
   if (parts.length !== 3) {
@@ -339,7 +360,9 @@ function DateRangeFilterHeader({
   const pill = value ? formatDateRangePill(value) : null;
   const calendarValue: [string, string] | null =
     value && value.end ? [value.start, value.end] : null;
-  const defaultMonth = toIsoMonth(value?.start) ?? defaultMonthHint;
+  const rightMonth =
+    toIsoMonth(value?.end ?? value?.start) ?? defaultMonthHint ?? currentIsoMonth();
+  const defaultMonth = previousIsoMonth(rightMonth);
   const baseAriaLabel = compact ? `${label} (${t("diagnostics.date_filter.placeholder")})` : label;
 
   return (

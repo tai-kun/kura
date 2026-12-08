@@ -1367,7 +1367,10 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
     const calGrids = screen.getAllByRole("grid");
     expect(calGrids).toHaveLength(2);
-    expect(document.querySelectorAll(".history-calendar-caption")).toHaveLength(2);
+    const captions = Array.from(document.querySelectorAll(".history-calendar-caption")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(captions).toEqual(["2026年11月", "2026年12月"]);
     const prevBtn = screen.getByRole("button", { name: "前の月" });
     const nextBtn = screen.getByRole("button", { name: "次の月" });
     expect(prevBtn.querySelector("svg")).not.toBeNull();
@@ -1377,10 +1380,10 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
 
     // Act: pick range Dec 2 -> Dec 5
     const dec2Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+      '[data-slot="calendar-day"][data-value="2026-12-02"]:not([data-outside])',
     );
     const dec5Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!dec2Cell || !dec5Cell) {
       throw new Error("Expected calendar day cells for 2026-12-02 and 2026-12-05");
@@ -1401,7 +1404,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     // Act: filter by 終了時刻 (Dec 5 only -> excludes r-dec10-nofinish and r-dec02)
     fireEvent.click(screen.getByRole("button", { name: "終了時刻" }));
     const endDec5Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!endDec5Cell) {
       throw new Error("Expected calendar day cell for 2026-12-05 in finishedAt popover");
@@ -1506,7 +1509,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
     fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
     const dec2 = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+      '[data-slot="calendar-day"][data-value="2026-12-02"]:not([data-outside])',
     );
     if (!dec2) {
       throw new Error("Expected Dec 2 day cell");
@@ -1518,7 +1521,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
 
     const dec5 = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!dec5) {
       throw new Error("Expected Dec 5 day cell");

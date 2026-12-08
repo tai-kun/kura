@@ -1211,10 +1211,16 @@ th {
 .history-date-popover [data-slot="calendar-day"][data-outside] {
   color: var(--text-muted);
   opacity: 0.38;
+  font-weight: 400;
+  text-decoration: none;
 }
 .history-date-popover [data-slot="calendar-day"][data-range-middle] {
   background: var(--accent-soft);
   color: var(--text);
+}
+.history-date-popover [data-slot="calendar-day"][data-today]:not([data-outside]) {
+  font-weight: 700;
+  color: var(--accent);
 }
 .history-date-popover
   [data-slot="calendar-day"]:is(
