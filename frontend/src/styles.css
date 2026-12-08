@@ -1035,6 +1035,9 @@ th {
 [data-slot="popover-trigger"].history-col-filter-trigger {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
+  justify-self: start;
+  text-align: left;
   gap: 4px;
   min-width: 0;
   max-width: 100%;
