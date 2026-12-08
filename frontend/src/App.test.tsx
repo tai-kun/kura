@@ -122,12 +122,13 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
 
     // Assert
-    expect(screen.getByRole("combobox", { name: "Filter status" })).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "Filter operation" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "結果" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "作業" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "絞り込みを解除" })).toBeNull();
 
     // Act
-    await selectOption("Filter status", "失敗");
+    fireEvent.click(screen.getByRole("button", { name: "結果" }));
+    fireEvent.click(screen.getByRole("radio", { name: "失敗" }));
     expect(screen.getByRole("button", { name: "絞り込みを解除" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "絞り込みを解除" }));
     expect(screen.queryByRole("button", { name: "絞り込みを解除" })).toBeNull();
@@ -357,6 +358,8 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
 
     // Act
     fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    expect(screen.getByTestId("diag-env-warning-badge")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /動作環境・診断/ }));
     const notReadyText = screen.getByText("耐量子暗号通信に未対応 (go1.23.2)");
     const helpBtn = screen.getByRole("button", { name: "耐量子暗号通信（PQ-TLS）への対応方法" });
     fireEvent.click(helpBtn);
@@ -902,5 +905,279 @@ describe("Declarative backup status & external/stale run reconciliation", () => 
     expect(screen.getByText("バックアップ実行中: 仕事用 (48%)")).toBeTruthy();
     expect(screen.getByText("外部プロセスのためキャンセル不可")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "中止" })).toBeNull();
+  });
+});
+
+describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
+  it("shows Run History sub-tab by default and switches to Environment & Diagnostics sub-tab", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+    // Assert: Run History sub-tab is active by default
+    const historyTab = screen.getByRole("tab", { name: /実行履歴/ });
+    const envTab = screen.getByRole("tab", { name: /動作環境・診断/ });
+    expect(historyTab.getAttribute("aria-selected")).toBe("true");
+    expect(envTab.getAttribute("aria-selected")).toBe("false");
+    expect(
+      screen.getByRole("separator", { name: "実行履歴一覧と詳細ペインのサイズ変更" }),
+    ).toBeTruthy();
+
+    // Act: switch to Environment & Diagnostics sub-tab
+    fireEvent.click(envTab);
+
+    // Assert
+    expect(envTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("動作環境の確認")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "不具合報告用データを保存" })).toBeTruthy();
+  });
+
+  it("renders sticky 6-column headers, filters via column header popovers, and resets filters", async () => {
+    // Arrange
+    const work = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const photos = createDefaultProfile("photos", "写真", ["~/Pictures"], "~/Backups/photos");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([work, photos]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-ok",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: "2026-12-06T01:00:00Z",
+        finishedAt: "2026-12-06T01:01:30Z",
+        filesNew: 2,
+        filesChanged: 1,
+        filesUnmodified: 10,
+        bytesAdded: 1024,
+        bytesProcessed: 2048,
+        skippedCount: 0,
+      },
+      {
+        id: "r-check-fail",
+        profileId: "photos",
+        targetId: "local",
+        operation: "check",
+        triggerSource: "manual",
+        status: "failed",
+        startedAt: "2026-12-06T02:00:00Z",
+        finishedAt: "2026-12-06T02:02:00Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 3,
+      },
+    ]);
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+    // Assert: all 6 sticky column headers are visible
+    const stickyHeader = document.querySelector(".virtual-list-sticky-header");
+    expect(stickyHeader).not.toBeNull();
+    expect(stickyHeader?.textContent).toContain("開始時刻");
+    expect(stickyHeader?.textContent).toContain("終了時刻");
+    expect(stickyHeader?.textContent).toContain("設定・保存先");
+    expect(stickyHeader?.textContent).toContain("作業");
+    expect(stickyHeader?.textContent).toContain("結果");
+    expect(stickyHeader?.textContent).toContain("スキップ");
+    expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
+
+    // Act: filter by profile via column header popover
+    fireEvent.click(screen.getByRole("button", { name: "設定・保存先" }));
+    fireEvent.click(screen.getByRole("radio", { name: "写真" }));
+
+    // Assert
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+    expect(screen.getByRole("button", { name: "設定・保存先: 写真" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /仕事用/ })).toBeNull();
+
+    // Act: filter by operation via column header popover (results in 0 matches)
+    fireEvent.click(screen.getByRole("button", { name: "作業" }));
+    fireEvent.click(screen.getByRole("radio", { name: "バックアップ" }));
+
+    // Assert
+    expect(screen.getByTestId("history-count").textContent).toBe("0 / 2 件");
+    expect(screen.getByText("条件に一致する履歴がありません")).toBeTruthy();
+
+    // Act: reset filters
+    const resetButtons = screen.getAllByRole("button", { name: "絞り込みを解除" });
+    const firstReset = resetButtons[0];
+    if (!firstReset) {
+      throw new Error("Expected reset filters button");
+    }
+    fireEvent.click(firstReset);
+
+    // Assert
+    expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
+    expect(screen.queryByRole("button", { name: "絞り込みを解除" })).toBeNull();
+  });
+
+  it("displays finishedAt in list and persistent resizable detail pane for completed, running, and missing finishedAt runs", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const nowIso = new Date().toISOString();
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-done",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-06T03:00:00Z",
+        finishedAt: "2026-12-06T03:01:12Z",
+        filesNew: 4,
+        filesChanged: 1,
+        filesUnmodified: 20,
+        bytesAdded: 1024,
+        bytesProcessed: 8192,
+        skippedCount: 0,
+      },
+      {
+        id: "r-running",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: nowIso,
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+      {
+        id: "r-no-finish",
+        profileId: "work",
+        targetId: "local",
+        operation: "prune",
+        triggerSource: "manual",
+        status: "failed",
+        startedAt: "2026-12-05T03:00:00Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 2,
+      },
+    ]);
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+    // Assert: persistent detail pane shows empty prompt and resize handle exists before any selection
+    expect(
+      screen.getByRole("separator", { name: "実行履歴一覧と詳細ペインのサイズ変更" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("history-detail-empty").textContent).toContain(
+      "一覧から履歴を選択すると詳細が表示されます",
+    );
+
+    const rows = document.querySelectorAll<HTMLButtonElement>(".history-row-btn");
+    expect(rows.length).toBe(3);
+    // Completed run shows formatted finishedAt, running shows 実行中…, missing finishedAt shows —
+    expect(rows[1]?.textContent).toContain("実行中…");
+    expect(rows[2]?.textContent).toContain("—");
+
+    // Act: click completed run row
+    if (!rows[0]) {
+      throw new Error("Expected completed row");
+    }
+    fireEvent.click(rows[0]);
+
+    // Assert: detail pane shows start, finish, and duration
+    const detailPane = document.querySelector(".history-detail-pane");
+    expect(detailPane?.textContent).toContain("開始時刻");
+    expect(detailPane?.textContent).toContain("終了時刻");
+    expect(detailPane?.textContent).toContain("1分12秒");
+
+    // Act: switch to running row
+    if (!rows[1]) {
+      throw new Error("Expected running row");
+    }
+    fireEvent.click(rows[1]);
+    expect(detailPane?.textContent).toContain("実行中…");
+
+    // Act: click selected row again to deselect back to empty state
+    fireEvent.click(rows[1]);
+    expect(screen.getByTestId("history-detail-empty")).toBeTruthy();
+  });
+
+  it("distinguishes active running from stale_running (interrupted) in the Result column filter", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const nowIso = new Date().toISOString();
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-live-running",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: nowIso,
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+      {
+        id: "r-stale-orphan",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: "2025-01-01T00:00:00.000Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+    await renderApp();
+
+    // Act: open Diagnostics -> Run History and filter Result = 実行中
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
+
+    fireEvent.click(screen.getByRole("button", { name: "結果" }));
+    fireEvent.click(screen.getByRole("radio", { name: "実行中" }));
+
+    // Assert: only active running record is shown (stale_running is excluded)
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+    const runningRows = document.querySelectorAll<HTMLButtonElement>(".history-row-btn");
+    expect(runningRows.length).toBe(1);
+    expect(runningRows[0]?.textContent).toContain("実行中…");
+    expect(runningRows[0]?.textContent).not.toContain("中断");
+
+    // Act: switch Result filter to 中断 (stale_running)
+    fireEvent.click(screen.getByRole("button", { name: "結果: 実行中" }));
+    fireEvent.click(screen.getByRole("radio", { name: "中断" }));
+
+    // Assert: only stale_running record is shown
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+    const staleRows = document.querySelectorAll<HTMLButtonElement>(".history-row-btn");
+    expect(staleRows.length).toBe(1);
+    expect(staleRows[0]?.textContent).toContain("中断");
   });
 });

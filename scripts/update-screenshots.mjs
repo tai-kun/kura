@@ -551,6 +551,7 @@ async function main() {
     await captureTo(outDir, "profiles.png");
 
     await clickTab("履歴・診断");
+    await run(`document.querySelector(".history-row-btn")?.click()`);
     await sleep(250);
     await captureTo(outDir, "diagnostics.png");
 
@@ -615,6 +616,9 @@ async function main() {
     // 09: Diagnostics filters open
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
+    await run(`document.querySelector(".history-row-btn")?.click()`);
+    await sleep(150);
+    await run(`document.querySelector('.history-col-filter-trigger[aria-label*="結果"]')?.click()`);
     await sleep(250);
     await captureTo(auditDir, "09_diagnostics_filters_open.png");
 
@@ -749,6 +753,7 @@ async function main() {
     // 25: Diagnostics PQ-TLS not-ready red status & remediation help popover
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", pqTlsReady: false }), auditVp);
     await clickTab("履歴・診断");
+    await clickTab("動作環境・診断");
     await run(`document.querySelector('[aria-label*="PQ-TLS"]')?.click()`);
     await sleep(300);
     await captureTo(auditDir, "25_diagnostics_pq_tls_not_ready.png");

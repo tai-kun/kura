@@ -48,9 +48,7 @@ import {
   SettingSwitchRow,
 } from "./components/FormControls";
 import {
-  CheckIcon,
   ChevronIcon,
-  CopyIcon,
   DashboardIcon,
   DiagnosticsIcon,
   KuraMarkIcon,
@@ -62,6 +60,7 @@ import {
 } from "./components/Icons";
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
+import { RunHistoryPanel } from "./components/RunHistoryPanel";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { StatusIndicator } from "./components/StatusIndicator";
 import { TargetEditor } from "./components/TargetEditor";
@@ -98,7 +97,6 @@ import type {
   DryRunScanResult,
   FileEntry,
   ForgetResult,
-  Language,
   NavTab,
   NotificationSeverity,
   Profile,
@@ -177,72 +175,6 @@ const EMPTY_RESTORE: RestoreState = {
   overwrite: false,
   diff: [],
 };
-
-function RunDetailLogCollapsible({ detail, lang }: { detail: string; lang: Language }) {
-  const isJa = lang === "ja";
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  const rootRef = useCallback((_node: HTMLDivElement | null) => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleCopy = () => {
-    if (!navigator.clipboard?.writeText) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(detail)
-      .then(() => {
-        setCopied(true);
-        if (copyTimerRef.current !== null) {
-          window.clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = window.setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopied(false);
-        }, 2000);
-      })
-      .catch(() => undefined);
-  };
-
-  return (
-    <div ref={rootRef} className="notif-detail-wrap">
-      <Collapsible defaultOpen className="notif-detail-collapsible">
-        <div className="notif-detail-actions">
-          <CollapsibleTrigger className="notif-detail-toggle">
-            {(state) =>
-              state.open
-                ? isJa
-                  ? "詳細ログを隠す"
-                  : "Hide detail log"
-                : isJa
-                  ? "詳細ログを表示"
-                  : "Show detail log"
-            }
-          </CollapsibleTrigger>
-          <Button
-            type="button"
-            className="notif-detail-copy"
-            aria-label={isJa ? "詳細ログをコピー" : "Copy detail log"}
-            onClick={handleCopy}
-          >
-            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copied ? (isJa ? "コピー済み" : "Copied") : isJa ? "コピー" : "Copy"}</span>
-          </Button>
-        </div>
-        <CollapsiblePanel className="notif-detail-panel">
-          <pre className="notif-detail-pre">{detail}</pre>
-        </CollapsiblePanel>
-      </Collapsible>
-    </div>
-  );
-}
 
 export function App() {
   return (
@@ -335,14 +267,18 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [restore, setRestore] = useState<RestoreState>(EMPTY_RESTORE);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [diag, setDiag] = useState<{
+    subTab: "history" | "environment";
     expandedRunId: string | null;
+    profileFilter: string;
     statusFilter: string;
     opFilter: string;
     recoverySheet: RecoverySheet | null;
     outPath: string;
     anonymizePaths: boolean;
   }>({
+    subTab: "history",
     expandedRunId: null,
+    profileFilter: "",
     statusFilter: "",
     opFilter: "",
     recoverySheet: null,
@@ -519,21 +455,6 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
       return (!q || p.includes(q)) && (!ext || p.endsWith(`.${ext}`));
     });
   }, [restore.files, restore.filter, restore.extFilter]);
-
-  const filteredRuns = useMemo(
-    () =>
-      normalizedRuns.filter(
-        (r) =>
-          (!diag.statusFilter ||
-            r.status === diag.statusFilter ||
-            r.effectiveStatus === diag.statusFilter) &&
-          (!diag.opFilter || r.operation === diag.opFilter),
-      ),
-    [normalizedRuns, diag.statusFilter, diag.opFilter],
-  );
-  const expandedRun = diag.expandedRunId
-    ? (filteredRuns.find((r) => r.id === diag.expandedRunId) ?? null)
-    : null;
 
   const statusLabel = (st: string) => (isJa ? (STATUS_JA.get(st) ?? st) : st);
   const opLabel = (op: string) => (isJa ? (OP_JA.get(op) ?? op) : op);
@@ -1871,248 +1792,160 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
         ]
       : [];
 
-    return (
-      <div className="flex-col" style={{ gap: 16 }}>
-        <div className="grid-2" style={{ flexShrink: 0 }}>
-          <div className="card" style={{ marginBottom: 0 }}>
-            <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
-            {envRows.length > 0 ? (
-              <div className="table-scroll">
-                <table className="kv-table">
-                  <tbody>
-                    {envRows.map(([k, v]) => (
-                      <tr key={k}>
-                        <td>{k}</td>
-                        <td>{v}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : store.serviceErrors.health ? (
-              <p className="field-hint" style={{ margin: 0 }}>
-                {ui(
-                  "動作環境情報を取得できませんでした。上の「再試行」から再取得してください。",
-                  "Unable to load environment health. Use Retry above to try again.",
-                )}
-              </p>
-            ) : (
-              <SkeletonLines />
-            )}
-          </div>
+    const hasEnvIssue = Boolean(
+      store.serviceErrors.health || (h && (!h.healthy || !h.rclone.pqTlsReady)),
+    );
 
-          <div className="card stack" style={{ marginBottom: 0 }}>
-            <div className="row-compact field-label-row">
-              <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
-              <FieldHelp
-                buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
-                title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
-                body={ui(
-                  "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。",
-                  "Bundles environment info and logs into a single ZIP without any passwords.",
-                )}
-                example="~/kura-diag.zip"
-              />
+    return (
+      <Tabs
+        className="flex-col diag-subtabs"
+        value={diag.subTab}
+        onValueChange={(next) => {
+          if (next === "history" || next === "environment") {
+            patchDiag({ subTab: next });
+          }
+        }}
+      >
+        <TabsList className="diag-subtabs-list" aria-label={t("nav.diagnostics")}>
+          <TabsTab value="history">
+            <span className="row-compact tab-label">
+              <span>{t("diagnostics.tab.history")}</span>
+            </span>
+          </TabsTab>
+          <TabsTab value="environment">
+            <span className="row-compact tab-label">
+              <span>{t("diagnostics.tab.environment")}</span>
+              {hasEnvIssue && (
+                <span
+                  className={`badge ${!h?.healthy || store.serviceErrors.health ? "err" : "warn"}`}
+                  data-testid="diag-env-warning-badge"
+                >
+                  !
+                </span>
+              )}
+            </span>
+          </TabsTab>
+        </TabsList>
+
+        <TabsPanel value="history" className="diag-subtabs-panel">
+          <RunHistoryPanel
+            runs={normalizedRuns}
+            profiles={optimisticProfiles}
+            lang={store.lang}
+            t={t}
+            profileFilter={diag.profileFilter}
+            opFilter={diag.opFilter}
+            statusFilter={diag.statusFilter}
+            selectedRunId={diag.expandedRunId}
+            onProfileFilterChange={(profileFilter) => patchDiag({ profileFilter })}
+            onOpFilterChange={(opFilter) => patchDiag({ opFilter })}
+            onStatusFilterChange={(statusFilter) => patchDiag({ statusFilter })}
+            onResetFilters={() => patchDiag({ profileFilter: "", opFilter: "", statusFilter: "" })}
+            onSelectRun={(expandedRunId) => patchDiag({ expandedRunId })}
+            resolveProfileName={resolveProfileName}
+            resolveTargetLabel={resolveTargetLabel}
+            formatRunErrorDetail={formatRunErrorDetail}
+            statusLabel={statusLabel}
+            opLabel={opLabel}
+            formatBytes={formatBytes}
+          />
+        </TabsPanel>
+
+        <TabsPanel value="environment" className="diag-subtabs-panel scroll-y">
+          <div className="grid-2" style={{ flexShrink: 0 }}>
+            <div className="card" style={{ marginBottom: 0 }}>
+              <h3 style={{ marginTop: 0 }}>{t("diagnostics.env_health")}</h3>
+              {envRows.length > 0 ? (
+                <div className="table-scroll">
+                  <table className="kv-table">
+                    <tbody>
+                      {envRows.map(([k, v]) => (
+                        <tr key={k}>
+                          <td>{k}</td>
+                          <td>{v}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : store.serviceErrors.health ? (
+                <p className="field-hint" style={{ margin: 0 }}>
+                  {ui(
+                    "動作環境情報を取得できませんでした。上の「再試行」から再取得してください。",
+                    "Unable to load environment health. Use Retry above to try again.",
+                  )}
+                </p>
+              ) : (
+                <SkeletonLines />
+              )}
             </div>
-            <LabeledField label={ui("保存先のファイルパス", "Output ZIP path")}>
-              <Input
-                maxLength={INPUT_LIMITS.pathMaxLen}
-                value={diag.outPath}
-                onChange={(e) => patchDiag({ outPath: e.target.value })}
-                placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
-              />
-            </LabeledField>
-            <CheckRow
-              checked={diag.anonymizePaths}
-              onChange={(anonymizePaths) => patchDiag({ anonymizePaths })}
-            >
-              <span>{t("diagnostics.anonymize_paths")}</span>
-            </CheckRow>
-            <div className="row">
-              <Button
-                data-variant="solid"
-                disabled={diag.outPath.trim().length === 0 || busy.diag}
-                onClick={() =>
-                  runBusy("diag", async () => {
-                    const out = diag.outPath.trim();
-                    await kuraApi.system.exportDiagnosticZip(out, diag.anonymizePaths);
-                    pushNotification(ui(`${out} へ保存しました`, `Exported ${out}`), "success");
-                  })
-                }
+
+            <div className="card stack" style={{ marginBottom: 0 }}>
+              <div className="row-compact field-label-row">
+                <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
+                <FieldHelp
+                  buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
+                  title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
+                  body={ui(
+                    "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。",
+                    "Bundles environment info and logs into a single ZIP without any passwords.",
+                  )}
+                  example="~/kura-diag.zip"
+                />
+              </div>
+              <LabeledField label={ui("保存先のファイルパス", "Output ZIP path")}>
+                <Input
+                  maxLength={INPUT_LIMITS.pathMaxLen}
+                  value={diag.outPath}
+                  onChange={(e) => patchDiag({ outPath: e.target.value })}
+                  placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
+                />
+              </LabeledField>
+              <CheckRow
+                checked={diag.anonymizePaths}
+                onChange={(anonymizePaths) => patchDiag({ anonymizePaths })}
               >
-                {busy.diag ? ui("保存中…", "Exporting…") : t("diagnostics.export_zip")}
-              </Button>
-              {selectedProfile && (
+                <span>{t("diagnostics.anonymize_paths")}</span>
+              </CheckRow>
+              <div className="row">
                 <Button
-                  disabled={busy.recovery}
+                  data-variant="solid"
+                  disabled={diag.outPath.trim().length === 0 || busy.diag}
                   onClick={() =>
-                    runBusy("recovery", async () =>
-                      patchDiag({
-                        recoverySheet: await kuraApi.system.getRecoverySheet(
-                          selectedProfile.id,
-                          selectedProfile.targets[0]?.id ?? "local",
-                        ),
-                      }),
-                    )
+                    runBusy("diag", async () => {
+                      const out = diag.outPath.trim();
+                      await kuraApi.system.exportDiagnosticZip(out, diag.anonymizePaths);
+                      pushNotification(ui(`${out} へ保存しました`, `Exported ${out}`), "success");
+                    })
                   }
                 >
-                  {busy.recovery ? ui("生成中…", "Loading…") : t("diagnostics.recovery_sheet")}
+                  {busy.diag ? ui("保存中…", "Exporting…") : t("diagnostics.export_zip")}
                 </Button>
-              )}
-            </div>
-            {diag.recoverySheet && (
-              <div className="card-nested pre-box">{diag.recoverySheet.markdown}</div>
-            )}
-          </div>
-        </div>
-
-        <div className="card flex-col stack" style={{ marginBottom: 0 }}>
-          <div className="history-header">
-            <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
-            <div className="history-filters">
-              <SelectBox
-                ariaLabel="Filter status"
-                value={diag.statusFilter}
-                options={[
-                  ["", ui("すべての結果", "All statuses")],
-                  ["success", ui("成功", "success")],
-                  ["warning", ui("警告", "warning")],
-                  ["failed", ui("失敗", "failed")],
-                  ["skipped", ui("スキップ", "skipped")],
-                ]}
-                onChange={(statusFilter) => patchDiag({ statusFilter })}
-              />
-              <SelectBox
-                ariaLabel="Filter operation"
-                value={diag.opFilter}
-                options={[
-                  ["", ui("すべての作業", "All operations")],
-                  ["backup", ui("バックアップ", "backup")],
-                  ["prune", ui("古い履歴の整理", "prune")],
-                  ["check", ui("整合性チェック", "check")],
-                  ["restore", ui("復元", "restore")],
-                ]}
-                onChange={(opFilter) => patchDiag({ opFilter })}
-              />
-              {(diag.statusFilter || diag.opFilter) && (
-                <Button
-                  className="btn-compact"
-                  onClick={() => patchDiag({ statusFilter: "", opFilter: "" })}
-                >
-                  {ui("絞り込みを解除", "Reset filters")}
-                </Button>
+                {selectedProfile && (
+                  <Button
+                    disabled={busy.recovery}
+                    onClick={() =>
+                      runBusy("recovery", async () =>
+                        patchDiag({
+                          recoverySheet: await kuraApi.system.getRecoverySheet(
+                            selectedProfile.id,
+                            selectedProfile.targets[0]?.id ?? "local",
+                          ),
+                        }),
+                      )
+                    }
+                  >
+                    {busy.recovery ? ui("生成中…", "Loading…") : t("diagnostics.recovery_sheet")}
+                  </Button>
+                )}
+              </div>
+              {diag.recoverySheet && (
+                <div className="card-nested pre-box">{diag.recoverySheet.markdown}</div>
               )}
             </div>
           </div>
-
-          {filteredRuns.length === 0 ? (
-            <EmptyState title={t("diagnostics.history")} description={t("dashboard.never")}>
-              {(diag.statusFilter || diag.opFilter) && (
-                <Button onClick={() => patchDiag({ statusFilter: "", opFilter: "" })}>
-                  {ui("絞り込みを解除", "Reset filters")}
-                </Button>
-              )}
-            </EmptyState>
-          ) : (
-            <>
-              <VirtualList
-                items={filteredRuns}
-                itemHeight={40}
-                viewportHeight={expandedRun ? 200 : 340}
-                ariaLabel="Run history"
-                getKey={(r) => r.id}
-                renderItem={(r) => {
-                  const profName = resolveProfileName(r.profileId);
-                  const tgtLabel = resolveTargetLabel(r.profileId, r.targetId);
-                  const isExpanded = diag.expandedRunId === r.id;
-                  return (
-                    <button
-                      type="button"
-                      className="history-row history-row-btn"
-                      aria-expanded={isExpanded}
-                      onClick={() => patchDiag({ expandedRunId: isExpanded ? null : r.id })}
-                    >
-                      <span
-                        className="truncate-text"
-                        title={formatDateTime(r.startedAt, store.lang)}
-                      >
-                        {formatDateTime(r.startedAt, store.lang)}
-                      </span>
-                      <span
-                        className="truncate-text"
-                        title={`${profName} / ${tgtLabel} (${opLabel(r.operation)})`}
-                      >
-                        {profName} / {tgtLabel}（{opLabel(r.operation)}）
-                      </span>
-                      <span
-                        className={`badge ${
-                          r.effectiveStatus === "success"
-                            ? "ok"
-                            : r.effectiveStatus === "failed"
-                              ? "err"
-                              : r.effectiveStatus === "running"
-                                ? "running"
-                                : "warn"
-                        }`}
-                      >
-                        {r.effectiveStatus === "stale_running"
-                          ? t("dashboard.status.interrupted")
-                          : statusLabel(r.effectiveStatus)}
-                      </span>
-                      <span style={{ whiteSpace: "nowrap" }}>
-                        {ui("スキップ", "skipped")}: {r.skippedCount}
-                      </span>
-                    </button>
-                  );
-                }}
-              />
-              {expandedRun && (
-                <div className="card-nested stack" style={{ padding: "12px 14px" }}>
-                  <div className="row-between">
-                    <strong>
-                      {resolveProfileName(expandedRun.profileId)} /{" "}
-                      {resolveTargetLabel(expandedRun.profileId, expandedRun.targetId)}
-                    </strong>
-                    <Button
-                      className="btn-compact"
-                      onClick={() => patchDiag({ expandedRunId: null })}
-                    >
-                      {ui("閉じる", "Close")}
-                    </Button>
-                  </div>
-                  <dl className="detail-grid" style={{ marginTop: 0 }}>
-                    <dt>{ui("ファイル内訳", "Files")}</dt>
-                    <dd>
-                      {ui(
-                        `新規 ${expandedRun.filesNew} / 変更 ${expandedRun.filesChanged} / 未変更 ${expandedRun.filesUnmodified}`,
-                        `new ${expandedRun.filesNew} / changed ${expandedRun.filesChanged} / unmodified ${expandedRun.filesUnmodified}`,
-                      )}
-                    </dd>
-                    <dt>{ui("データ量", "Bytes")}</dt>
-                    <dd>
-                      {ui(
-                        `増分 ${formatBytes(expandedRun.bytesAdded)} / 合計 ${formatBytes(expandedRun.bytesProcessed)}`,
-                        `added ${formatBytes(expandedRun.bytesAdded)} / processed ${formatBytes(expandedRun.bytesProcessed)}`,
-                      )}
-                    </dd>
-                    {expandedRun.errorCode && (
-                      <>
-                        <dt>{ui("エラー内容", "Error summary")}</dt>
-                        <dd>{formatRunErrorDetail(expandedRun)}</dd>
-                        <dt>{ui("エラーコード", "Error code")}</dt>
-                        <dd>{expandedRun.errorCode}</dd>
-                      </>
-                    )}
-                  </dl>
-                  {expandedRun.detailLog && (
-                    <RunDetailLogCollapsible detail={expandedRun.detailLog} lang={store.lang} />
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+        </TabsPanel>
+      </Tabs>
     );
   };
 
