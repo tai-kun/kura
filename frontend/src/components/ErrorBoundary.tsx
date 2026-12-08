@@ -1,68 +1,68 @@
-import { Component } from "react";
-import type { ErrorInfo, ReactNode } from "react";
-import { Button } from "@ui-sdk/react/button";
+import type { JSX } from "@solidjs/web";
+import { Button } from "@ui-sdk/solid/button";
+import { Errored } from "solid-js";
 import { getKuraSnapshot } from "../state/kuraStore";
 
 interface ErrorBoundaryProps {
-  children: ReactNode;
+  children: JSX.Element;
   onReset?: () => void;
 }
 
-interface ErrorBoundaryState {
-  error: Error | null;
+function isJapanese(): boolean {
+  return getKuraSnapshot().lang === "ja";
 }
 
-export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null };
+function ui(ja: string, en: string): string {
+  return isJapanese() ? ja : en;
+}
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error };
-  }
-
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    return;
-  }
-
-  private handleReload = () => {
-    this.setState({ error: null });
-    this.props.onReset?.();
-    if (!this.props.onReset && typeof window !== "undefined") {
-      window.location.reload();
-    }
-  };
-
-  render() {
-    if (!this.state.error) {
-      return this.props.children;
-    }
-    const isJa = getKuraSnapshot().lang === "ja";
-    const ui = (ja: string, en: string) => (isJa ? ja : en);
-    return (
-      <div className="app-shell error-boundary" role="alert">
-        <div className="card stack error-boundary-card">
-          <h2 style={{ margin: 0 }}>
-            {ui("画面の表示中に問題が発生しました", "Something went wrong")}
-          </h2>
-          <p className="field-hint" style={{ margin: 0 }}>
-            {ui(
-              "バックアップデータ自体は安全に保護されています。再読み込みしても解決しない場合は、以下のコマンドで Kura を使わずに復元できます。",
-              "Your backup data remains safe. If reloading does not resolve the issue, you can restore directly without Kura using the commands below.",
-            )}
-          </p>
-          <div className="pre-box">{this.state.error.message}</div>
-          <div className="stack">
-            <strong>{ui("オフライン緊急復元ガイド", "Offline Emergency Recovery Guide")}</strong>
-            <div className="pre-box">
-              {`restic -r <repo_path> snapshots\nrestic -r <repo_path> restore latest --target ~/kura-emergency-restore`}
+export function ErrorBoundary(props: ErrorBoundaryProps) {
+  return (
+    <Errored
+      fallback={(error, reset) => {
+        const message = () => {
+          const err = error();
+          return err instanceof Error ? err.message : String(err);
+        };
+        const handleReload = () => {
+          reset();
+          props.onReset?.();
+          if (!props.onReset && typeof window !== "undefined") {
+            window.location.reload();
+          }
+        };
+        return (
+          <div class="app-shell error-boundary" role="alert">
+            <div class="card stack error-boundary-card">
+              <h2 style={{ margin: 0 }}>
+                {ui("画面の表示中に問題が発生しました", "Something went wrong")}
+              </h2>
+              <p class="field-hint" style={{ margin: 0 }}>
+                {ui(
+                  "バックアップデータ自体は安全に保護されています。再読み込みしても解決しない場合は、以下のコマンドで Kura を使わずに復元できます。",
+                  "Your backup data remains safe. If reloading does not resolve the issue, you can restore directly without Kura using the commands below.",
+                )}
+              </p>
+              <div class="pre-box">{message()}</div>
+              <div class="stack">
+                <strong>
+                  {ui("オフライン緊急復元ガイド", "Offline Emergency Recovery Guide")}
+                </strong>
+                <div class="pre-box">
+                  {`restic -r <repo_path> snapshots\nrestic -r <repo_path> restore latest --target ~/kura-emergency-restore`}
+                </div>
+              </div>
+              <div class="row">
+                <Button data-variant="solid" onClick={handleReload}>
+                  {ui("再読み込み", "Reload")}
+                </Button>
+              </div>
             </div>
           </div>
-          <div className="row">
-            <Button data-variant="solid" onClick={this.handleReload}>
-              {ui("再読み込み", "Reload")}
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+        );
+      }}
+    >
+      {props.children}
+    </Errored>
+  );
 }

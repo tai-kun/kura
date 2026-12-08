@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal } from "solid-js";
+import { act, cleanup, fireEvent, flush, render, screen } from "./testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { createDefaultProfile, kuraApi } from "./api/kura";
@@ -20,7 +21,7 @@ afterEach(() => {
 
 async function renderApp(): Promise<void> {
   await act(async () => {
-    render(<App />);
+    render(() => <App />);
   });
 }
 
@@ -346,36 +347,28 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       throw new Error("Expected primary target");
     }
 
-    let currentTarget: TargetConfig = { ...initialTarget, schedule: "*-*-01 03:00:00" };
-    const { rerender } = render(
+    const [currentTarget, setCurrentTarget] = createSignal<TargetConfig>({
+      ...initialTarget,
+      schedule: "*-*-01 03:00:00",
+    });
+    render(() => (
       <TargetEditor
-        target={currentTarget}
-        primary={currentTarget}
+        target={currentTarget()}
+        primary={currentTarget()}
         lang="en"
         isDirty
         onChange={(next) => {
-          currentTarget = next;
+          setCurrentTarget(next);
+          flush();
         }}
-      />,
-    );
+      />
+    ));
 
     const scheduleSelect = screen.getByRole("combobox", { name: "local Backup schedule" });
     expect(scheduleSelect.textContent).toContain("Custom");
 
     const customInput = screen.getByPlaceholderText("e.g. *-*-* 03:00:00");
     fireEvent.change(customInput, { target: { value: "" } });
-
-    rerender(
-      <TargetEditor
-        target={currentTarget}
-        primary={currentTarget}
-        lang="en"
-        isDirty
-        onChange={(next) => {
-          currentTarget = next;
-        }}
-      />,
-    );
 
     expect(screen.getByRole("combobox", { name: "local Backup schedule" }).textContent).toContain(
       "Custom",

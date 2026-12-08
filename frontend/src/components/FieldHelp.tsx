@@ -1,4 +1,5 @@
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { Show } from "solid-js";
 import { HelpCircleIcon } from "./Icons";
 
 interface FieldHelpProps {
@@ -9,25 +10,25 @@ interface FieldHelpProps {
   tone?: "default" | "error";
 }
 
-export function FieldHelp({ title, body, example, buttonLabel, tone = "default" }: FieldHelpProps) {
+export function FieldHelp(props: FieldHelpProps) {
   return (
     <Popover>
       <PopoverTrigger
-        className={tone === "error" ? "help-trigger help-trigger-error" : "help-trigger"}
-        aria-label={buttonLabel}
+        class={props.tone === "error" ? "help-trigger help-trigger-error" : "help-trigger"}
+        aria-label={props.buttonLabel}
       >
         <HelpCircleIcon size={16} />
       </PopoverTrigger>
       <PopoverContent
-        className="help-popover"
+        class="help-popover"
         side="bottom"
         align="start"
         sideOffset={6}
         collisionPadding={16}
       >
-        <PopoverTitle>{title}</PopoverTitle>
-        <p className="help-body">{body}</p>
-        {example && <div className="help-example">{example}</div>}
+        <PopoverTitle>{props.title}</PopoverTitle>
+        <p class="help-body">{props.body}</p>
+        <Show when={props.example}>{(example) => <div class="help-example">{example()}</div>}</Show>
       </PopoverContent>
     </Popover>
   );

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "../testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DiffEntry } from "../types/kura";
 import { SnapshotDiffDialog } from "./SnapshotDiffDialog";
@@ -13,7 +13,7 @@ describe("SnapshotDiffDialog (virtualized Tree)", () => {
       sizeDiff: i % 3 === 2 ? -512 : 1024,
     }));
 
-    render(
+    render(() => (
       <SnapshotDiffDialog
         open
         onOpenChange={vi.fn()}
@@ -21,8 +21,8 @@ describe("SnapshotDiffDialog (virtualized Tree)", () => {
         entries={entries}
         loading={false}
         lang="ja"
-      />,
-    );
+      />
+    ));
 
     const tree = screen.getByRole("tree", { name: "差分ツリー" });
     const renderedItems = tree.querySelectorAll('[data-slot="tree-item"]');
@@ -35,7 +35,7 @@ describe("SnapshotDiffDialog (virtualized Tree)", () => {
   });
 
   it("renders a full-layout skeleton and disables action buttons while loading", () => {
-    render(
+    render(() => (
       <SnapshotDiffDialog
         open
         onOpenChange={() => undefined}
@@ -43,8 +43,8 @@ describe("SnapshotDiffDialog (virtualized Tree)", () => {
         entries={[]}
         loading
         lang="ja"
-      />,
-    );
+      />
+    ));
 
     expect(document.querySelector(".restore-diff-skeleton-tree")).not.toBeNull();
     const copyBtn = screen.getByRole("button", { name: "差分をコピー" });

@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal } from "solid-js";
+import { act, cleanup, fireEvent, flush, render, screen } from "./testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { embeddedCatalogs, kuraApi } from "./api/kura";
 import {
@@ -35,15 +36,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("generates a valid fallback profile ID, preserves exclusions and .gitignore, and supports password generation", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
         lang="ja"
         t={tJa}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -104,9 +105,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
   it("enforces a minimum password length of 12 characters in FirstRunWizardDialog", () => {
     // Arrange
-    render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    render(() => (
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />
+    ));
     advanceFirstRunToPasswordStep();
 
     const pwInput = screen.getByLabelText("暗号化パスワード");
@@ -131,9 +132,16 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
   it("clears password state and resets visibility when FirstRunWizardDialog closes", () => {
     // Arrange
-    const { rerender } = render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    const [open, setOpen] = createSignal(true);
+    render(() => (
+      <FirstRunWizardDialog
+        open={open()}
+        onOpenChange={() => {}}
+        lang="ja"
+        t={tJa}
+        onComplete={() => {}}
+      />
+    ));
     advanceFirstRunToPasswordStep();
 
     const pwInput = screen.getByLabelText<HTMLInputElement>("暗号化パスワード");
@@ -143,18 +151,10 @@ describe("SetupWizards contract, validation & generator tests", () => {
     expect(pwInput.value).toBe("VerySecretPassphrase123!");
 
     // Act
-    rerender(
-      <FirstRunWizardDialog
-        open={false}
-        onOpenChange={() => {}}
-        lang="ja"
-        t={tJa}
-        onComplete={() => {}}
-      />,
-    );
-    rerender(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    setOpen(false);
+    flush();
+    setOpen(true);
+    flush();
     advanceFirstRunToPasswordStep();
 
     // Assert
@@ -177,9 +177,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
       value: { writeText, readText },
     });
 
-    const { unmount } = render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    const { unmount } = render(() => (
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />
+    ));
     advanceFirstRunToPasswordStep();
 
     const firstSecret = "SuperStrongPassphrase123!";
@@ -220,9 +220,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Arrange
     writeText.mockClear();
     readText.mockClear();
-    render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    render(() => (
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />
+    ));
     advanceFirstRunToPasswordStep();
     fireEvent.change(screen.getByLabelText("暗号化パスワード"), { target: { value: firstSecret } });
 
@@ -244,9 +244,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
 
   it("blocks proceeding when destination folder is the same as or inside a backup source folder", () => {
     // Arrange
-    render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    render(() => (
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -264,15 +264,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("creates a Google Drive-only profile with default 10 Mbps write speed limit and displays it on review", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
         lang="ja"
         t={tJa}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -310,7 +310,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("saves custom default exclusion patterns and blocks proceeding when exclusion count exceeds limit", () => {
     // Arrange
     const onSaveDefaultExclude = vi.fn();
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
@@ -319,8 +319,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
         defaultExcludePatterns={["**/*.log"]}
         onSaveDefaultExclude={onSaveDefaultExclude}
         onComplete={() => {}}
-      />,
-    );
+      />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -343,7 +343,7 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("uses OS-detected presetFolders for folder choices and default selection", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
@@ -355,8 +355,8 @@ describe("SetupWizards contract, validation & generator tests", () => {
           { id: "desk", path: String.raw`D:\Desktop` },
         ]}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -384,15 +384,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("emits backend-compatible repo_path and uses secure password input in ConnectExistingDialog", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <ConnectExistingDialog
         open
         onOpenChange={() => {}}
         lang="ja"
         t={tJa}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     expect(screen.getByRole("combobox", { name: "保存先の種類" })).toBeTruthy();
@@ -425,15 +425,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("sets default 10 Mbps upload limit when ConnectExistingDialog connects to Google Drive", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <ConnectExistingDialog
         open
         onOpenChange={() => {}}
         lang="ja"
         t={tJa}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     selectOption("保存先の種類", "Google ドライブ");
@@ -459,15 +459,15 @@ describe("SetupWizards contract, validation & generator tests", () => {
   it("preserves multiline encryption passwords including newlines", () => {
     // Arrange
     const onComplete = vi.fn();
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
         lang="ja"
         t={tJa}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     // Act
     for (let i = 0; i < 4; i += 1) {
@@ -491,9 +491,9 @@ describe("SetupWizards contract, validation & generator tests", () => {
     // Arrange
     resetKuraStoreForTest();
     const oauthSpy = vi.spyOn(kuraApi.system, "startGDriveOAuth").mockResolvedValueOnce();
-    render(
-      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />,
-    );
+    render(() => (
+      <FirstRunWizardDialog open onOpenChange={() => {}} lang="ja" t={tJa} onComplete={() => {}} />
+    ));
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -518,29 +518,21 @@ describe("VirtualList shrink-after-scroll & accessibility", () => {
   it("clamps scroll position when items shrink so filtered results never render blank", () => {
     // Arrange
     const bigItems = Array.from({ length: 200 }, (_, i) => ({ id: `i-${i}`, label: `Item ${i}` }));
-    const { rerender } = render(
+    const [listItems, setListItems] = createSignal(bigItems);
+    render(() => (
       <VirtualList
-        items={bigItems}
+        items={listItems()}
         itemHeight={32}
         viewportHeight={160}
         ariaLabel="Test list"
         getKey={(item) => item.id}
         renderItem={(item) => <span>{item.label}</span>}
-      />,
-    );
+      />
+    ));
 
     // Act
-    const smallItems = bigItems.slice(0, 2);
-    rerender(
-      <VirtualList
-        items={smallItems}
-        itemHeight={32}
-        viewportHeight={160}
-        ariaLabel="Test list"
-        getKey={(item) => item.id}
-        renderItem={(item) => <span>{item.label}</span>}
-      />,
-    );
+    setListItems(bigItems.slice(0, 2));
+    flush();
 
     // Assert
     const rows = screen.getAllByRole("listitem");

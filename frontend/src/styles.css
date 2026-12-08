@@ -2716,7 +2716,7 @@ th {
   }
 }
 
-/* === Toast Region (@ui-sdk/react/toast) === */
+/* === Toast Region (@ui-sdk/solid/toast) === */
 [data-slot="toast-region"].kura-toast-region {
   position: fixed;
   inset-block-end: 48px;

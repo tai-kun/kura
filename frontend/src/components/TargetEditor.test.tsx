@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal } from "solid-js";
+import { cleanup, fireEvent, flush, render, screen } from "../testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createDefaultProfile, createSecondaryTarget } from "../api/kura";
 import { getTargetValidationError, TargetEditor } from "./TargetEditor";
@@ -45,9 +46,9 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     };
     const onChange = vi.fn();
 
-    render(
-      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={onChange} />,
-    );
+    render(() => (
+      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={onChange} />
+    ));
 
     // Act
     const foldersTextarea = screen.getByLabelText("local-usb 対象のフォルダー");
@@ -77,9 +78,9 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     };
 
     // Act
-    render(
-      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={() => {}} />,
-    );
+    render(() => (
+      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={() => {}} />
+    ));
 
     // Assert
     expect(screen.getByText(/基本の保存先と同期中です/)).toBeTruthy();
@@ -95,7 +96,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     const primary = requireTarget(profile.targets[0], "primary");
     const gdrive = requireTarget(profile.targets[1], "gdrive");
 
-    render(<TargetEditor target={gdrive} primary={primary} lang="ja" onChange={() => {}} />);
+    render(() => <TargetEditor target={gdrive} primary={primary} lang="ja" onChange={() => {}} />);
 
     expect(screen.getByText("同期タイミング")).toBeTruthy();
     expect(screen.queryByText(/基本の保存先と同期中です/)).toBeNull();
@@ -112,7 +113,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     );
     const local = requireTarget(profile.targets[0], "local");
 
-    render(<TargetEditor target={local} primary={local} lang="ja" onChange={() => {}} />);
+    render(() => <TargetEditor target={local} primary={local} lang="ja" onChange={() => {}} />);
 
     // Assert
     const advTrigger = screen.getByRole("button", { name: /高度な設定/ });
@@ -133,7 +134,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     // Arrange
     const gdrive = createSecondaryTarget("work", "gdrive", []);
     const onChange = vi.fn();
-    render(<TargetEditor target={gdrive} lang="ja" onChange={onChange} />);
+    render(() => <TargetEditor target={gdrive} lang="ja" onChange={onChange} />);
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: /高度な設定/ }));
@@ -171,9 +172,10 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     );
     const local = requireTarget(profile.targets[0], "local");
     const onChange = vi.fn();
-    const { rerender } = render(
-      <TargetEditor target={local} primary={local} lang="ja" onChange={onChange} />,
-    );
+    const [current, setCurrent] = createSignal(local);
+    render(() => (
+      <TargetEditor target={current()} primary={current()} lang="ja" onChange={onChange} />
+    ));
 
     // Act
     selectOption("実行する分", "15");
@@ -189,9 +191,8 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(dailyTarget?.schedule).toBe("*-*-* 03:00:00");
 
     // Act
-    rerender(
-      <TargetEditor target={dailyTarget} primary={dailyTarget} lang="ja" onChange={onChange} />,
-    );
+    setCurrent(dailyTarget);
+    flush();
     selectOption("実行する時", "05");
 
     // Assert
@@ -205,9 +206,8 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(weeklyTarget?.schedule).toBe("Mon *-*-* 03:00:00");
 
     // Act
-    rerender(
-      <TargetEditor target={weeklyTarget} primary={weeklyTarget} lang="ja" onChange={onChange} />,
-    );
+    setCurrent(weeklyTarget);
+    flush();
     selectOption("実行する曜日", "日曜");
 
     // Assert
@@ -235,7 +235,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
   it("always shows the rclone remote name help button for Google Drive targets", () => {
     // Arrange
     const target = createSecondaryTarget("work", "gdrive", []);
-    render(<TargetEditor target={target} lang="ja" onChange={() => {}} />);
+    render(() => <TargetEditor target={target} lang="ja" onChange={() => {}} />);
 
     // Act
     const helpBtn = screen.getByRole("button", { name: "rclone リモート名のヘルプ" });

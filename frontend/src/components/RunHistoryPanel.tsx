@@ -1,5 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { Button } from "@ui-sdk/react/button";
+import { Button } from "@ui-sdk/solid/button";
 import {
   Calendar,
   CalendarDay,
@@ -10,11 +9,12 @@ import {
   CalendarWeekday,
   CalendarWeekdays,
   CalendarWeeks,
-} from "@ui-sdk/react/calendar";
-import type { ISOMonth } from "@ui-sdk/react/calendar";
-import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
-import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/react/popover";
-import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable";
+} from "@ui-sdk/solid/calendar";
+import type { ISOMonth } from "@ui-sdk/solid/calendar";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { formatDateTime } from "../lib/formatters";
 import type { NormalizedRunRecord, TranslateFn } from "../state/kuraSelectors";
@@ -215,33 +215,31 @@ function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"
   }
 }
 
-function RunDetailLog({ detail, lang }: { detail: string; lang: Language }) {
-  const isJa = lang === "ja";
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+function RunDetailLog(props: { detail: string; lang: Language }) {
+  const isJa = () => props.lang === "ja";
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: number | null = null;
 
-  const rootRef = useCallback((_node: HTMLDivElement | null) => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
+  onCleanup(() => {
+    if (copyTimer !== null) {
+      window.clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
 
   const handleCopy = () => {
     if (!navigator.clipboard?.writeText) {
       return;
     }
     void navigator.clipboard
-      .writeText(detail)
+      .writeText(props.detail)
       .then(() => {
         setCopied(true);
-        if (copyTimerRef.current !== null) {
-          window.clearTimeout(copyTimerRef.current);
+        if (copyTimer !== null) {
+          window.clearTimeout(copyTimer);
         }
-        copyTimerRef.current = window.setTimeout(() => {
-          copyTimerRef.current = null;
+        copyTimer = window.setTimeout(() => {
+          copyTimer = null;
           setCopied(false);
         }, 2000);
       })
@@ -249,96 +247,91 @@ function RunDetailLog({ detail, lang }: { detail: string; lang: Language }) {
   };
 
   return (
-    <div ref={rootRef} className="history-detail-log">
-      <div className="history-detail-log-actions">
+    <div class="history-detail-log">
+      <div class="history-detail-log-actions">
         <Button
           type="button"
-          className="notif-detail-copy"
-          aria-label={isJa ? "詳細ログをコピー" : "Copy detail log"}
+          class="notif-detail-copy"
+          aria-label={isJa() ? "詳細ログをコピー" : "Copy detail log"}
           onClick={handleCopy}
         >
-          {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+          <Show when={copied()} fallback={<CopyIcon size={12} />}>
+            <CheckIcon size={12} />
+          </Show>
           <span>
-            {copied
-              ? isJa
+            {copied()
+              ? isJa()
                 ? "コピー済み"
                 : "Copied"
-              : isJa
+              : isJa()
                 ? "詳細ログをコピー"
                 : "Copy detail log"}
           </span>
         </Button>
       </div>
-      <pre className="history-detail-log-pre">{detail}</pre>
+      <pre class="history-detail-log-pre">{props.detail}</pre>
     </div>
   );
 }
 
-function ColumnFilterHeader({
-  label,
-  value,
-  options,
-  align = "start",
-  onChange,
-}: {
+function ColumnFilterHeader(props: {
   label: string;
   value: string;
   options: ReadonlyArray<RunHistoryFilterOption>;
   align?: "start" | "center";
   onChange: (value: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const isActive = value.length > 0;
-  const activeOption = isActive ? options.find((opt) => opt.value === value) : undefined;
+  const [open, setOpen] = createSignal(false);
+  const isActive = () => props.value.length > 0;
+  const activeOption = createMemo(() =>
+    isActive() ? props.options.find((opt) => opt.value === props.value) : undefined,
+  );
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open()} onOpenChange={setOpen}>
       <PopoverTrigger
-        className={`history-col-filter-trigger${align === "center" ? " is-centered" : ""}`}
-        data-active={isActive || undefined}
-        aria-label={activeOption ? `${label}: ${activeOption.label}` : label}
+        class={`history-col-filter-trigger${props.align === "center" ? " is-centered" : ""}`}
+        data-active={isActive() || undefined}
+        aria-label={activeOption() ? `${props.label}: ${activeOption()?.label ?? ""}` : props.label}
       >
-        <span className="history-col-filter-label">{label}</span>
-        {activeOption && <span className="history-col-filter-pill">{activeOption.label}</span>}
-        <ChevronIcon size={12} className="history-col-filter-chevron" />
+        <span class="history-col-filter-label">{props.label}</span>
+        <Show when={activeOption()}>
+          {(opt) => <span class="history-col-filter-pill">{opt().label}</span>}
+        </Show>
+        <ChevronIcon size={12} class="history-col-filter-chevron" />
       </PopoverTrigger>
-      <PopoverContent className="history-filter-popover" side="bottom" align="start" sideOffset={6}>
-        <div role="radiogroup" aria-label={label} className="history-filter-menu">
-          {options.map((opt) => {
-            const checked = value === opt.value;
-            return (
-              <button
-                key={opt.value || "__all__"}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                className="history-filter-option"
-                data-selected={checked || undefined}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-              >
-                <span className="truncate-text">{opt.label}</span>
-                {checked && <CheckIcon size={13} className="history-filter-check" />}
-              </button>
-            );
-          })}
+      <PopoverContent class="history-filter-popover" side="bottom" align="start" sideOffset={6}>
+        <div role="radiogroup" aria-label={props.label} class="history-filter-menu">
+          <For each={props.options}>
+            {(opt) => {
+              const checked = () => props.value === opt.value;
+              return (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={checked() ? "true" : "false"}
+                  class="history-filter-option"
+                  data-selected={checked() || undefined}
+                  onClick={() => {
+                    props.onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span class="truncate-text">{opt.label}</span>
+                  <Show when={checked()}>
+                    <CheckIcon size={13} class="history-filter-check" />
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
         </div>
       </PopoverContent>
     </Popover>
   );
 }
 
-function DateRangeFilterHeader({
-  label,
-  value,
-  defaultMonthHint,
-  lang,
-  t,
-  compact = false,
-  onChange,
-}: {
+function DateRangeFilterHeader(props: {
   label: string;
   value: DateRangeFilter | null;
   defaultMonthHint: ISOMonth | undefined;
@@ -347,164 +340,160 @@ function DateRangeFilterHeader({
   compact?: boolean;
   onChange: (value: DateRangeFilter | null) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [resetSeq, setResetSeq] = useState(0);
-  const isActive = value !== null;
-  const [prevActive, setPrevActive] = useState(isActive);
-  if (prevActive !== isActive) {
-    setPrevActive(isActive);
-    if (!isActive) {
-      setResetSeq((seq) => seq + 1);
-    }
-  }
-  const pill = value ? formatDateRangePill(value) : null;
-  const calendarValue: [string, string] | null =
-    value && value.end ? [value.start, value.end] : null;
-  const rightMonth =
-    toIsoMonth(value?.end ?? value?.start) ?? defaultMonthHint ?? currentIsoMonth();
-  const defaultMonth = previousIsoMonth(rightMonth);
-  const baseAriaLabel = compact ? `${label} (${t("diagnostics.date_filter.placeholder")})` : label;
+  const [open, setOpen] = createSignal(false);
+  const [resetSeq, setResetSeq] = createSignal(0);
+  const isActive = createMemo(() => props.value !== null);
+  let wasActive = false;
+
+  createEffect(
+    () => isActive(),
+    (active) => {
+      if (wasActive && !active) {
+        setResetSeq((seq) => seq + 1);
+      }
+      wasActive = active;
+    },
+  );
+
+  const pill = createMemo(() => (props.value ? formatDateRangePill(props.value) : null));
+  const calendarValue = createMemo<[string, string] | null>(() =>
+    props.value && props.value.end ? [props.value.start, props.value.end] : null,
+  );
+  const defaultMonth = createMemo(() => {
+    const rightMonth =
+      toIsoMonth(props.value?.end ?? props.value?.start) ??
+      props.defaultMonthHint ??
+      currentIsoMonth();
+    return previousIsoMonth(rightMonth);
+  });
+  const baseAriaLabel = () =>
+    props.compact
+      ? `${props.label} (${props.t("diagnostics.date_filter.placeholder")})`
+      : props.label;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open()} onOpenChange={setOpen}>
       <PopoverTrigger
-        className={`history-col-filter-trigger${compact ? " is-compact" : ""}`}
-        data-active={isActive || undefined}
-        aria-label={pill ? `${baseAriaLabel}: ${pill}` : baseAriaLabel}
+        class={`history-col-filter-trigger${props.compact ? " is-compact" : ""}`}
+        data-active={isActive() || undefined}
+        aria-label={pill() ? `${baseAriaLabel()}: ${pill() ?? ""}` : baseAriaLabel()}
       >
-        <span className="history-col-filter-label">{label}</span>
-        {pill && <span className="history-col-filter-pill">{pill}</span>}
-        <ChevronIcon size={12} className="history-col-filter-chevron" />
+        <span class="history-col-filter-label">{props.label}</span>
+        <Show when={pill()}>{(p) => <span class="history-col-filter-pill">{p()}</span>}</Show>
+        <ChevronIcon size={12} class="history-col-filter-chevron" />
       </PopoverTrigger>
-      <PopoverContent className="history-date-popover" side="bottom" align="start" sideOffset={6}>
-        <div className="row-between history-date-popover-head">
-          <span className="history-date-summary" data-testid="date-range-summary">
-            {formatDateRangeSummary(value, t)}
+      <PopoverContent class="history-date-popover" side="bottom" align="start" sideOffset={6}>
+        <div class="row-between history-date-popover-head">
+          <span class="history-date-summary" data-testid="date-range-summary">
+            {formatDateRangeSummary(props.value, props.t)}
           </span>
           <Button
             type="button"
-            className="btn-compact"
-            disabled={!isActive}
+            class="btn-compact"
+            disabled={!isActive()}
             onClick={() => {
               setResetSeq((seq) => seq + 1);
-              onChange(null);
+              props.onChange(null);
             }}
           >
-            {t("diagnostics.date_filter.clear")}
+            {props.t("diagnostics.date_filter.clear")}
           </Button>
         </div>
-        <Calendar
-          key={resetSeq}
-          mode="range"
-          months={2}
-          locale={lang === "ja" ? "ja-JP" : "en-US"}
-          value={calendarValue}
-          defaultMonth={defaultMonth}
-          onAnchorChange={(anchor, details) => {
-            if (typeof anchor === "string") {
-              onChange({ start: anchor, end: null });
-            } else if (details.reason === "escape-key" && value && !value.end) {
-              onChange(null);
-            }
-          }}
-          onValueChange={(next) => {
-            if (
-              Array.isArray(next) &&
-              next.length === 2 &&
-              typeof next[0] === "string" &&
-              typeof next[1] === "string"
-            ) {
-              onChange({ start: next[0], end: next[1] });
-            } else if (next === null) {
-              onChange(null);
-            }
-          }}
-        >
-          <CalendarPrevious aria-label={t("diagnostics.date_filter.prev_month")}>
-            <ChevronLeftIcon size={14} />
-          </CalendarPrevious>
-          <CalendarHeading />
-          <CalendarNext aria-label={t("diagnostics.date_filter.next_month")}>
-            <ChevronRightIcon size={14} />
-          </CalendarNext>
-          <div className="history-calendar-months">
-            {[0, 1].map((offset) => (
-              <CalendarGrid key={offset} offset={offset}>
-                {(gridState) => (
-                  <>
-                    <caption className="history-calendar-caption">{gridState.label}</caption>
-                    <CalendarWeekdays>
-                      {(index) => <CalendarWeekday index={index} />}
-                    </CalendarWeekdays>
-                    <CalendarWeeks>
-                      {(cell) => (
-                        <CalendarDay value={cell.date}>
-                          {Number.parseInt(cell.date.slice(8, 10), 10)}
-                        </CalendarDay>
+        <For each={[resetSeq()]}>
+          {() => (
+            <Calendar
+              mode="range"
+              months={2}
+              locale={props.lang === "ja" ? "ja-JP" : "en-US"}
+              value={calendarValue()}
+              defaultMonth={defaultMonth()}
+              onAnchorChange={(anchor, details) => {
+                if (typeof anchor === "string") {
+                  props.onChange({ start: anchor, end: null });
+                } else if (details.reason === "escape-key" && props.value && !props.value.end) {
+                  props.onChange(null);
+                }
+              }}
+              onValueChange={(next) => {
+                if (
+                  Array.isArray(next) &&
+                  next.length === 2 &&
+                  typeof next[0] === "string" &&
+                  typeof next[1] === "string"
+                ) {
+                  props.onChange({ start: next[0], end: next[1] });
+                } else if (next === null) {
+                  props.onChange(null);
+                }
+              }}
+            >
+              <CalendarPrevious aria-label={props.t("diagnostics.date_filter.prev_month")}>
+                <ChevronLeftIcon size={14} />
+              </CalendarPrevious>
+              <CalendarHeading />
+              <CalendarNext aria-label={props.t("diagnostics.date_filter.next_month")}>
+                <ChevronRightIcon size={14} />
+              </CalendarNext>
+              <div class="history-calendar-months">
+                <For each={[0, 1]}>
+                  {(offset) => (
+                    <CalendarGrid offset={offset}>
+                      {(gridState) => (
+                        <>
+                          <caption class="history-calendar-caption">{gridState.label}</caption>
+                          <CalendarWeekdays>
+                            {(index) => <CalendarWeekday index={index} />}
+                          </CalendarWeekdays>
+                          <CalendarWeeks>
+                            {(cell) => (
+                              <CalendarDay value={cell.date}>
+                                {Number.parseInt(cell.date.slice(8, 10), 10)}
+                              </CalendarDay>
+                            )}
+                          </CalendarWeeks>
+                        </>
                       )}
-                    </CalendarWeeks>
-                  </>
-                )}
-              </CalendarGrid>
-            ))}
-          </div>
-        </Calendar>
+                    </CalendarGrid>
+                  )}
+                </For>
+              </div>
+            </Calendar>
+          )}
+        </For>
       </PopoverContent>
     </Popover>
   );
 }
 
 /** Full-height run history table with sticky filterable column headers, row checkboxes, and a vertically resizable detail pane. */
-export function RunHistoryPanel({
-  runs,
-  profiles,
-  lang,
-  t,
-  startedAtFilter,
-  finishedAtFilter,
-  profileFilter,
-  opFilter,
-  statusFilter,
-  selectedRunId,
-  onStartedAtFilterChange,
-  onFinishedAtFilterChange,
-  onProfileFilterChange,
-  onOpFilterChange,
-  onStatusFilterChange,
-  onResetFilters,
-  onSelectRun,
-  onDeleteRuns,
-  resolveProfileName,
-  resolveTargetLabel,
-  formatRunErrorDetail,
-  statusLabel,
-  opLabel,
-  formatBytes,
-}: RunHistoryPanelProps) {
-  const isJa = lang === "ja";
-  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const listPaneNodeRef = useRef<HTMLDivElement | null>(null);
-  const footerScrollRafRef = useRef<number | null>(null);
+export function RunHistoryPanel(props: RunHistoryPanelProps) {
+  const isJa = () => props.lang === "ja";
+  const [checkedIds, setCheckedIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = createSignal(false);
+  const [deleting, setDeleting] = createSignal(false);
+  let listPaneNode: HTMLDivElement | null = null;
+  let footerScrollRaf: number | null = null;
 
-  const listPaneRef = useCallback((node: HTMLDivElement | null) => {
-    listPaneNodeRef.current = node;
-    return () => {
-      listPaneNodeRef.current = null;
-      if (footerScrollRafRef.current !== null) {
-        cancelAnimationFrame(footerScrollRafRef.current);
-        footerScrollRafRef.current = null;
-      }
-    };
-  }, []);
+  onCleanup(() => {
+    listPaneNode = null;
+    if (footerScrollRaf !== null) {
+      cancelAnimationFrame(footerScrollRaf);
+      footerScrollRaf = null;
+    }
+  });
 
-  const hasActiveFilter = Boolean(
-    startedAtFilter || finishedAtFilter || profileFilter || opFilter || statusFilter,
+  const hasActiveFilter = createMemo(() =>
+    Boolean(
+      props.startedAtFilter ||
+      props.finishedAtFilter ||
+      props.profileFilter ||
+      props.opFilter ||
+      props.statusFilter,
+    ),
   );
 
-  const defaultMonthHint = useMemo(() => {
-    const first = runs[0]?.startedAt;
+  const defaultMonthHint = createMemo(() => {
+    const first = props.runs[0]?.startedAt;
     if (!first) {
       return undefined;
     }
@@ -515,107 +504,103 @@ export function RunHistoryPanel({
     const year = dt.getFullYear();
     const month = String(dt.getMonth() + 1).padStart(2, "0");
     return `${year}-${month}`;
-  }, [runs]);
+  });
 
-  const profileOptions = useMemo<Array<RunHistoryFilterOption>>(() => {
+  const profileOptions = createMemo<Array<RunHistoryFilterOption>>(() => {
     const seen = new Set<string>();
-    const opts: Array<RunHistoryFilterOption> = [{ value: "", label: t("diagnostics.filter.all") }];
-    for (const prof of profiles) {
+    const opts: Array<RunHistoryFilterOption> = [
+      { value: "", label: props.t("diagnostics.filter.all") },
+    ];
+    for (const prof of props.profiles) {
       if (!seen.has(prof.id)) {
         seen.add(prof.id);
         opts.push({ value: prof.id, label: prof.name || prof.id });
       }
     }
-    for (const run of runs) {
+    for (const run of props.runs) {
       if (!seen.has(run.profileId)) {
         seen.add(run.profileId);
-        opts.push({ value: run.profileId, label: resolveProfileName(run.profileId) });
+        opts.push({ value: run.profileId, label: props.resolveProfileName(run.profileId) });
       }
     }
     return opts;
-  }, [profiles, runs, resolveProfileName, t]);
+  });
 
-  const opOptions = useMemo<Array<RunHistoryFilterOption>>(
-    () => [
-      { value: "", label: t("diagnostics.filter.all") },
-      { value: "backup", label: opLabel("backup") },
-      { value: "prune", label: opLabel("prune") },
-      { value: "check", label: opLabel("check") },
-      { value: "restore", label: opLabel("restore") },
-    ],
-    [opLabel, t],
+  const opOptions = createMemo<Array<RunHistoryFilterOption>>(() => [
+    { value: "", label: props.t("diagnostics.filter.all") },
+    { value: "backup", label: props.opLabel("backup") },
+    { value: "prune", label: props.opLabel("prune") },
+    { value: "check", label: props.opLabel("check") },
+    { value: "restore", label: props.opLabel("restore") },
+  ]);
+
+  const statusOptions = createMemo<Array<RunHistoryFilterOption>>(() => [
+    { value: "", label: props.t("diagnostics.filter.all") },
+    { value: "success", label: props.statusLabel("success") },
+    { value: "warning", label: props.statusLabel("warning") },
+    { value: "failed", label: props.statusLabel("failed") },
+    { value: "skipped", label: props.statusLabel("skipped") },
+    { value: "canceled", label: props.statusLabel("canceled") },
+    { value: "running", label: props.statusLabel("running") },
+    { value: "stale_running", label: props.t("dashboard.status.interrupted") },
+  ]);
+
+  const filteredRuns = createMemo(() =>
+    props.runs.filter(
+      (r) =>
+        matchesDateRange(r.startedAt, props.startedAtFilter) &&
+        matchesDateRange(r.finishedAt, props.finishedAtFilter) &&
+        (!props.profileFilter || r.profileId === props.profileFilter) &&
+        (!props.opFilter || r.operation === props.opFilter) &&
+        (!props.statusFilter || r.effectiveStatus === props.statusFilter),
+    ),
   );
 
-  const statusOptions = useMemo<Array<RunHistoryFilterOption>>(
-    () => [
-      { value: "", label: t("diagnostics.filter.all") },
-      { value: "success", label: statusLabel("success") },
-      { value: "warning", label: statusLabel("warning") },
-      { value: "failed", label: statusLabel("failed") },
-      { value: "skipped", label: statusLabel("skipped") },
-      { value: "canceled", label: statusLabel("canceled") },
-      { value: "running", label: statusLabel("running") },
-      { value: "stale_running", label: t("dashboard.status.interrupted") },
-    ],
-    [statusLabel, t],
-  );
-
-  const filteredRuns = useMemo(
-    () =>
-      runs.filter(
-        (r) =>
-          matchesDateRange(r.startedAt, startedAtFilter) &&
-          matchesDateRange(r.finishedAt, finishedAtFilter) &&
-          (!profileFilter || r.profileId === profileFilter) &&
-          (!opFilter || r.operation === opFilter) &&
-          (!statusFilter || r.effectiveStatus === statusFilter),
-      ),
-    [runs, startedAtFilter, finishedAtFilter, profileFilter, opFilter, statusFilter],
-  );
-
-  const deletableRunIdSet = useMemo(() => {
+  const deletableRunIdSet = createMemo(() => {
     const set = new Set<string>();
-    for (const r of runs) {
+    for (const r of props.runs) {
       if (r.effectiveStatus !== "running") {
         set.add(r.id);
       }
     }
     return set;
-  }, [runs]);
+  });
 
-  const validCheckedIds = useMemo(
-    () => [...checkedIds].filter((id) => deletableRunIdSet.has(id)),
-    [checkedIds, deletableRunIdSet],
+  const validCheckedIds = createMemo(() =>
+    [...checkedIds()].filter((id) => deletableRunIdSet().has(id)),
   );
 
-  const deletableFilteredIds = useMemo(
-    () => filteredRuns.filter((r) => r.effectiveStatus !== "running").map((r) => r.id),
-    [filteredRuns],
+  const deletableFilteredIds = createMemo(() =>
+    filteredRuns()
+      .filter((r) => r.effectiveStatus !== "running")
+      .map((r) => r.id),
   );
 
-  const visibleCheckedCount = useMemo(
-    () => deletableFilteredIds.filter((id) => checkedIds.has(id)).length,
-    [deletableFilteredIds, checkedIds],
-  );
+  const visibleCheckedCount = createMemo(() => {
+    const checked = checkedIds();
+    return deletableFilteredIds().filter((id) => checked.has(id)).length;
+  });
 
-  const allVisibleChecked =
-    deletableFilteredIds.length > 0 && visibleCheckedCount === deletableFilteredIds.length;
-  const someVisibleChecked = visibleCheckedCount > 0 && !allVisibleChecked;
-  const headerCheckedState: boolean | "indeterminate" = allVisibleChecked
-    ? true
-    : someVisibleChecked
-      ? "indeterminate"
-      : false;
+  const allVisibleChecked = createMemo(
+    () =>
+      deletableFilteredIds().length > 0 && visibleCheckedCount() === deletableFilteredIds().length,
+  );
+  const someVisibleChecked = createMemo(() => visibleCheckedCount() > 0 && !allVisibleChecked());
+  const headerCheckedState = createMemo<boolean | "indeterminate">(() =>
+    allVisibleChecked() ? true : someVisibleChecked() ? "indeterminate" : false,
+  );
 
   const toggleAllVisible = () => {
+    const shouldUncheck = allVisibleChecked();
+    const ids = deletableFilteredIds();
     setCheckedIds((prev) => {
       const next = new Set(prev);
-      if (allVisibleChecked) {
-        for (const id of deletableFilteredIds) {
+      if (shouldUncheck) {
+        for (const id of ids) {
           next.delete(id);
         }
       } else {
-        for (const id of deletableFilteredIds) {
+        for (const id of ids) {
           next.add(id);
         }
       }
@@ -624,7 +609,7 @@ export function RunHistoryPanel({
   };
 
   const toggleRowChecked = (runId: string, nextChecked: boolean) => {
-    const willRevealFooter = nextChecked && validCheckedIds.length === 0;
+    const willRevealFooter = nextChecked && validCheckedIds().length === 0;
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (nextChecked) {
@@ -635,12 +620,12 @@ export function RunHistoryPanel({
       return next;
     });
     if (willRevealFooter) {
-      if (footerScrollRafRef.current !== null) {
-        cancelAnimationFrame(footerScrollRafRef.current);
+      if (footerScrollRaf !== null) {
+        cancelAnimationFrame(footerScrollRaf);
       }
-      footerScrollRafRef.current = requestAnimationFrame(() => {
-        footerScrollRafRef.current = null;
-        const listEl = listPaneNodeRef.current?.querySelector<HTMLElement>('[role="list"]');
+      footerScrollRaf = requestAnimationFrame(() => {
+        footerScrollRaf = null;
+        const listEl = listPaneNode?.querySelector<HTMLElement>('[role="list"]');
         if (!listEl) {
           return;
         }
@@ -660,17 +645,17 @@ export function RunHistoryPanel({
   };
 
   const handleConfirmDelete = async () => {
-    if (deleting || validCheckedIds.length === 0) {
+    const targetIds = [...validCheckedIds()];
+    if (deleting() || targetIds.length === 0) {
       return;
     }
-    const targetIds = [...validCheckedIds];
     setDeleting(true);
     try {
-      const deleted = await onDeleteRuns(targetIds);
+      const deleted = await props.onDeleteRuns(targetIds);
       if (deleted > 0) {
-        setCheckedIds(new Set());
-        if (selectedRunId && targetIds.includes(selectedRunId)) {
-          onSelectRun(null);
+        setCheckedIds(new Set<string>());
+        if (props.selectedRunId && targetIds.includes(props.selectedRunId)) {
+          props.onSelectRun(null);
         }
       }
     } finally {
@@ -678,172 +663,182 @@ export function RunHistoryPanel({
     }
   };
 
-  const selectedRun = selectedRunId
-    ? (filteredRuns.find((r) => r.id === selectedRunId) ?? null)
-    : null;
-
-  const selectedDuration = selectedRun
-    ? formatRunDuration(selectedRun.startedAt, selectedRun.finishedAt, lang)
-    : null;
-
-  const stickyHeader = (
-    <div className="history-header-wrap" role="presentation">
-      <div className="history-checkbox-cell">
-        <Checkbox
-          aria-label={t("diagnostics.select_all")}
-          disabled={deletableFilteredIds.length === 0}
-          checked={headerCheckedState}
-          onCheckedChange={toggleAllVisible}
-        >
-          <CheckboxIndicator>
-            {(state) => (state.indeterminate ? <MinusIcon size={12} /> : <CheckIcon size={12} />)}
-          </CheckboxIndicator>
-        </Checkbox>
-      </div>
-      <div className="history-grid history-header-row" role="presentation">
-        <DateRangeFilterHeader
-          label={t("diagnostics.col.started_at")}
-          value={startedAtFilter}
-          defaultMonthHint={defaultMonthHint}
-          lang={lang}
-          t={t}
-          onChange={onStartedAtFilterChange}
-        />
-        <DateRangeFilterHeader
-          label={t("diagnostics.col.finished_at")}
-          value={finishedAtFilter}
-          defaultMonthHint={defaultMonthHint}
-          lang={lang}
-          t={t}
-          onChange={onFinishedAtFilterChange}
-        />
-        <ColumnFilterHeader
-          label={t("diagnostics.col.target")}
-          value={profileFilter}
-          options={profileOptions}
-          onChange={onProfileFilterChange}
-        />
-        <ColumnFilterHeader
-          label={t("diagnostics.col.operation")}
-          value={opFilter}
-          options={opOptions}
-          onChange={onOpFilterChange}
-        />
-        <ColumnFilterHeader
-          label={t("diagnostics.col.status")}
-          value={statusFilter}
-          options={statusOptions}
-          align="center"
-          onChange={onStatusFilterChange}
-        />
-        <span className="history-col-label history-col-numeric">
-          {t("diagnostics.col.skipped")}
-        </span>
-      </div>
-    </div>
+  const selectedRun = createMemo(() =>
+    props.selectedRunId ? (filteredRuns().find((r) => r.id === props.selectedRunId) ?? null) : null,
   );
 
+  const selectedDuration = createMemo(() => {
+    const rec = selectedRun();
+    return rec ? formatRunDuration(rec.startedAt, rec.finishedAt, props.lang) : null;
+  });
+
   return (
-    <div className="card history-card">
-      <div className="history-header">
-        <div className="row-compact">
-          <h3 style={{ margin: 0 }}>{t("diagnostics.history")}</h3>
-          <span className="badge" data-testid="history-count">
-            {t("diagnostics.filter.count", { shown: filteredRuns.length, total: runs.length })}
+    <div class="card history-card">
+      <div class="history-header">
+        <div class="row-compact">
+          <h3 style={{ margin: 0 }}>{props.t("diagnostics.history")}</h3>
+          <span class="badge" data-testid="history-count">
+            {props.t("diagnostics.filter.count", {
+              shown: filteredRuns().length,
+              total: props.runs.length,
+            })}
           </span>
         </div>
-        <div className="row-compact">
-          <div className="history-compact-date-filters">
+        <div class="row-compact">
+          <div class="history-compact-date-filters">
             <DateRangeFilterHeader
-              label={t("diagnostics.col.started_at")}
-              value={startedAtFilter}
-              defaultMonthHint={defaultMonthHint}
-              lang={lang}
-              t={t}
+              label={props.t("diagnostics.col.started_at")}
+              value={props.startedAtFilter}
+              defaultMonthHint={defaultMonthHint()}
+              lang={props.lang}
+              t={props.t}
               compact
-              onChange={onStartedAtFilterChange}
+              onChange={props.onStartedAtFilterChange}
             />
             <DateRangeFilterHeader
-              label={t("diagnostics.col.finished_at")}
-              value={finishedAtFilter}
-              defaultMonthHint={defaultMonthHint}
-              lang={lang}
-              t={t}
+              label={props.t("diagnostics.col.finished_at")}
+              value={props.finishedAtFilter}
+              defaultMonthHint={defaultMonthHint()}
+              lang={props.lang}
+              t={props.t}
               compact
-              onChange={onFinishedAtFilterChange}
+              onChange={props.onFinishedAtFilterChange}
             />
           </div>
-          {hasActiveFilter && (
-            <Button className="btn-compact" onClick={onResetFilters}>
-              {t("diagnostics.filter.reset")}
+          <Show when={hasActiveFilter()}>
+            <Button class="btn-compact" onClick={props.onResetFilters}>
+              {props.t("diagnostics.filter.reset")}
             </Button>
-          )}
+          </Show>
         </div>
       </div>
 
       <Resizable
         orientation="vertical"
         autoSaveId="kura-run-history-split"
-        className="history-resizable"
+        class="history-resizable"
       >
         <ResizablePanel
-          ref={listPaneRef}
+          ref={(el) => {
+            listPaneNode = el;
+          }}
           id="history-list"
           defaultSize={60}
           minSize="160px"
-          className="history-list-pane"
+          class="history-list-pane"
         >
           <VirtualList
-            items={filteredRuns}
+            items={filteredRuns()}
             itemHeight={40}
             viewportHeight={320}
             fillHeight
-            stickyHeader={stickyHeader}
+            stickyHeader={
+              <div class="history-header-wrap" role="presentation">
+                <div class="history-checkbox-cell">
+                  <Checkbox
+                    aria-label={props.t("diagnostics.select_all")}
+                    disabled={deletableFilteredIds().length === 0}
+                    checked={headerCheckedState()}
+                    onCheckedChange={toggleAllVisible}
+                  >
+                    <CheckboxIndicator>
+                      {(state) =>
+                        state.indeterminate ? <MinusIcon size={12} /> : <CheckIcon size={12} />
+                      }
+                    </CheckboxIndicator>
+                  </Checkbox>
+                </div>
+                <div class="history-grid history-header-row" role="presentation">
+                  <DateRangeFilterHeader
+                    label={props.t("diagnostics.col.started_at")}
+                    value={props.startedAtFilter}
+                    defaultMonthHint={defaultMonthHint()}
+                    lang={props.lang}
+                    t={props.t}
+                    onChange={props.onStartedAtFilterChange}
+                  />
+                  <DateRangeFilterHeader
+                    label={props.t("diagnostics.col.finished_at")}
+                    value={props.finishedAtFilter}
+                    defaultMonthHint={defaultMonthHint()}
+                    lang={props.lang}
+                    t={props.t}
+                    onChange={props.onFinishedAtFilterChange}
+                  />
+                  <ColumnFilterHeader
+                    label={props.t("diagnostics.col.target")}
+                    value={props.profileFilter}
+                    options={profileOptions()}
+                    onChange={props.onProfileFilterChange}
+                  />
+                  <ColumnFilterHeader
+                    label={props.t("diagnostics.col.operation")}
+                    value={props.opFilter}
+                    options={opOptions()}
+                    onChange={props.onOpFilterChange}
+                  />
+                  <ColumnFilterHeader
+                    label={props.t("diagnostics.col.status")}
+                    value={props.statusFilter}
+                    options={statusOptions()}
+                    align="center"
+                    onChange={props.onStatusFilterChange}
+                  />
+                  <span class="history-col-label history-col-numeric">
+                    {props.t("diagnostics.col.skipped")}
+                  </span>
+                </div>
+              </div>
+            }
             emptyState={
               <EmptyState
-                title={hasActiveFilter ? t("diagnostics.filter.empty") : t("diagnostics.history")}
-                description={hasActiveFilter ? undefined : t("dashboard.never")}
+                title={
+                  hasActiveFilter()
+                    ? props.t("diagnostics.filter.empty")
+                    : props.t("diagnostics.history")
+                }
+                description={hasActiveFilter() ? undefined : props.t("dashboard.never")}
               >
-                {hasActiveFilter && (
-                  <Button className="btn-compact" onClick={onResetFilters}>
-                    {t("diagnostics.filter.reset")}
+                <Show when={hasActiveFilter()}>
+                  <Button class="btn-compact" onClick={props.onResetFilters}>
+                    {props.t("diagnostics.filter.reset")}
                   </Button>
-                )}
+                </Show>
               </EmptyState>
             }
-            ariaLabel={t("diagnostics.history")}
+            ariaLabel={props.t("diagnostics.history")}
             getKey={(r) => r.id}
             renderItem={(r) => {
-              const profName = resolveProfileName(r.profileId);
-              const tgtLabel = resolveTargetLabel(r.profileId, r.targetId);
-              const startedText = formatDateTime(r.startedAt, lang);
-              const finishedText = formatRunFinishedAt(r, lang, t);
-              const targetText = `${profName} / ${tgtLabel}`;
-              const operationText = opLabel(r.operation);
-              const resultText =
+              const profName = () => props.resolveProfileName(r.profileId);
+              const tgtLabel = () => props.resolveTargetLabel(r.profileId, r.targetId);
+              const startedText = () => formatDateTime(r.startedAt, props.lang);
+              const finishedText = () => formatRunFinishedAt(r, props.lang, props.t);
+              const targetText = () => `${profName()} / ${tgtLabel()}`;
+              const operationText = () => props.opLabel(r.operation);
+              const resultText = () =>
                 r.effectiveStatus === "stale_running"
-                  ? t("dashboard.status.interrupted")
-                  : statusLabel(r.effectiveStatus);
-              const isSelected = selectedRunId === r.id;
+                  ? props.t("dashboard.status.interrupted")
+                  : props.statusLabel(r.effectiveStatus);
+              const isSelected = () => props.selectedRunId === r.id;
               const isRunningRow = r.effectiveStatus === "running";
-              const isChecked = !isRunningRow && checkedIds.has(r.id);
+              const isChecked = () => !isRunningRow && checkedIds().has(r.id);
 
               return (
                 <div
-                  className="history-row-wrap"
+                  class="history-row-wrap"
                   data-run-id={r.id}
-                  data-selected={isSelected || undefined}
-                  data-checked={isChecked || undefined}
+                  data-selected={isSelected() || undefined}
+                  data-checked={isChecked() || undefined}
                 >
                   <div
-                    className="history-checkbox-cell"
+                    class="history-checkbox-cell"
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
                   >
                     <Checkbox
-                      aria-label={`${t("diagnostics.select_row")}: ${targetText} (${startedText})`}
+                      aria-label={`${props.t("diagnostics.select_row")}: ${targetText()} (${startedText()})`}
                       disabled={isRunningRow}
-                      checked={isChecked}
+                      checked={isChecked()}
                       onCheckedChange={(next) => toggleRowChecked(r.id, next === true)}
                     >
                       <CheckboxIndicator>
@@ -853,150 +848,163 @@ export function RunHistoryPanel({
                   </div>
                   <button
                     type="button"
-                    className="history-grid history-row history-row-btn"
-                    aria-expanded={isSelected}
-                    data-selected={isSelected || undefined}
-                    onClick={() => onSelectRun(isSelected ? null : r.id)}
+                    class="history-grid history-row history-row-btn"
+                    aria-expanded={isSelected() ? "true" : "false"}
+                    data-selected={isSelected() || undefined}
+                    onClick={() => props.onSelectRun(isSelected() ? null : r.id)}
                   >
-                    <span className="truncate-text" title={startedText}>
-                      {startedText}
+                    <span class="truncate-text" title={startedText()}>
+                      {startedText()}
                     </span>
-                    <span className="truncate-text" title={finishedText}>
-                      {finishedText}
+                    <span class="truncate-text" title={finishedText()}>
+                      {finishedText()}
                     </span>
-                    <span className="truncate-text" title={targetText}>
-                      {targetText}
+                    <span class="truncate-text" title={targetText()}>
+                      {targetText()}
                     </span>
-                    <span className="truncate-text" title={operationText}>
-                      {operationText}
+                    <span class="truncate-text" title={operationText()}>
+                      {operationText()}
                     </span>
-                    <span className={statusBadgeClass(r.effectiveStatus)}>{resultText}</span>
-                    <span className="history-col-numeric">{r.skippedCount}</span>
+                    <span class={statusBadgeClass(r.effectiveStatus)}>{resultText()}</span>
+                    <span class="history-col-numeric">{r.skippedCount}</span>
                   </button>
                 </div>
               );
             }}
           />
 
-          {validCheckedIds.length > 0 && (
+          <Show when={validCheckedIds().length > 0}>
             <div
-              className="history-selection-footer"
+              class="history-selection-footer"
               role="region"
-              aria-label={t("diagnostics.selection.count", { count: validCheckedIds.length })}
+              aria-label={props.t("diagnostics.selection.count", {
+                count: validCheckedIds().length,
+              })}
               data-testid="history-selection-footer"
             >
-              <span className="history-selection-count" data-testid="history-selection-count">
-                {t("diagnostics.selection.count", { count: validCheckedIds.length })}
+              <span class="history-selection-count" data-testid="history-selection-count">
+                {props.t("diagnostics.selection.count", { count: validCheckedIds().length })}
               </span>
-              <div className="row-compact">
+              <div class="row-compact">
                 <Button
                   type="button"
-                  className="btn-compact"
-                  disabled={deleting}
+                  class="btn-compact"
+                  disabled={deleting()}
                   onClick={() => setCheckedIds(new Set())}
                 >
-                  {t("diagnostics.selection.clear")}
+                  {props.t("diagnostics.selection.clear")}
                 </Button>
                 <Button
                   type="button"
                   data-variant="solid"
-                  className="btn-compact btn-danger-solid"
-                  disabled={deleting}
+                  class="btn-compact btn-danger-solid"
+                  disabled={deleting()}
                   onClick={() => setConfirmDeleteOpen(true)}
                 >
-                  {deleting
-                    ? t("diagnostics.selection.deleting")
-                    : t("diagnostics.selection.delete")}
+                  {deleting()
+                    ? props.t("diagnostics.selection.deleting")
+                    : props.t("diagnostics.selection.delete")}
                 </Button>
               </div>
             </div>
-          )}
+          </Show>
         </ResizablePanel>
 
         <ResizableHandle
-          className="history-resize-handle"
-          aria-label={t("diagnostics.detail.resize_label")}
+          class="history-resize-handle"
+          aria-label={props.t("diagnostics.detail.resize_label")}
         >
-          <div className="history-resize-grip" aria-hidden="true" />
+          <div class="history-resize-grip" aria-hidden="true" />
         </ResizableHandle>
 
         <ResizablePanel
           id="history-detail"
           defaultSize={40}
           minSize="140px"
-          className="history-detail-pane"
+          class="history-detail-pane"
         >
-          {selectedRun ? (
-            <div className="history-detail-scroll">
-              <div className="row-between history-detail-head">
-                <div className="row-compact" style={{ minWidth: 0 }}>
-                  <strong className="truncate-text">
-                    {resolveProfileName(selectedRun.profileId)} /{" "}
-                    {resolveTargetLabel(selectedRun.profileId, selectedRun.targetId)}
-                  </strong>
-                  <span className={statusBadgeClass(selectedRun.effectiveStatus)}>
-                    {selectedRun.effectiveStatus === "stale_running"
-                      ? t("dashboard.status.interrupted")
-                      : statusLabel(selectedRun.effectiveStatus)}
-                  </span>
-                </div>
-                <Button className="btn-compact" onClick={() => onSelectRun(null)}>
-                  {isJa ? "閉じる" : "Close"}
-                </Button>
+          <Show
+            when={selectedRun()}
+            fallback={
+              <div class="history-detail-empty" data-testid="history-detail-empty">
+                <span>{props.t("diagnostics.detail.empty")}</span>
               </div>
-              <dl className="detail-grid" style={{ marginTop: 0 }}>
-                <dt>{t("diagnostics.col.started_at")}</dt>
-                <dd>{formatDateTime(selectedRun.startedAt, lang)}</dd>
-                <dt>{t("diagnostics.col.finished_at")}</dt>
-                <dd>{formatRunFinishedAt(selectedRun, lang, t)}</dd>
-                {selectedDuration && (
-                  <>
-                    <dt>{t("diagnostics.detail.duration")}</dt>
-                    <dd>{selectedDuration}</dd>
-                  </>
-                )}
-                <dt>{t("diagnostics.col.operation")}</dt>
-                <dd>{opLabel(selectedRun.operation)}</dd>
-                <dt>{isJa ? "ファイル内訳" : "Files"}</dt>
-                <dd>
-                  {isJa
-                    ? `新規 ${selectedRun.filesNew} / 変更 ${selectedRun.filesChanged} / 未変更 ${selectedRun.filesUnmodified}`
-                    : `new ${selectedRun.filesNew} / changed ${selectedRun.filesChanged} / unmodified ${selectedRun.filesUnmodified}`}
-                </dd>
-                <dt>{isJa ? "データ量" : "Bytes"}</dt>
-                <dd>
-                  {isJa
-                    ? `増分 ${formatBytes(selectedRun.bytesAdded)} / 合計 ${formatBytes(selectedRun.bytesProcessed)}`
-                    : `added ${formatBytes(selectedRun.bytesAdded)} / processed ${formatBytes(selectedRun.bytesProcessed)}`}
-                </dd>
-                {selectedRun.errorCode && (
-                  <>
-                    <dt>{isJa ? "エラー内容" : "Error summary"}</dt>
-                    <dd>{formatRunErrorDetail(selectedRun)}</dd>
-                    <dt>{isJa ? "エラーコード" : "Error code"}</dt>
-                    <dd className="mono">{selectedRun.errorCode}</dd>
-                  </>
-                )}
-              </dl>
-              {selectedRun.detailLog && <RunDetailLog detail={selectedRun.detailLog} lang={lang} />}
-            </div>
-          ) : (
-            <div className="history-detail-empty" data-testid="history-detail-empty">
-              <span>{t("diagnostics.detail.empty")}</span>
-            </div>
-          )}
+            }
+          >
+            {(run) => (
+              <div class="history-detail-scroll">
+                <div class="row-between history-detail-head">
+                  <div class="row-compact" style={{ "min-width": 0 }}>
+                    <strong class="truncate-text">
+                      {props.resolveProfileName(run().profileId)} /{" "}
+                      {props.resolveTargetLabel(run().profileId, run().targetId)}
+                    </strong>
+                    <span class={statusBadgeClass(run().effectiveStatus)}>
+                      {run().effectiveStatus === "stale_running"
+                        ? props.t("dashboard.status.interrupted")
+                        : props.statusLabel(run().effectiveStatus)}
+                    </span>
+                  </div>
+                  <Button class="btn-compact" onClick={() => props.onSelectRun(null)}>
+                    {isJa() ? "閉じる" : "Close"}
+                  </Button>
+                </div>
+                <dl class="detail-grid" style={{ "margin-top": 0 }}>
+                  <dt>{props.t("diagnostics.col.started_at")}</dt>
+                  <dd>{formatDateTime(run().startedAt, props.lang)}</dd>
+                  <dt>{props.t("diagnostics.col.finished_at")}</dt>
+                  <dd>{formatRunFinishedAt(run(), props.lang, props.t)}</dd>
+                  <Show when={selectedDuration()}>
+                    {(dur) => (
+                      <>
+                        <dt>{props.t("diagnostics.detail.duration")}</dt>
+                        <dd>{dur()}</dd>
+                      </>
+                    )}
+                  </Show>
+                  <dt>{props.t("diagnostics.col.operation")}</dt>
+                  <dd>{props.opLabel(run().operation)}</dd>
+                  <dt>{isJa() ? "ファイル内訳" : "Files"}</dt>
+                  <dd>
+                    {isJa()
+                      ? `新規 ${run().filesNew} / 変更 ${run().filesChanged} / 未変更 ${run().filesUnmodified}`
+                      : `new ${run().filesNew} / changed ${run().filesChanged} / unmodified ${run().filesUnmodified}`}
+                  </dd>
+                  <dt>{isJa() ? "データ量" : "Bytes"}</dt>
+                  <dd>
+                    {isJa()
+                      ? `増分 ${props.formatBytes(run().bytesAdded)} / 合計 ${props.formatBytes(run().bytesProcessed)}`
+                      : `added ${props.formatBytes(run().bytesAdded)} / processed ${props.formatBytes(run().bytesProcessed)}`}
+                  </dd>
+                  <Show when={run().errorCode}>
+                    {(code) => (
+                      <>
+                        <dt>{isJa() ? "エラー内容" : "Error summary"}</dt>
+                        <dd>{props.formatRunErrorDetail(run())}</dd>
+                        <dt>{isJa() ? "エラーコード" : "Error code"}</dt>
+                        <dd class="mono">{code()}</dd>
+                      </>
+                    )}
+                  </Show>
+                </dl>
+                <Show when={run().detailLog}>
+                  {(detail) => <RunDetailLog detail={detail()} lang={props.lang} />}
+                </Show>
+              </div>
+            )}
+          </Show>
         </ResizablePanel>
       </Resizable>
 
       <ConfirmDialog
-        open={confirmDeleteOpen}
+        open={confirmDeleteOpen()}
         onOpenChange={setConfirmDeleteOpen}
-        title={t("diagnostics.selection.delete_confirm_title")}
-        description={t("diagnostics.selection.delete_confirm_desc", {
-          count: validCheckedIds.length,
+        title={props.t("diagnostics.selection.delete_confirm_title")}
+        description={props.t("diagnostics.selection.delete_confirm_desc", {
+          count: validCheckedIds().length,
         })}
-        cancelLabel={t("dashboard.cancel")}
-        confirmLabel={t("diagnostics.selection.delete")}
+        cancelLabel={props.t("dashboard.cancel")}
+        confirmLabel={props.t("diagnostics.selection.delete")}
         onConfirm={() => {
           setConfirmDeleteOpen(false);
           void handleConfirmDelete();

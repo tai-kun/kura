@@ -1,5 +1,5 @@
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
-import react from "@vitejs/plugin-react";
+import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite-plus";
 
 const wailsRuntimeHtmlPlugin = {
@@ -16,7 +16,10 @@ const wailsRuntimeHtmlPlugin = {
 };
 
 export default defineConfig({
-  plugins: [react(), wailsRuntimeHtmlPlugin],
+  plugins: [solid(), wailsRuntimeHtmlPlugin],
+  optimizeDeps: {
+    exclude: ["@ui-sdk/core"],
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,
@@ -38,19 +41,13 @@ export default defineConfig({
       node: true,
     },
     rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          paths: [
-            {
-              name: "react",
-              importNames: ["useEffect", "useLayoutEffect"],
-              message:
-                "useEffect is forbidden in Kura. Use React 19 use(), Suspense, useSyncExternalStore, or event handlers instead.",
-            },
-          ],
-        },
-      ],
+      "react/no-unknown-property": "off",
+      "react/immutability": "off",
+      "react/rules-of-hooks": "off",
+      "react/exhaustive-deps": "off",
+      "react/jsx-key": "off",
+      "react/no-children-prop": "off",
+      "react/react-in-jsx-scope": "off",
     },
     ignorePatterns: [...(cloudflare.ignorePatterns ?? []), "dist/**", "node_modules/**"],
   },

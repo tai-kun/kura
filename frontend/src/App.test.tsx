@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal } from "solid-js";
+import { act, cleanup, fireEvent, flush, render, screen } from "./testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { createDefaultProfile, kuraApi } from "./api/kura";
@@ -19,7 +20,7 @@ afterEach(() => {
 
 async function renderApp(): Promise<void> {
   await act(async () => {
-    render(<App />);
+    render(() => <App />);
   });
 }
 
@@ -32,7 +33,7 @@ async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Pr
   });
 }
 
-describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
+describe("Kura App (SolidJS v2, ui-sdk)", () => {
   it("renders empty state with 3-step onboarding guide and clear Japanese CTAs", async () => {
     // Arrange & Act
     await renderApp();
@@ -424,11 +425,11 @@ describe("Graceful Degradation & ErrorBoundary", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     // Act
-    render(
+    render(() => (
       <ErrorBoundary onReset={() => {}}>
         <Explode />
-      </ErrorBoundary>,
-    );
+      </ErrorBoundary>
+    ));
 
     // Assert
     expect(
@@ -820,7 +821,7 @@ describe("VirtualList (virtualization & layout thrashing prevention)", () => {
     const items = Array.from({ length: 5000 }, (_, i) => ({ id: `row-${i}`, label: `Log #${i}` }));
 
     // Act
-    const { unmount } = render(
+    const { unmount } = render(() => (
       <VirtualList
         items={items}
         itemHeight={32}
@@ -829,8 +830,8 @@ describe("VirtualList (virtualization & layout thrashing prevention)", () => {
         ariaLabel="Large log list"
         getKey={(item) => item.id}
         renderItem={(item) => <span>{item.label}</span>}
-      />,
-    );
+      />
+    ));
     const rendered = screen.getAllByRole("listitem");
     fireEvent.scroll(screen.getByRole("list", { name: "Large log list" }));
     unmount();
@@ -849,27 +850,20 @@ describe("VirtualList (virtualization & layout thrashing prevention)", () => {
     const items = Array.from({ length: 100 }, (_, i) => ({ id: `r-${i}`, label: `Row ${i}` }));
 
     // Act
-    const { rerender, unmount } = render(
+    const [listItems, setListItems] = createSignal(items);
+    const { unmount } = render(() => (
       <VirtualList
-        items={items}
+        items={listItems()}
         itemHeight={32}
         viewportHeight={160}
         ariaLabel="Stable ref list"
         getKey={(item) => item.id}
         renderItem={(item) => <span>{item.label}</span>}
-      />,
-    );
+      />
+    ));
     fireEvent.scroll(screen.getByRole("list", { name: "Stable ref list" }));
-    rerender(
-      <VirtualList
-        items={items.slice(0, 80)}
-        itemHeight={32}
-        viewportHeight={160}
-        ariaLabel="Stable ref list"
-        getKey={(item) => item.id}
-        renderItem={(item) => <span>{item.label}</span>}
-      />,
-    );
+    setListItems(items.slice(0, 80));
+    flush();
 
     // Assert: re-render does not cancel rAF; unmount does
     expect(cancelSpy).not.toHaveBeenCalled();
