@@ -42,4 +42,4 @@ Comments are permitted **only when they fall into one of the following five cate
 
 ## ui-sdk
 
-Before using `ui-sdk`, follow any instructions provided by the `ui-sdk` skill (if installed) and read `node_modules/@ui-sdk/react/docs/llms.txt`. To build new components, locate the relevant section in `node_modules/@ui-sdk/react/docs/core.md` and refer to the corresponding `rendering.md` file.
+Before using `ui-sdk`, follow any instructions provided by the `ui-sdk` skill (if installed) and read `node_modules/@ui-sdk/solid/docs/llms.txt`. To build new components, locate the relevant section in `node_modules/@ui-sdk/solid/docs/core.md` and refer to the corresponding `rendering.md` file.

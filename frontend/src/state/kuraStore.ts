@@ -1,4 +1,5 @@
-import { createToaster } from "@ui-sdk/react/toast";
+import { createToaster } from "@ui-sdk/solid/toast";
+import { createSignal, onCleanup } from "solid-js";
 import {
   DEFAULT_PRESET_FOLDERS,
   embeddedCatalogs,
@@ -594,6 +595,15 @@ export function subscribeKuraStore(listener: () => void): () => void {
 
 export function getKuraSnapshot(): KuraSnapshot {
   return snapshot;
+}
+
+export function useKuraStore(): () => KuraSnapshot {
+  const [snap, setSnap] = createSignal(getKuraSnapshot());
+  const unsubscribe = subscribeKuraStore(() => {
+    setSnap(getKuraSnapshot());
+  });
+  onCleanup(unsubscribe);
+  return snap;
 }
 
 function applyServiceError(

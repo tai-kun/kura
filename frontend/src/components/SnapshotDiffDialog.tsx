@@ -1,5 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { Button } from "@ui-sdk/react/button";
+import { Button } from "@ui-sdk/solid/button";
 import {
   Dialog,
   DialogBackdrop,
@@ -7,16 +6,17 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from "@ui-sdk/react/dialog";
-import { Input } from "@ui-sdk/react/input";
+} from "@ui-sdk/solid/dialog";
+import { Input } from "@ui-sdk/solid/input";
 import {
   Tree,
   TreeItem,
   TreeItemIndicator,
   TreeItemLabel,
   visibleTreeRows,
-} from "@ui-sdk/react/tree";
-import type { TreeItemData } from "@ui-sdk/react/tree";
+} from "@ui-sdk/solid/tree";
+import type { TreeItemData } from "@ui-sdk/solid/tree";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { formatDateTime } from "../lib/formatters";
 import type { DiffEntry, Language, SnapshotInfo } from "../types/kura";
@@ -58,6 +58,19 @@ type DiffTreeNode = DiffFolderNode | DiffFileNode;
 const DIFF_ROW_HEIGHT = 27;
 const DIFF_OVERSCAN = 6;
 const DIFF_FALLBACK_VIEWPORT_HEIGHT = 480;
+
+const SKELETON_ROWS = [
+  { kind: "folder", level: 0, width: "22%" },
+  { kind: "folder", level: 1, width: "28%" },
+  { kind: "file", level: 2, width: "44%" },
+  { kind: "file", level: 2, width: "52%" },
+  { kind: "file", level: 2, width: "38%" },
+  { kind: "folder", level: 1, width: "34%" },
+  { kind: "file", level: 2, width: "46%" },
+  { kind: "file", level: 2, width: "32%" },
+  { kind: "folder", level: 1, width: "26%" },
+  { kind: "file", level: 2, width: "50%" },
+] as const;
 
 function classifyDiffModifier(modifier: string): DiffKind {
   const m = modifier.trim().toUpperCase();
@@ -233,14 +246,7 @@ function formatBytesCompact(bytes: number): string {
   return `${value.toFixed(1)} ${units[unitIdx] ?? "KiB"}`;
 }
 
-function VirtualizedDiffTree({
-  items,
-  nodeMap,
-  initialExpanded,
-  lang,
-  kindLabel,
-  ui,
-}: {
+function VirtualizedDiffTree(props: {
   items: Array<TreeItemData>;
   nodeMap: ReadonlyMap<string, DiffTreeNode>;
   initialExpanded: Array<string>;
@@ -248,80 +254,93 @@ function VirtualizedDiffTree({
   kindLabel: (kind: DiffKind) => string;
   ui: (ja: string, en: string) => string;
 }) {
-  const scrollerNodeRef = useRef<HTMLDivElement | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const pendingTopRef = useRef(0);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [measuredHeight, setMeasuredHeight] = useState(0);
-  const [expanded, setExpanded] = useState<Array<string>>(() => initialExpanded);
+  const [scrollerEl, setScrollerEl] = createSignal<HTMLDivElement | null>(null);
+  let rafId: number | null = null;
+  let pendingTop = 0;
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [measuredHeight, setMeasuredHeight] = createSignal(0);
+  const [expanded, setExpanded] = createSignal<Array<string>>(() => props.initialExpanded);
 
-  const scrollerRef = useCallback((node: HTMLDivElement | null) => {
-    scrollerNodeRef.current = node;
-    let observer: ResizeObserver | null = null;
-    if (node) {
-      const updateHeight = (h: number) => {
-        const rounded = Math.round(h);
-        if (rounded > 0) {
-          setMeasuredHeight((prev) => (prev === rounded ? prev : rounded));
-        }
-      };
+  onCleanup(() => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  });
+
+  const updateHeight = (h: number) => {
+    const rounded = Math.round(h);
+    if (rounded > 0) {
+      setMeasuredHeight((prev) => (prev === rounded ? prev : rounded));
+    }
+  };
+
+  createEffect(
+    () => scrollerEl(),
+    (node) => {
+      if (!node) {
+        return;
+      }
       if (node.clientHeight > 0) {
         updateHeight(node.clientHeight);
       }
-      if (typeof ResizeObserver !== "undefined") {
-        observer = new ResizeObserver((entries) => {
-          const entry = entries[0];
-          if (entry) {
-            updateHeight(entry.contentRect.height);
-          }
-        });
-        observer.observe(node);
+      if (typeof ResizeObserver === "undefined") {
+        return;
       }
-    }
-    return () => {
-      observer?.disconnect();
-      scrollerNodeRef.current = null;
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, []);
-
-  const rows = useMemo(() => visibleTreeRows(items, expanded), [items, expanded]);
-  const totalHeight = rows.length * DIFF_ROW_HEIGHT;
-  const viewportHeight = measuredHeight > 0 ? measuredHeight : DIFF_FALLBACK_VIEWPORT_HEIGHT;
-  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
-  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
-  const start = Math.max(0, Math.floor(effectiveScrollTop / DIFF_ROW_HEIGHT) - DIFF_OVERSCAN);
-  const end = Math.min(
-    rows.length,
-    Math.ceil((effectiveScrollTop + viewportHeight) / DIFF_ROW_HEIGHT) + DIFF_OVERSCAN,
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (entry) {
+          updateHeight(entry.contentRect.height);
+        }
+      });
+      observer.observe(node);
+      return () => {
+        observer.disconnect();
+      };
+    },
   );
 
-  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    pendingTopRef.current = e.currentTarget.scrollTop;
-    if (rafRef.current !== null) {
+  const rows = createMemo(() => visibleTreeRows(props.items, expanded()));
+  const totalHeight = createMemo(() => rows().length * DIFF_ROW_HEIGHT);
+  const viewportHeight = createMemo(() =>
+    measuredHeight() > 0 ? measuredHeight() : DIFF_FALLBACK_VIEWPORT_HEIGHT,
+  );
+  const maxScrollTop = createMemo(() => Math.max(0, totalHeight() - viewportHeight()));
+  const effectiveScrollTop = createMemo(() => Math.min(scrollTop(), maxScrollTop()));
+  const start = createMemo(() =>
+    Math.max(0, Math.floor(effectiveScrollTop() / DIFF_ROW_HEIGHT) - DIFF_OVERSCAN),
+  );
+  const end = createMemo(() =>
+    Math.min(
+      rows().length,
+      Math.ceil((effectiveScrollTop() + viewportHeight()) / DIFF_ROW_HEIGHT) + DIFF_OVERSCAN,
+    ),
+  );
+  const visibleRows = createMemo(() => rows().slice(start(), end()));
+
+  const handleScroll = (e: Event & { currentTarget: HTMLDivElement }) => {
+    pendingTop = e.currentTarget.scrollTop;
+    if (rafId !== null) {
       return;
     }
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      setScrollTop(pendingTopRef.current);
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      setScrollTop(pendingTop);
     });
-  }, []);
+  };
 
   return (
-    <div ref={scrollerRef} className="restore-diff-tree-container" onScroll={handleScroll}>
+    <div ref={setScrollerEl} class="restore-diff-tree-container" onScroll={handleScroll}>
       <Tree
-        className="restore-diff-tree"
-        data-lang={lang}
-        aria-label={ui("差分ツリー", "Diff tree")}
-        items={items}
-        expanded={expanded}
+        class="restore-diff-tree"
+        data-lang={props.lang}
+        aria-label={props.ui("差分ツリー", "Diff tree")}
+        items={props.items}
+        expanded={expanded()}
         onExpandedChange={setExpanded}
         expandOnPress
         onHighlight={(_value, { index }) => {
-          const el = scrollerNodeRef.current;
+          const el = scrollerEl();
           if (!el) {
             return;
           }
@@ -334,102 +353,133 @@ function VirtualizedDiffTree({
             setScrollTop(el.scrollTop);
           }
         }}
-        style={{ height: totalHeight }}
+        style={{ height: `${totalHeight()}px` }}
       >
-        {rows.slice(start, end).map(({ item, index }) => {
-          const node = nodeMap.get(item.value);
-          if (!node) {
-            return null;
-          }
-          if (node.type === "folder") {
+        <For each={visibleRows()}>
+          {(row) => {
+            const node = () => props.nodeMap.get(row.item.value);
             return (
-              <TreeItem key={node.id} value={node.id} style={{ top: index * DIFF_ROW_HEIGHT }}>
-                <TreeItemLabel className="restore-diff-tree-folder">
-                  <TreeItemIndicator>
-                    <ChevronIcon size={13} />
-                  </TreeItemIndicator>
-                  <ProfilesIcon size={14} className="restore-diff-folder-icon" />
-                  <span className="restore-diff-folder-name" title={node.name}>
-                    {node.name}
-                  </span>
-                  <span className="restore-diff-folder-badges">
-                    {node.counts.added > 0 && (
-                      <span
-                        className="restore-diff-folder-badge is-added"
-                        title={ui(`追加: ${node.counts.added}`, `Added: ${node.counts.added}`)}
-                      >
-                        {node.counts.added}
-                      </span>
-                    )}
-                    {node.counts.modified > 0 && (
-                      <span
-                        className="restore-diff-folder-badge is-modified"
-                        title={ui(
-                          `変更: ${node.counts.modified}`,
-                          `Modified: ${node.counts.modified}`,
-                        )}
-                      >
-                        {node.counts.modified}
-                      </span>
-                    )}
-                    {node.counts.removed > 0 && (
-                      <span
-                        className="restore-diff-folder-badge is-removed"
-                        title={ui(
-                          `削除: ${node.counts.removed}`,
-                          `Removed: ${node.counts.removed}`,
-                        )}
-                      >
-                        {node.counts.removed}
-                      </span>
-                    )}
-                    {node.counts.other > 0 && (
-                      <span
-                        className="restore-diff-folder-badge is-other"
-                        title={ui(`その他: ${node.counts.other}`, `Other: ${node.counts.other}`)}
-                      >
-                        {node.counts.other}
-                      </span>
-                    )}
-                  </span>
-                </TreeItemLabel>
-              </TreeItem>
+              <Show when={node()}>
+                {(resolved) => {
+                  const asFolder = () => {
+                    const cur = resolved();
+                    return cur.type === "folder" ? cur : undefined;
+                  };
+                  const asFile = () => {
+                    const cur = resolved();
+                    return cur.type === "file" ? cur : undefined;
+                  };
+                  return (
+                    <Show
+                      when={asFolder()}
+                      fallback={
+                        <Show when={asFile()}>
+                          {(fileNode) => (
+                            <TreeItem
+                              value={fileNode().id}
+                              style={{ top: `${row.index * DIFF_ROW_HEIGHT}px` }}
+                            >
+                              <TreeItemLabel
+                                class={`restore-diff-tree-file is-${fileNode().kind}`}
+                                title={fileNode().entry.path}
+                              >
+                                <span class={`restore-diff-pill is-${fileNode().kind}`}>
+                                  {props.kindLabel(fileNode().kind)}
+                                </span>
+                                <span class="restore-diff-name">{fileNode().name}</span>
+                                <Show
+                                  when={
+                                    typeof fileNode().entry.sizeDiff === "number" &&
+                                    fileNode().entry.sizeDiff !== 0
+                                  }
+                                >
+                                  <span
+                                    class={`restore-diff-size ${(fileNode().entry.sizeDiff ?? 0) > 0 ? "is-pos" : "is-neg"}`}
+                                  >
+                                    {formatSizeDelta(fileNode().entry.sizeDiff ?? 0)}
+                                  </span>
+                                </Show>
+                              </TreeItemLabel>
+                            </TreeItem>
+                          )}
+                        </Show>
+                      }
+                    >
+                      {(folderNode) => (
+                        <TreeItem
+                          value={folderNode().id}
+                          style={{ top: `${row.index * DIFF_ROW_HEIGHT}px` }}
+                        >
+                          <TreeItemLabel class="restore-diff-tree-folder">
+                            <TreeItemIndicator>
+                              <ChevronIcon size={13} />
+                            </TreeItemIndicator>
+                            <ProfilesIcon size={14} class="restore-diff-folder-icon" />
+                            <span class="restore-diff-folder-name" title={folderNode().name}>
+                              {folderNode().name}
+                            </span>
+                            <span class="restore-diff-folder-badges">
+                              <Show when={folderNode().counts.added > 0}>
+                                <span
+                                  class="restore-diff-folder-badge is-added"
+                                  title={props.ui(
+                                    `追加: ${folderNode().counts.added}`,
+                                    `Added: ${folderNode().counts.added}`,
+                                  )}
+                                >
+                                  {folderNode().counts.added}
+                                </span>
+                              </Show>
+                              <Show when={folderNode().counts.modified > 0}>
+                                <span
+                                  class="restore-diff-folder-badge is-modified"
+                                  title={props.ui(
+                                    `変更: ${folderNode().counts.modified}`,
+                                    `Modified: ${folderNode().counts.modified}`,
+                                  )}
+                                >
+                                  {folderNode().counts.modified}
+                                </span>
+                              </Show>
+                              <Show when={folderNode().counts.removed > 0}>
+                                <span
+                                  class="restore-diff-folder-badge is-removed"
+                                  title={props.ui(
+                                    `削除: ${folderNode().counts.removed}`,
+                                    `Removed: ${folderNode().counts.removed}`,
+                                  )}
+                                >
+                                  {folderNode().counts.removed}
+                                </span>
+                              </Show>
+                              <Show when={folderNode().counts.other > 0}>
+                                <span
+                                  class="restore-diff-folder-badge is-other"
+                                  title={props.ui(
+                                    `その他: ${folderNode().counts.other}`,
+                                    `Other: ${folderNode().counts.other}`,
+                                  )}
+                                >
+                                  {folderNode().counts.other}
+                                </span>
+                              </Show>
+                            </span>
+                          </TreeItemLabel>
+                        </TreeItem>
+                      )}
+                    </Show>
+                  );
+                }}
+              </Show>
             );
-          }
-          return (
-            <TreeItem key={node.id} value={node.id} style={{ top: index * DIFF_ROW_HEIGHT }}>
-              <TreeItemLabel
-                className={`restore-diff-tree-file is-${node.kind}`}
-                title={node.entry.path}
-              >
-                <span className={`restore-diff-pill is-${node.kind}`}>{kindLabel(node.kind)}</span>
-                <span className="restore-diff-name">{node.name}</span>
-                {typeof node.entry.sizeDiff === "number" && node.entry.sizeDiff !== 0 && (
-                  <span
-                    className={`restore-diff-size ${node.entry.sizeDiff > 0 ? "is-pos" : "is-neg"}`}
-                  >
-                    {formatSizeDelta(node.entry.sizeDiff)}
-                  </span>
-                )}
-              </TreeItemLabel>
-            </TreeItem>
-          );
-        })}
+          }}
+        </For>
       </Tree>
     </div>
   );
 }
 
-export function SnapshotDiffDialog({
-  open,
-  onOpenChange,
-  title,
-  snapshotA,
-  snapshotB,
-  entries,
-  loading,
-  lang,
-}: {
+export function SnapshotDiffDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -439,43 +489,39 @@ export function SnapshotDiffDialog({
   loading: boolean;
   lang: Language;
 }) {
-  const isJa = lang === "ja";
-  const ui = (ja: string, en: string) => (isJa ? ja : en);
-  const [kindFilter, setKindFilter] = useState<DiffFilter>("all");
-  const [query, setQuery] = useState("");
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const [kindFilter, setKindFilter] = createSignal<DiffFilter>("all");
+  const [query, setQuery] = createSignal("");
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: number | null = null;
 
-  const rootRef = useCallback((_node: HTMLDivElement | null) => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
+  onCleanup(() => {
+    if (copyTimer !== null) {
+      window.clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
 
-  const classified = useMemo<Array<ClassifiedDiffItem>>(
-    () =>
-      entries.map((entry) => ({
-        entry,
-        kind: classifyDiffModifier(entry.modifier),
-      })),
-    [entries],
+  const classified = createMemo<Array<ClassifiedDiffItem>>(() =>
+    props.entries.map((entry) => ({
+      entry,
+      kind: classifyDiffModifier(entry.modifier),
+    })),
   );
 
-  const counts = useMemo(() => {
+  const counts = createMemo(() => {
     const c: DiffCounts = { added: 0, modified: 0, removed: 0, other: 0 };
-    for (const item of classified) {
+    for (const item of classified()) {
       addCount(c, item.kind);
     }
-    return { total: classified.length, ...c };
-  }, [classified]);
+    return { total: classified().length, ...c };
+  });
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return classified.filter((item) => {
-      if (kindFilter !== "all" && item.kind !== kindFilter) {
+  const filtered = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const kf = kindFilter();
+    return classified().filter((item) => {
+      if (kf !== "all" && item.kind !== kf) {
         return false;
       }
       if (q && !item.entry.path.toLowerCase().includes(q)) {
@@ -483,10 +529,9 @@ export function SnapshotDiffDialog({
       }
       return true;
     });
-  }, [classified, kindFilter, query]);
+  });
 
-  const treeData = useMemo(() => buildDiffTree(filtered), [filtered]);
-  const treeKey = `${kindFilter}:${query.trim()}:${counts.total}`;
+  const treeData = createMemo(() => buildDiffTree(filtered()));
 
   const kindLabel = (kind: DiffKind): string => {
     switch (kind) {
@@ -502,19 +547,20 @@ export function SnapshotDiffDialog({
   };
 
   const handleCopy = () => {
-    if (!navigator.clipboard?.writeText || filtered.length === 0) {
+    const current = filtered();
+    if (!navigator.clipboard?.writeText || current.length === 0) {
       return;
     }
-    const text = filtered.map((item) => `${item.entry.modifier}  ${item.entry.path}`).join("\n");
+    const text = current.map((item) => `${item.entry.modifier}  ${item.entry.path}`).join("\n");
     void navigator.clipboard
       .writeText(text)
       .then(() => {
         setCopied(true);
-        if (copyTimerRef.current !== null) {
-          window.clearTimeout(copyTimerRef.current);
+        if (copyTimer !== null) {
+          window.clearTimeout(copyTimer);
         }
-        copyTimerRef.current = window.setTimeout(() => {
-          copyTimerRef.current = null;
+        copyTimer = window.setTimeout(() => {
+          copyTimer = null;
           setCopied(false);
         }, 1600);
       })
@@ -524,314 +570,314 @@ export function SnapshotDiffDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogBackdrop />
-      <DialogContent className="restore-diff-dialog">
-        <div ref={rootRef} className="restore-diff-inner">
-          <div className="row-between restore-diff-header">
-            <div className="row-compact">
-              <DialogTitle>{title}</DialogTitle>
-              {!loading && (
-                <span className="badge restore-diff-total-badge">
-                  {ui(`${counts.total} 件の変更`, `${counts.total} changes`)}
+      <DialogContent class="restore-diff-dialog">
+        <div class="restore-diff-inner">
+          <div class="row-between restore-diff-header">
+            <div class="row-compact">
+              <DialogTitle>{props.title}</DialogTitle>
+              <Show when={!props.loading}>
+                <span class="badge restore-diff-total-badge">
+                  {ui(`${counts().total} 件の変更`, `${counts().total} changes`)}
                 </span>
-              )}
+              </Show>
             </div>
           </div>
 
-          {snapshotA && snapshotB && (
-            <>
-              <DialogDescription className="sr-only">
-                {`${snapshotA.shortId} → ${snapshotB.shortId}`}
-              </DialogDescription>
-              <div className="restore-diff-compare-cards">
-                <div className="restore-diff-snap-card">
-                  <span className="restore-diff-num-badge">1</span>
-                  <div className="restore-diff-snap-meta">
-                    <div className="row-compact">
-                      <code>{snapshotA.shortId}</code>
-                      <span className="restore-diff-snap-size">
-                        {formatBytesCompact(snapshotA.size ?? 0)}
-                      </span>
-                    </div>
-                    <span className="restore-diff-snap-time">
-                      {formatDateTime(snapshotA.time, lang)}
+          <Show when={props.snapshotA && props.snapshotB}>
+            <DialogDescription class="sr-only">
+              {`${props.snapshotA?.shortId ?? ""} → ${props.snapshotB?.shortId ?? ""}`}
+            </DialogDescription>
+            <div class="restore-diff-compare-cards">
+              <div class="restore-diff-snap-card">
+                <span class="restore-diff-num-badge">1</span>
+                <div class="restore-diff-snap-meta">
+                  <div class="row-compact">
+                    <code>{props.snapshotA?.shortId}</code>
+                    <span class="restore-diff-snap-size">
+                      {formatBytesCompact(props.snapshotA?.size ?? 0)}
                     </span>
                   </div>
-                </div>
-                <span className="restore-diff-arrow" aria-hidden="true">
-                  →
-                </span>
-                <div className="restore-diff-snap-card">
-                  <span className="restore-diff-num-badge">2</span>
-                  <div className="restore-diff-snap-meta">
-                    <div className="row-compact">
-                      <code>{snapshotB.shortId}</code>
-                      <span className="restore-diff-snap-size">
-                        {formatBytesCompact(snapshotB.size ?? 0)}
-                      </span>
-                    </div>
-                    <span className="restore-diff-snap-time">
-                      {formatDateTime(snapshotB.time, lang)}
-                    </span>
-                  </div>
+                  <span class="restore-diff-snap-time">
+                    {formatDateTime(props.snapshotA?.time ?? "", props.lang)}
+                  </span>
                 </div>
               </div>
-            </>
-          )}
-
-          {loading ? (
-            <>
-              <div
-                className="restore-diff-stat-bar restore-diff-stat-bar-skeleton"
-                aria-hidden="true"
-              />
-
-              <div className="restore-diff-toolbar">
-                <div
-                  className="restore-diff-chips"
-                  role="group"
-                  aria-label={ui("変更種別フィルタ", "Filter by change type")}
-                >
-                  <button type="button" className="restore-diff-chip" disabled>
-                    <span>{ui("すべて", "All")}</span>
-                  </button>
-                  <button type="button" className="restore-diff-chip is-added" disabled>
-                    <span className="restore-diff-dot is-added" aria-hidden="true" />
-                    <span>{ui("追加", "Added")}</span>
-                  </button>
-                  <button type="button" className="restore-diff-chip is-modified" disabled>
-                    <span className="restore-diff-dot is-modified" aria-hidden="true" />
-                    <span>{ui("変更", "Modified")}</span>
-                  </button>
-                  <button type="button" className="restore-diff-chip is-removed" disabled>
-                    <span className="restore-diff-dot is-removed" aria-hidden="true" />
-                    <span>{ui("削除", "Removed")}</span>
-                  </button>
+              <span class="restore-diff-arrow" aria-hidden="true">
+                →
+              </span>
+              <div class="restore-diff-snap-card">
+                <span class="restore-diff-num-badge">2</span>
+                <div class="restore-diff-snap-meta">
+                  <div class="row-compact">
+                    <code>{props.snapshotB?.shortId}</code>
+                    <span class="restore-diff-snap-size">
+                      {formatBytesCompact(props.snapshotB?.size ?? 0)}
+                    </span>
+                  </div>
+                  <span class="restore-diff-snap-time">
+                    {formatDateTime(props.snapshotB?.time ?? "", props.lang)}
+                  </span>
                 </div>
+              </div>
+            </div>
+          </Show>
 
-                <Input
-                  className="restore-diff-search"
-                  aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
-                  placeholder={ui("パスで絞り込み", "Filter by path")}
-                  value=""
-                  disabled
-                  readOnly
+          <Show
+            when={!props.loading}
+            fallback={
+              <>
+                <div
+                  class="restore-diff-stat-bar restore-diff-stat-bar-skeleton"
+                  aria-hidden="true"
                 />
-              </div>
 
-              <div
-                className="restore-diff-tree-container restore-diff-skeleton-tree"
-                aria-busy="true"
-              >
-                {[
-                  { kind: "folder", level: 0, width: "22%" },
-                  { kind: "folder", level: 1, width: "28%" },
-                  { kind: "file", level: 2, width: "44%" },
-                  { kind: "file", level: 2, width: "52%" },
-                  { kind: "file", level: 2, width: "38%" },
-                  { kind: "folder", level: 1, width: "34%" },
-                  { kind: "file", level: 2, width: "46%" },
-                  { kind: "file", level: 2, width: "32%" },
-                  { kind: "folder", level: 1, width: "26%" },
-                  { kind: "file", level: 2, width: "50%" },
-                ].map((row, idx) => (
+                <div class="restore-diff-toolbar">
                   <div
-                    key={idx}
-                    className={`restore-diff-skeleton-row is-${row.kind}`}
-                    style={{
-                      paddingInlineStart: `calc(var(--diff-gutter, 50px) + ${row.level * 18 + 8}px)`,
-                    }}
+                    class="restore-diff-chips"
+                    role="group"
+                    aria-label={ui("変更種別フィルタ", "Filter by change type")}
                   >
-                    {row.kind === "file" && (
-                      <span className="skeleton-pill restore-diff-skeleton-pill" />
-                    )}
-                    <span
-                      className="skeleton-line restore-diff-skeleton-name"
-                      style={{ width: row.width }}
-                    />
-                    <span className="skeleton-line restore-diff-skeleton-meta" />
+                    <button type="button" class="restore-diff-chip" disabled>
+                      <span>{ui("すべて", "All")}</span>
+                    </button>
+                    <button type="button" class="restore-diff-chip is-added" disabled>
+                      <span class="restore-diff-dot is-added" aria-hidden="true" />
+                      <span>{ui("追加", "Added")}</span>
+                    </button>
+                    <button type="button" class="restore-diff-chip is-modified" disabled>
+                      <span class="restore-diff-dot is-modified" aria-hidden="true" />
+                      <span>{ui("変更", "Modified")}</span>
+                    </button>
+                    <button type="button" class="restore-diff-chip is-removed" disabled>
+                      <span class="restore-diff-dot is-removed" aria-hidden="true" />
+                      <span>{ui("削除", "Removed")}</span>
+                    </button>
                   </div>
-                ))}
-              </div>
-            </>
-          ) : counts.total === 0 ? (
-            <EmptyState
-              icon={false}
-              compact
-              description={ui(
-                "2つの履歴の間に差分はありません",
-                "No differences between the two snapshots",
-              )}
-            />
-          ) : (
-            <>
-              <div className="restore-diff-stat-bar" aria-hidden="true">
-                {counts.added > 0 && (
-                  <span
-                    className="restore-diff-bar-seg is-added"
-                    style={{ flexGrow: counts.added }}
+
+                  <Input
+                    class="restore-diff-search"
+                    aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
+                    placeholder={ui("パスで絞り込み", "Filter by path")}
+                    value=""
+                    disabled
+                    readonly
                   />
-                )}
-                {counts.modified > 0 && (
+                </div>
+
+                <div
+                  class="restore-diff-tree-container restore-diff-skeleton-tree"
+                  aria-busy="true"
+                >
+                  <For each={SKELETON_ROWS}>
+                    {(row) => (
+                      <div
+                        class={`restore-diff-skeleton-row is-${row.kind}`}
+                        style={{
+                          "padding-inline-start": `calc(var(--diff-gutter, 50px) + ${row.level * 18 + 8}px)`,
+                        }}
+                      >
+                        <Show when={row.kind === "file"}>
+                          <span class="skeleton-pill restore-diff-skeleton-pill" />
+                        </Show>
+                        <span
+                          class="skeleton-line restore-diff-skeleton-name"
+                          style={{ width: row.width }}
+                        />
+                        <span class="skeleton-line restore-diff-skeleton-meta" />
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </>
+            }
+          >
+            <Show
+              when={counts().total > 0}
+              fallback={
+                <EmptyState
+                  icon={false}
+                  compact
+                  description={ui(
+                    "2つの履歴の間に差分はありません",
+                    "No differences between the two snapshots",
+                  )}
+                />
+              }
+            >
+              <div class="restore-diff-stat-bar" aria-hidden="true">
+                <Show when={counts().added > 0}>
                   <span
-                    className="restore-diff-bar-seg is-modified"
-                    style={{ flexGrow: counts.modified }}
+                    class="restore-diff-bar-seg is-added"
+                    style={{ "flex-grow": counts().added }}
                   />
-                )}
-                {counts.removed > 0 && (
+                </Show>
+                <Show when={counts().modified > 0}>
                   <span
-                    className="restore-diff-bar-seg is-removed"
-                    style={{ flexGrow: counts.removed }}
+                    class="restore-diff-bar-seg is-modified"
+                    style={{ "flex-grow": counts().modified }}
                   />
-                )}
-                {counts.other > 0 && (
+                </Show>
+                <Show when={counts().removed > 0}>
                   <span
-                    className="restore-diff-bar-seg is-other"
-                    style={{ flexGrow: counts.other }}
+                    class="restore-diff-bar-seg is-removed"
+                    style={{ "flex-grow": counts().removed }}
                   />
-                )}
+                </Show>
+                <Show when={counts().other > 0}>
+                  <span
+                    class="restore-diff-bar-seg is-other"
+                    style={{ "flex-grow": counts().other }}
+                  />
+                </Show>
               </div>
 
-              <div className="restore-diff-toolbar">
+              <div class="restore-diff-toolbar">
                 <div
-                  className="restore-diff-chips"
+                  class="restore-diff-chips"
                   role="group"
                   aria-label={ui("変更種別フィルタ", "Filter by change type")}
                 >
                   <button
                     type="button"
-                    className="restore-diff-chip"
-                    data-active={kindFilter === "all" || undefined}
+                    class="restore-diff-chip"
+                    data-active={kindFilter() === "all" || undefined}
                     onClick={() => setKindFilter("all")}
                   >
                     <span>{ui("すべて", "All")}</span>
-                    <span className="restore-diff-chip-count">{counts.total}</span>
+                    <span class="restore-diff-chip-count">{counts().total}</span>
                   </button>
                   <button
                     type="button"
-                    className="restore-diff-chip is-added"
-                    data-active={kindFilter === "added" || undefined}
-                    disabled={counts.added === 0}
-                    onClick={() => setKindFilter(kindFilter === "added" ? "all" : "added")}
+                    class="restore-diff-chip is-added"
+                    data-active={kindFilter() === "added" || undefined}
+                    disabled={counts().added === 0}
+                    onClick={() => setKindFilter(kindFilter() === "added" ? "all" : "added")}
                   >
-                    <span className="restore-diff-dot is-added" aria-hidden="true" />
+                    <span class="restore-diff-dot is-added" aria-hidden="true" />
                     <span>{ui("追加", "Added")}</span>
-                    <span className="restore-diff-chip-count">{counts.added}</span>
+                    <span class="restore-diff-chip-count">{counts().added}</span>
                   </button>
                   <button
                     type="button"
-                    className="restore-diff-chip is-modified"
-                    data-active={kindFilter === "modified" || undefined}
-                    disabled={counts.modified === 0}
-                    onClick={() => setKindFilter(kindFilter === "modified" ? "all" : "modified")}
+                    class="restore-diff-chip is-modified"
+                    data-active={kindFilter() === "modified" || undefined}
+                    disabled={counts().modified === 0}
+                    onClick={() => setKindFilter(kindFilter() === "modified" ? "all" : "modified")}
                   >
-                    <span className="restore-diff-dot is-modified" aria-hidden="true" />
+                    <span class="restore-diff-dot is-modified" aria-hidden="true" />
                     <span>{ui("変更", "Modified")}</span>
-                    <span className="restore-diff-chip-count">{counts.modified}</span>
+                    <span class="restore-diff-chip-count">{counts().modified}</span>
                   </button>
                   <button
                     type="button"
-                    className="restore-diff-chip is-removed"
-                    data-active={kindFilter === "removed" || undefined}
-                    disabled={counts.removed === 0}
-                    onClick={() => setKindFilter(kindFilter === "removed" ? "all" : "removed")}
+                    class="restore-diff-chip is-removed"
+                    data-active={kindFilter() === "removed" || undefined}
+                    disabled={counts().removed === 0}
+                    onClick={() => setKindFilter(kindFilter() === "removed" ? "all" : "removed")}
                   >
-                    <span className="restore-diff-dot is-removed" aria-hidden="true" />
+                    <span class="restore-diff-dot is-removed" aria-hidden="true" />
                     <span>{ui("削除", "Removed")}</span>
-                    <span className="restore-diff-chip-count">{counts.removed}</span>
+                    <span class="restore-diff-chip-count">{counts().removed}</span>
                   </button>
-                  {counts.other > 0 && (
+                  <Show when={counts().other > 0}>
                     <button
                       type="button"
-                      className="restore-diff-chip is-other"
-                      data-active={kindFilter === "other" || undefined}
-                      onClick={() => setKindFilter(kindFilter === "other" ? "all" : "other")}
+                      class="restore-diff-chip is-other"
+                      data-active={kindFilter() === "other" || undefined}
+                      onClick={() => setKindFilter(kindFilter() === "other" ? "all" : "other")}
                     >
-                      <span className="restore-diff-dot is-other" aria-hidden="true" />
+                      <span class="restore-diff-dot is-other" aria-hidden="true" />
                       <span>{ui("その他", "Other")}</span>
-                      <span className="restore-diff-chip-count">{counts.other}</span>
+                      <span class="restore-diff-chip-count">{counts().other}</span>
                     </button>
-                  )}
+                  </Show>
                 </div>
 
                 <Input
-                  className="restore-diff-search"
+                  class="restore-diff-search"
                   aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
                   placeholder={ui("パスで絞り込み", "Filter by path")}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  value={query()}
+                  onInput={(e) => setQuery(e.currentTarget.value)}
+                  onChange={(e) => setQuery(e.currentTarget.value)}
                 />
               </div>
 
-              {filtered.length === 0 ? (
-                <div className="restore-diff-tree-container">
-                  <EmptyState
-                    icon={false}
-                    compact
-                    description={ui(
-                      "条件に一致する差分はありません",
-                      "No diff entries match the current filter",
-                    )}
-                  >
-                    <Button
-                      className="btn-compact"
-                      onClick={() => {
-                        setKindFilter("all");
-                        setQuery("");
-                      }}
+              <Show
+                when={filtered().length > 0}
+                fallback={
+                  <div class="restore-diff-tree-container">
+                    <EmptyState
+                      icon={false}
+                      compact
+                      description={ui(
+                        "条件に一致する差分はありません",
+                        "No diff entries match the current filter",
+                      )}
                     >
-                      {ui("絞り込みを解除", "Clear filter")}
-                    </Button>
-                  </EmptyState>
-                </div>
-              ) : (
+                      <Button
+                        class="btn-compact"
+                        onClick={() => {
+                          setKindFilter("all");
+                          setQuery("");
+                        }}
+                      >
+                        {ui("絞り込みを解除", "Clear filter")}
+                      </Button>
+                    </EmptyState>
+                  </div>
+                }
+              >
                 <VirtualizedDiffTree
-                  key={treeKey}
-                  items={treeData.items}
-                  nodeMap={treeData.nodeMap}
-                  initialExpanded={treeData.folderIds}
-                  lang={lang}
+                  items={treeData().items}
+                  nodeMap={treeData().nodeMap}
+                  initialExpanded={treeData().folderIds}
+                  lang={props.lang}
                   kindLabel={kindLabel}
                   ui={ui}
                 />
-              )}
-            </>
-          )}
+              </Show>
+            </Show>
+          </Show>
 
-          <div className="row-between restore-diff-footer">
-            <div className="row-compact">
-              {loading ? (
-                <>
-                  <span className="skeleton-line" style={{ width: 88, height: 14 }} />
-                  <Button type="button" className="btn-compact" disabled>
-                    <CopyIcon size={13} />
-                    {ui("差分をコピー", "Copy diff")}
-                  </Button>
-                </>
-              ) : (
-                counts.total > 0 && (
+          <div class="row-between restore-diff-footer">
+            <div class="row-compact">
+              <Show
+                when={!props.loading}
+                fallback={
                   <>
-                    <span className="restore-diff-footer-count">
-                      {filtered.length === counts.total
-                        ? ui(`${counts.total} 件を表示中`, `Showing ${counts.total}`)
-                        : ui(
-                            `${counts.total} 件中 ${filtered.length} 件を表示`,
-                            `Showing ${filtered.length} of ${counts.total}`,
-                          )}
-                    </span>
-                    <Button
-                      type="button"
-                      className="btn-compact"
-                      disabled={filtered.length === 0}
-                      onClick={handleCopy}
-                    >
-                      {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                      {copied ? ui("コピーしました", "Copied") : ui("差分をコピー", "Copy diff")}
+                    <span class="skeleton-line" style={{ width: "88px", height: "14px" }} />
+                    <Button type="button" class="btn-compact" disabled>
+                      <CopyIcon size={13} />
+                      {ui("差分をコピー", "Copy diff")}
                     </Button>
                   </>
-                )
-              )}
+                }
+              >
+                <Show when={counts().total > 0}>
+                  <span class="restore-diff-footer-count">
+                    {filtered().length === counts().total
+                      ? ui(`${counts().total} 件を表示中`, `Showing ${counts().total}`)
+                      : ui(
+                          `${counts().total} 件中 ${filtered().length} 件を表示`,
+                          `Showing ${filtered().length} of ${counts().total}`,
+                        )}
+                  </span>
+                  <Button
+                    type="button"
+                    class="btn-compact"
+                    disabled={filtered().length === 0}
+                    onClick={handleCopy}
+                  >
+                    <Show when={copied()} fallback={<CopyIcon size={13} />}>
+                      <CheckIcon size={13} />
+                    </Show>
+                    {copied() ? ui("コピーしました", "Copied") : ui("差分をコピー", "Copy diff")}
+                  </Button>
+                </Show>
+              </Show>
             </div>
             <DialogClose>{ui("閉じる", "Close")}</DialogClose>
           </div>

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "../testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { RetentionPopover } from "./RetentionPopover";
 
@@ -19,7 +19,7 @@ const SAMPLE_RETENTION = {
 describe("RetentionPopover", () => {
   it("shows unabbreviated retention breakdown when clicking the dotted trigger", () => {
     // Arrange
-    render(<RetentionPopover lang="ja" retention={SAMPLE_RETENTION} />);
+    render(() => <RetentionPopover lang="ja" retention={SAMPLE_RETENTION} />);
 
     // Act
     const trigger = screen.getByRole("button", { name: /5\/14\/8\/12/ });
@@ -37,7 +37,7 @@ describe("RetentionPopover", () => {
     // Arrange
     vi.useFakeTimers();
     const clearSpy = vi.spyOn(window, "clearTimeout");
-    const { unmount } = render(<RetentionPopover lang="ja" retention={SAMPLE_RETENTION} />);
+    const { unmount } = render(() => <RetentionPopover lang="ja" retention={SAMPLE_RETENTION} />);
 
     // Act
     fireEvent.mouseEnter(screen.getByRole("button", { name: /5\/14\/8\/12/ }));

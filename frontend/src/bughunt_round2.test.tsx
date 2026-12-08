@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "./testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { createDefaultProfile, embeddedCatalogs, kuraApi } from "./api/kura";
@@ -20,7 +20,7 @@ afterEach(() => {
 
 async function renderApp(): Promise<void> {
   await act(async () => {
-    render(<App />);
+    render(() => <App />);
   });
 }
 
@@ -298,15 +298,15 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     const longAsciiName = "a".repeat(80);
     const goProfileIdRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
-    render(
+    render(() => (
       <FirstRunWizardDialog
         open
         onOpenChange={() => {}}
         lang="en"
         t={(k) => embeddedCatalogs.en[k] ?? k}
         onComplete={onComplete}
-      />,
-    );
+      />
+    ));
 
     const nameInput = screen.getByPlaceholderText("e.g. Work Documents");
     fireEvent.change(nameInput, { target: { value: longAsciiName } });
