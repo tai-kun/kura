@@ -9,7 +9,14 @@ import {
   DialogTitle,
 } from "@ui-sdk/react/dialog";
 import { Input } from "@ui-sdk/react/input";
-import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from "@ui-sdk/react/tree";
+import {
+  Tree,
+  TreeItem,
+  TreeItemIndicator,
+  TreeItemLabel,
+  visibleTreeRows,
+} from "@ui-sdk/react/tree";
+import type { TreeItemData } from "@ui-sdk/react/tree";
 
 import { formatDateTime } from "../lib/formatters";
 import type { DiffEntry, Language, SnapshotInfo } from "../types/kura";
@@ -36,7 +43,6 @@ interface DiffFolderNode {
   id: string;
   name: string;
   counts: DiffCounts;
-  children: Array<DiffTreeNode>;
 }
 
 interface DiffFileNode {
@@ -48,6 +54,10 @@ interface DiffFileNode {
 }
 
 type DiffTreeNode = DiffFolderNode | DiffFileNode;
+
+const DIFF_ROW_HEIGHT = 27;
+const DIFF_OVERSCAN = 6;
+const DIFF_FALLBACK_VIEWPORT_HEIGHT = 480;
 
 function classifyDiffModifier(modifier: string): DiffKind {
   const m = modifier.trim().toUpperCase();
@@ -118,8 +128,15 @@ function buildDiffTree(items: ReadonlyArray<ClassifiedDiffItem>) {
   });
 
   const folderIds: Array<string> = [];
+  const nodeMap = new Map<string, DiffTreeNode>();
 
-  const finalizeDir = (dir: MutableDir): DiffFolderNode => {
+  type FinalizedDir = {
+    item: TreeItemData;
+    counts: DiffCounts;
+    name: string;
+  };
+
+  const finalizeDir = (dir: MutableDir): FinalizedDir => {
     // Compact single-child directory chains (e.g. Projects/kura/docs) for concise browsing
     let current = dir;
     let label = dir.name;
@@ -143,26 +160,45 @@ function buildDiffTree(items: ReadonlyArray<ClassifiedDiffItem>) {
     }
     for (const file of childFiles) {
       addCount(counts, file.kind);
+      nodeMap.set(file.id, file);
     }
 
     const id = `dir:${current.path}`;
     folderIds.push(id);
-    return {
+    nodeMap.set(id, {
       type: "folder",
       id,
       name: label,
       counts,
-      children: [...childFolders, ...childFiles],
+    });
+
+    const treeItem: TreeItemData = {
+      value: id,
+      label,
+      children: [
+        ...childFolders.map((f) => f.item),
+        ...childFiles.map((f): TreeItemData => ({ value: f.id, label: f.name })),
+      ],
     };
+    return { item: treeItem, counts, name: label };
   };
 
   const rootFolders = Array.from(root.dirs.values())
     .map(finalizeDir)
     .sort((a, b) => a.name.localeCompare(b.name));
   const rootFiles = [...root.files].sort((a, b) => a.name.localeCompare(b.name));
+  for (const file of rootFiles) {
+    nodeMap.set(file.id, file);
+  }
+
+  const treeItems: Array<TreeItemData> = [
+    ...rootFolders.map((f) => f.item),
+    ...rootFiles.map((f): TreeItemData => ({ value: f.id, label: f.name })),
+  ];
 
   return {
-    nodes: [...rootFolders, ...rootFiles] as Array<DiffTreeNode>,
+    items: treeItems,
+    nodeMap,
     folderIds,
   };
 }
@@ -197,87 +233,190 @@ function formatBytesCompact(bytes: number): string {
   return `${value.toFixed(1)} ${units[unitIdx] ?? "KiB"}`;
 }
 
-function DiffTreeBranch({
-  nodes,
+function VirtualizedDiffTree({
+  items,
+  nodeMap,
+  initialExpanded,
+  lang,
   kindLabel,
   ui,
 }: {
-  nodes: ReadonlyArray<DiffTreeNode>;
+  items: Array<TreeItemData>;
+  nodeMap: ReadonlyMap<string, DiffTreeNode>;
+  initialExpanded: Array<string>;
+  lang: Language;
   kindLabel: (kind: DiffKind) => string;
   ui: (ja: string, en: string) => string;
 }) {
+  const scrollerNodeRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingTopRef = useRef(0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
+  const [expanded, setExpanded] = useState<Array<string>>(() => initialExpanded);
+
+  const scrollerRef = useCallback((node: HTMLDivElement | null) => {
+    scrollerNodeRef.current = node;
+    let observer: ResizeObserver | null = null;
+    if (node) {
+      const updateHeight = (h: number) => {
+        const rounded = Math.round(h);
+        if (rounded > 0) {
+          setMeasuredHeight((prev) => (prev === rounded ? prev : rounded));
+        }
+      };
+      if (node.clientHeight > 0) {
+        updateHeight(node.clientHeight);
+      }
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (entry) {
+            updateHeight(entry.contentRect.height);
+          }
+        });
+        observer.observe(node);
+      }
+    }
+    return () => {
+      observer?.disconnect();
+      scrollerNodeRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  const rows = useMemo(() => visibleTreeRows(items, expanded), [items, expanded]);
+  const totalHeight = rows.length * DIFF_ROW_HEIGHT;
+  const viewportHeight = measuredHeight > 0 ? measuredHeight : DIFF_FALLBACK_VIEWPORT_HEIGHT;
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
+  const start = Math.max(0, Math.floor(effectiveScrollTop / DIFF_ROW_HEIGHT) - DIFF_OVERSCAN);
+  const end = Math.min(
+    rows.length,
+    Math.ceil((effectiveScrollTop + viewportHeight) / DIFF_ROW_HEIGHT) + DIFF_OVERSCAN,
+  );
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    pendingTopRef.current = e.currentTarget.scrollTop;
+    if (rafRef.current !== null) {
+      return;
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setScrollTop(pendingTopRef.current);
+    });
+  }, []);
+
   return (
-    <>
-      {nodes.map((node) =>
-        node.type === "folder" ? (
-          <TreeItem key={node.id} value={node.id}>
-            <TreeItemLabel className="restore-diff-tree-folder">
-              <TreeItemIndicator>
-                <ChevronIcon size={13} />
-              </TreeItemIndicator>
-              <ProfilesIcon size={14} className="restore-diff-folder-icon" />
-              <span className="restore-diff-folder-name" title={node.name}>
-                {node.name}
-              </span>
-              <span className="restore-diff-folder-badges">
-                {node.counts.added > 0 && (
+    <div ref={scrollerRef} className="restore-diff-tree-container" onScroll={handleScroll}>
+      <Tree
+        className="restore-diff-tree"
+        data-lang={lang}
+        aria-label={ui("差分ツリー", "Diff tree")}
+        items={items}
+        expanded={expanded}
+        onExpandedChange={setExpanded}
+        expandOnPress
+        onHighlight={(_value, { index }) => {
+          const el = scrollerNodeRef.current;
+          if (!el) {
+            return;
+          }
+          const top = index * DIFF_ROW_HEIGHT;
+          if (top < el.scrollTop) {
+            el.scrollTop = top;
+            setScrollTop(el.scrollTop);
+          } else if (top + DIFF_ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+            el.scrollTop = Math.max(0, top + DIFF_ROW_HEIGHT - el.clientHeight);
+            setScrollTop(el.scrollTop);
+          }
+        }}
+        style={{ height: totalHeight }}
+      >
+        {rows.slice(start, end).map(({ item, index }) => {
+          const node = nodeMap.get(item.value);
+          if (!node) {
+            return null;
+          }
+          if (node.type === "folder") {
+            return (
+              <TreeItem key={node.id} value={node.id} style={{ top: index * DIFF_ROW_HEIGHT }}>
+                <TreeItemLabel className="restore-diff-tree-folder">
+                  <TreeItemIndicator>
+                    <ChevronIcon size={13} />
+                  </TreeItemIndicator>
+                  <ProfilesIcon size={14} className="restore-diff-folder-icon" />
+                  <span className="restore-diff-folder-name" title={node.name}>
+                    {node.name}
+                  </span>
+                  <span className="restore-diff-folder-badges">
+                    {node.counts.added > 0 && (
+                      <span
+                        className="restore-diff-folder-badge is-added"
+                        title={ui(`追加: ${node.counts.added}`, `Added: ${node.counts.added}`)}
+                      >
+                        {node.counts.added}
+                      </span>
+                    )}
+                    {node.counts.modified > 0 && (
+                      <span
+                        className="restore-diff-folder-badge is-modified"
+                        title={ui(
+                          `変更: ${node.counts.modified}`,
+                          `Modified: ${node.counts.modified}`,
+                        )}
+                      >
+                        {node.counts.modified}
+                      </span>
+                    )}
+                    {node.counts.removed > 0 && (
+                      <span
+                        className="restore-diff-folder-badge is-removed"
+                        title={ui(
+                          `削除: ${node.counts.removed}`,
+                          `Removed: ${node.counts.removed}`,
+                        )}
+                      >
+                        {node.counts.removed}
+                      </span>
+                    )}
+                    {node.counts.other > 0 && (
+                      <span
+                        className="restore-diff-folder-badge is-other"
+                        title={ui(`その他: ${node.counts.other}`, `Other: ${node.counts.other}`)}
+                      >
+                        {node.counts.other}
+                      </span>
+                    )}
+                  </span>
+                </TreeItemLabel>
+              </TreeItem>
+            );
+          }
+          return (
+            <TreeItem key={node.id} value={node.id} style={{ top: index * DIFF_ROW_HEIGHT }}>
+              <TreeItemLabel
+                className={`restore-diff-tree-file is-${node.kind}`}
+                title={node.entry.path}
+              >
+                <span className={`restore-diff-pill is-${node.kind}`}>{kindLabel(node.kind)}</span>
+                <span className="restore-diff-name">{node.name}</span>
+                {typeof node.entry.sizeDiff === "number" && node.entry.sizeDiff !== 0 && (
                   <span
-                    className="restore-diff-folder-badge is-added"
-                    title={ui(`追加: ${node.counts.added}`, `Added: ${node.counts.added}`)}
+                    className={`restore-diff-size ${node.entry.sizeDiff > 0 ? "is-pos" : "is-neg"}`}
                   >
-                    {node.counts.added}
+                    {formatSizeDelta(node.entry.sizeDiff)}
                   </span>
                 )}
-                {node.counts.modified > 0 && (
-                  <span
-                    className="restore-diff-folder-badge is-modified"
-                    title={ui(`変更: ${node.counts.modified}`, `Modified: ${node.counts.modified}`)}
-                  >
-                    {node.counts.modified}
-                  </span>
-                )}
-                {node.counts.removed > 0 && (
-                  <span
-                    className="restore-diff-folder-badge is-removed"
-                    title={ui(`削除: ${node.counts.removed}`, `Removed: ${node.counts.removed}`)}
-                  >
-                    {node.counts.removed}
-                  </span>
-                )}
-                {node.counts.other > 0 && (
-                  <span
-                    className="restore-diff-folder-badge is-other"
-                    title={ui(`その他: ${node.counts.other}`, `Other: ${node.counts.other}`)}
-                  >
-                    {node.counts.other}
-                  </span>
-                )}
-              </span>
-            </TreeItemLabel>
-            <TreeGroup>
-              <DiffTreeBranch nodes={node.children} kindLabel={kindLabel} ui={ui} />
-            </TreeGroup>
-          </TreeItem>
-        ) : (
-          <TreeItem key={node.id} value={node.id}>
-            <TreeItemLabel
-              className={`restore-diff-tree-file is-${node.kind}`}
-              title={node.entry.path}
-            >
-              <span className={`restore-diff-pill is-${node.kind}`}>{kindLabel(node.kind)}</span>
-              <span className="restore-diff-name">{node.name}</span>
-              {typeof node.entry.sizeDiff === "number" && node.entry.sizeDiff !== 0 && (
-                <span
-                  className={`restore-diff-size ${node.entry.sizeDiff > 0 ? "is-pos" : "is-neg"}`}
-                >
-                  {formatSizeDelta(node.entry.sizeDiff)}
-                </span>
-              )}
-            </TreeItemLabel>
-          </TreeItem>
-        ),
-      )}
-    </>
+              </TreeItemLabel>
+            </TreeItem>
+          );
+        })}
+      </Tree>
+    </div>
   );
 }
 
@@ -556,8 +695,8 @@ export function SnapshotDiffDialog({
                 />
               </div>
 
-              <div className="restore-diff-tree-container">
-                {filtered.length === 0 ? (
+              {filtered.length === 0 ? (
+                <div className="restore-diff-tree-container">
                   <EmptyState
                     icon={false}
                     compact
@@ -576,19 +715,18 @@ export function SnapshotDiffDialog({
                       {ui("絞り込みを解除", "Clear filter")}
                     </Button>
                   </EmptyState>
-                ) : (
-                  <Tree
-                    key={treeKey}
-                    className="restore-diff-tree"
-                    data-lang={lang}
-                    aria-label={ui("差分ツリー", "Diff tree")}
-                    defaultExpanded={treeData.folderIds}
-                    expandOnPress
-                  >
-                    <DiffTreeBranch nodes={treeData.nodes} kindLabel={kindLabel} ui={ui} />
-                  </Tree>
-                )}
-              </div>
+                </div>
+              ) : (
+                <VirtualizedDiffTree
+                  key={treeKey}
+                  items={treeData.items}
+                  nodeMap={treeData.nodeMap}
+                  initialExpanded={treeData.folderIds}
+                  lang={lang}
+                  kindLabel={kindLabel}
+                  ui={ui}
+                />
+              )}
             </>
           )}
 

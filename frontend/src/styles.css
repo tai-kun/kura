@@ -1323,16 +1323,18 @@ th {
 }
 [data-slot="tree"].restore-diff-tree {
   --diff-gutter: 50px;
+  position: relative;
   max-width: none;
   width: 100%;
-  gap: 1px;
 }
 [data-slot="tree"].restore-diff-tree[data-lang="en"] {
   --diff-gutter: 70px;
 }
-.restore-diff-tree [data-slot="tree-group"] {
-  gap: 1px;
-  margin-top: 1px;
+.restore-diff-tree [data-slot="tree-item"] {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 26px;
 }
 .restore-diff-tree [data-slot="tree-label"] {
   position: relative;
