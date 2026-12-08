@@ -124,9 +124,12 @@ export function VirtualList<T>({
       }
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null;
-        const nextTop = Math.min(pendingTopRef.current, maxScrollTop);
-        if (containerNodeRef.current && pendingTopRef.current > maxScrollTop) {
-          containerNodeRef.current.scrollTop = nextTop;
+        const el = containerNodeRef.current;
+        const domMax = el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
+        const effectiveMax = Math.max(maxScrollTop, domMax);
+        const nextTop = Math.min(pendingTopRef.current, effectiveMax);
+        if (el && pendingTopRef.current > effectiveMax) {
+          el.scrollTop = nextTop;
         }
         setScrollTop(nextTop);
       });

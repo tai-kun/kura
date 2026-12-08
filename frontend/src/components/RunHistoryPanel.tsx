@@ -13,7 +13,6 @@ import {
 } from "@ui-sdk/react/calendar";
 import type { ISOMonth } from "@ui-sdk/react/calendar";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable";
 
@@ -21,7 +20,14 @@ import { formatDateTime } from "../lib/formatters";
 import type { NormalizedRunRecord, TranslateFn } from "../state/kuraSelectors";
 import type { Language, Profile, RunRecord } from "../types/kura";
 import { ConfirmDialog, EmptyState } from "./FormControls";
-import { CheckIcon, ChevronIcon, CopyIcon, MinusIcon } from "./Icons";
+import {
+  CheckIcon,
+  ChevronIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  MinusIcon,
+} from "./Icons";
 import { VirtualList } from "./VirtualList";
 
 export interface RunHistoryFilterOption {
@@ -101,6 +107,27 @@ function toIsoMonth(ymd: string | undefined): ISOMonth | undefined {
   }
   const match = /^(\d{4}-\d{2})/.exec(ymd);
   return match?.[1];
+}
+
+function currentIsoMonth(): ISOMonth {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+function previousIsoMonth(isoMonth: ISOMonth): ISOMonth {
+  const match = /^(\d{4})-(\d{2})$/.exec(isoMonth);
+  if (!match) {
+    return isoMonth;
+  }
+  let year = Number.parseInt(match[1] ?? "0", 10);
+  let month = Number.parseInt(match[2] ?? "0", 10) - 1;
+  if (month < 1) {
+    month = 12;
+    year -= 1;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
 }
 
 function formatCompactDate(ymd: string): string {
@@ -188,7 +215,7 @@ function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"
   }
 }
 
-function RunDetailLogCollapsible({ detail, lang }: { detail: string; lang: Language }) {
+function RunDetailLog({ detail, lang }: { detail: string; lang: Language }) {
   const isJa = lang === "ja";
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -222,34 +249,27 @@ function RunDetailLogCollapsible({ detail, lang }: { detail: string; lang: Langu
   };
 
   return (
-    <div ref={rootRef} className="notif-detail-wrap">
-      <Collapsible defaultOpen className="notif-detail-collapsible">
-        <div className="notif-detail-actions">
-          <CollapsibleTrigger className="notif-detail-toggle">
-            {(state) =>
-              state.open
-                ? isJa
-                  ? "詳細ログを隠す"
-                  : "Hide detail log"
-                : isJa
-                  ? "詳細ログを表示"
-                  : "Show detail log"
-            }
-          </CollapsibleTrigger>
-          <Button
-            type="button"
-            className="notif-detail-copy"
-            aria-label={isJa ? "詳細ログをコピー" : "Copy detail log"}
-            onClick={handleCopy}
-          >
-            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copied ? (isJa ? "コピー済み" : "Copied") : isJa ? "コピー" : "Copy"}</span>
-          </Button>
-        </div>
-        <CollapsiblePanel className="notif-detail-panel">
-          <pre className="notif-detail-pre">{detail}</pre>
-        </CollapsiblePanel>
-      </Collapsible>
+    <div ref={rootRef} className="history-detail-log">
+      <div className="history-detail-log-actions">
+        <Button
+          type="button"
+          className="notif-detail-copy"
+          aria-label={isJa ? "詳細ログをコピー" : "Copy detail log"}
+          onClick={handleCopy}
+        >
+          {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+          <span>
+            {copied
+              ? isJa
+                ? "コピー済み"
+                : "Copied"
+              : isJa
+                ? "詳細ログをコピー"
+                : "Copy detail log"}
+          </span>
+        </Button>
+      </div>
+      <pre className="history-detail-log-pre">{detail}</pre>
     </div>
   );
 }
@@ -340,7 +360,9 @@ function DateRangeFilterHeader({
   const pill = value ? formatDateRangePill(value) : null;
   const calendarValue: [string, string] | null =
     value && value.end ? [value.start, value.end] : null;
-  const defaultMonth = toIsoMonth(value?.start) ?? defaultMonthHint;
+  const rightMonth =
+    toIsoMonth(value?.end ?? value?.start) ?? defaultMonthHint ?? currentIsoMonth();
+  const defaultMonth = previousIsoMonth(rightMonth);
   const baseAriaLabel = compact ? `${label} (${t("diagnostics.date_filter.placeholder")})` : label;
 
   return (
@@ -374,6 +396,7 @@ function DateRangeFilterHeader({
         <Calendar
           key={resetSeq}
           mode="range"
+          months={2}
           locale={lang === "ja" ? "ja-JP" : "en-US"}
           value={calendarValue}
           defaultMonth={defaultMonth}
@@ -397,13 +420,34 @@ function DateRangeFilterHeader({
             }
           }}
         >
-          <CalendarPrevious aria-label={t("diagnostics.date_filter.prev_month")} />
+          <CalendarPrevious aria-label={t("diagnostics.date_filter.prev_month")}>
+            <ChevronLeftIcon size={14} />
+          </CalendarPrevious>
           <CalendarHeading />
-          <CalendarNext aria-label={t("diagnostics.date_filter.next_month")} />
-          <CalendarGrid>
-            <CalendarWeekdays>{(index) => <CalendarWeekday index={index} />}</CalendarWeekdays>
-            <CalendarWeeks>{(cell) => <CalendarDay value={cell.date} />}</CalendarWeeks>
-          </CalendarGrid>
+          <CalendarNext aria-label={t("diagnostics.date_filter.next_month")}>
+            <ChevronRightIcon size={14} />
+          </CalendarNext>
+          <div className="history-calendar-months">
+            {[0, 1].map((offset) => (
+              <CalendarGrid key={offset} offset={offset}>
+                {(gridState) => (
+                  <>
+                    <caption className="history-calendar-caption">{gridState.label}</caption>
+                    <CalendarWeekdays>
+                      {(index) => <CalendarWeekday index={index} />}
+                    </CalendarWeekdays>
+                    <CalendarWeeks>
+                      {(cell) => (
+                        <CalendarDay value={cell.date}>
+                          {Number.parseInt(cell.date.slice(8, 10), 10)}
+                        </CalendarDay>
+                      )}
+                    </CalendarWeeks>
+                  </>
+                )}
+              </CalendarGrid>
+            ))}
+          </div>
         </Calendar>
       </PopoverContent>
     </Popover>
@@ -441,6 +485,19 @@ export function RunHistoryPanel({
   const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const listPaneNodeRef = useRef<HTMLDivElement | null>(null);
+  const footerScrollRafRef = useRef<number | null>(null);
+
+  const listPaneRef = useCallback((node: HTMLDivElement | null) => {
+    listPaneNodeRef.current = node;
+    return () => {
+      listPaneNodeRef.current = null;
+      if (footerScrollRafRef.current !== null) {
+        cancelAnimationFrame(footerScrollRafRef.current);
+        footerScrollRafRef.current = null;
+      }
+    };
+  }, []);
 
   const hasActiveFilter = Boolean(
     startedAtFilter || finishedAtFilter || profileFilter || opFilter || statusFilter,
@@ -567,6 +624,7 @@ export function RunHistoryPanel({
   };
 
   const toggleRowChecked = (runId: string, nextChecked: boolean) => {
+    const willRevealFooter = nextChecked && validCheckedIds.length === 0;
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (nextChecked) {
@@ -576,6 +634,29 @@ export function RunHistoryPanel({
       }
       return next;
     });
+    if (willRevealFooter) {
+      if (footerScrollRafRef.current !== null) {
+        cancelAnimationFrame(footerScrollRafRef.current);
+      }
+      footerScrollRafRef.current = requestAnimationFrame(() => {
+        footerScrollRafRef.current = null;
+        const listEl = listPaneNodeRef.current?.querySelector<HTMLElement>('[role="list"]');
+        if (!listEl) {
+          return;
+        }
+        const rowEl = [...listEl.querySelectorAll<HTMLElement>("[data-run-id]")].find(
+          (el) => el.dataset.runId === runId,
+        );
+        if (!rowEl) {
+          return;
+        }
+        const rowRect = rowEl.getBoundingClientRect();
+        const listRect = listEl.getBoundingClientRect();
+        if (rowRect.bottom > listRect.bottom) {
+          listEl.scrollTop += Math.ceil(rowRect.bottom - listRect.bottom);
+        }
+      });
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -700,11 +781,16 @@ export function RunHistoryPanel({
         </div>
       </div>
 
-      <Resizable orientation="vertical" className="history-resizable">
+      <Resizable
+        orientation="vertical"
+        autoSaveId="kura-run-history-split"
+        className="history-resizable"
+      >
         <ResizablePanel
+          ref={listPaneRef}
           id="history-list"
           defaultSize={60}
-          minSize={25}
+          minSize="160px"
           className="history-list-pane"
         >
           <VirtualList
@@ -745,6 +831,7 @@ export function RunHistoryPanel({
               return (
                 <div
                   className="history-row-wrap"
+                  data-run-id={r.id}
                   data-selected={isSelected || undefined}
                   data-checked={isChecked || undefined}
                 >
@@ -836,7 +923,7 @@ export function RunHistoryPanel({
         <ResizablePanel
           id="history-detail"
           defaultSize={40}
-          minSize={18}
+          minSize="140px"
           className="history-detail-pane"
         >
           {selectedRun ? (
@@ -887,13 +974,11 @@ export function RunHistoryPanel({
                     <dt>{isJa ? "エラー内容" : "Error summary"}</dt>
                     <dd>{formatRunErrorDetail(selectedRun)}</dd>
                     <dt>{isJa ? "エラーコード" : "Error code"}</dt>
-                    <dd>{selectedRun.errorCode}</dd>
+                    <dd className="mono">{selectedRun.errorCode}</dd>
                   </>
                 )}
               </dl>
-              {selectedRun.detailLog && (
-                <RunDetailLogCollapsible detail={selectedRun.detailLog} lang={lang} />
-              )}
+              {selectedRun.detailLog && <RunDetailLog detail={selectedRun.detailLog} lang={lang} />}
             </div>
           ) : (
             <div className="history-detail-empty" data-testid="history-detail-empty">

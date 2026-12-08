@@ -182,7 +182,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
     const DEMO_RUNS = DEMO_EMPTY ? [] : [
       { id: "r1", profileId: "work-docs", targetId: "local-ssd", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T03:00:00+09:00", finishedAt: "2026-12-04T03:01:12+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
       { id: "r2", profileId: "work-docs", targetId: "gdrive-work", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T04:00:00+09:00", finishedAt: "2026-12-04T04:02:05+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
-      { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1 },
+      { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1, errorCode: "error.backup.partial_warning", detailLog: "warning: 1 unreadable file skipped during scan\\n  ~/Pictures/raw/IMG_20261201_0042.dng: permission denied\\nrestic exit code: 3 (incomplete snapshot saved)" },
       { id: "r4", profileId: "work-docs", targetId: "local-ssd", operation: "check", triggerSource: "schedule", status: "success", startedAt: "2026-11-28T05:00:00+09:00", finishedAt: "2026-11-28T05:02:18+09:00", filesNew: 0, filesChanged: 0, filesUnmodified: 0, bytesAdded: 0, bytesProcessed: 0, skippedCount: 0 },
     ];
     const DEMO_SNAPSHOTS = [
@@ -757,6 +757,42 @@ async function main() {
     await run(`document.querySelector('[aria-label*="PQ-TLS"]')?.click()`);
     await sleep(300);
     await captureTo(auditDir, "25_diagnostics_pq_tls_not_ready.png");
+
+    // 26: Diagnostics detail log always visible & expanded
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelectorAll(".history-row-btn")[2]?.click()`);
+    await sleep(200);
+    await run(`(() => {
+      const handle = document.querySelector('[role="separator"]');
+      if (handle) {
+        handle.focus();
+        for (let i = 0; i < 8; i++) {
+          handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        }
+      }
+      const scroller = document.querySelector(".history-detail-scroll");
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    })()`);
+    await sleep(250);
+    await captureTo(auditDir, "26_diagnostics_detail_log.png");
+
+    // 27: Diagnostics 2-month range calendar popover
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`document.querySelector('.history-header-row .history-col-filter-trigger[aria-label*="開始時刻"]')?.click()`);
+    await sleep(250);
+    await captureTo(auditDir, "27_diagnostics_date_range_calendar.png");
+
+    // 28: Diagnostics bottom-row selection footer
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
+    await clickTab("履歴・診断");
+    await run(`(() => {
+      const boxes = document.querySelectorAll('.history-row-wrap [role="checkbox"]');
+      boxes[boxes.length - 1]?.click();
+    })()`);
+    await sleep(250);
+    await captureTo(auditDir, "28_diagnostics_selection_footer.png");
 
     // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
     const websiteHtml = buildWebsiteHtml();

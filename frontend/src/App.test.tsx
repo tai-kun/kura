@@ -142,7 +142,12 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     ).toBeTruthy();
     expect(screen.getByText("error.engine.failed")).toBeTruthy();
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
+    const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
+    expect(copyBtn.textContent).toContain("詳細ログをコピー");
+    expect(document.querySelector(".history-detail-log-pre")?.textContent).toBe(
+      "disk full on /mnt/backup",
+    );
   });
 
   it("shows target status badges on Home, disables Run Now while backing up, and guards double invocation", async () => {
@@ -1360,19 +1365,31 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.getByTestId("history-count").textContent).toBe("3 / 3 件");
 
     fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
-    const calGrid = screen.getByRole("grid");
-    expect(calGrid).toBeTruthy();
+    const calGrids = screen.getAllByRole("grid");
+    expect(calGrids).toHaveLength(2);
+    const captions = Array.from(document.querySelectorAll(".history-calendar-caption")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(captions).toEqual(["2026年11月", "2026年12月"]);
+    const prevBtn = screen.getByRole("button", { name: "前の月" });
+    const nextBtn = screen.getByRole("button", { name: "次の月" });
+    expect(prevBtn.querySelector("svg")).not.toBeNull();
+    expect(nextBtn.querySelector("svg")).not.toBeNull();
+    expect(prevBtn.textContent?.trim()).toBe("");
+    expect(nextBtn.textContent?.trim()).toBe("");
 
     // Act: pick range Dec 2 -> Dec 5
     const dec2Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+      '[data-slot="calendar-day"][data-value="2026-12-02"]:not([data-outside])',
     );
     const dec5Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!dec2Cell || !dec5Cell) {
       throw new Error("Expected calendar day cells for 2026-12-02 and 2026-12-05");
     }
+    expect(dec2Cell.textContent?.trim()).toBe("2");
+    expect(dec5Cell.textContent?.trim()).toBe("5");
     fireEvent.click(dec2Cell);
     // Single-day selection immediately filters to Dec 2 only
     expect(screen.getByTestId("history-count").textContent).toBe("1 / 3 件");
@@ -1389,7 +1406,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     // Act: filter by 終了時刻 (Dec 5 only -> excludes r-dec10-nofinish and r-dec02)
     fireEvent.click(screen.getByRole("button", { name: "終了時刻" }));
     const endDec5Cell = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!endDec5Cell) {
       throw new Error("Expected calendar day cell for 2026-12-05 in finishedAt popover");
@@ -1494,7 +1511,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
     fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
     const dec2 = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+      '[data-slot="calendar-day"][data-value="2026-12-02"]:not([data-outside])',
     );
     if (!dec2) {
       throw new Error("Expected Dec 2 day cell");
@@ -1506,7 +1523,7 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
 
     const dec5 = document.querySelector<HTMLElement>(
-      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+      '[data-slot="calendar-day"][data-value="2026-12-05"]:not([data-outside])',
     );
     if (!dec5) {
       throw new Error("Expected Dec 5 day cell");
@@ -1516,5 +1533,81 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     // Assert: Dec 5 is a fresh single-day selection, NOT 2026-12-02 – 2026-12-05
     expect(screen.getByTestId("date-range-summary").textContent).toBe("2026-12-05");
     expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+  });
+
+  it("scrolls the checked bottom row into view when the selection footer first appears", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-bottom-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-06T01:00:00Z",
+        finishedAt: "2026-12-06T01:01:00Z",
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 1,
+        bytesAdded: 10,
+        bytesProcessed: 20,
+        skippedCount: 0,
+      },
+    ]);
+    const rafCallbacks: Array<FrameRequestCallback> = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    try {
+      await renderApp();
+      fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+      const listEl = document.querySelector<HTMLElement>('.history-list-pane [role="list"]');
+      const rowEl = document.querySelector<HTMLElement>('[data-run-id="r-bottom-1"]');
+      if (!listEl || !rowEl) {
+        throw new Error("Expected list and row elements");
+      }
+      vi.spyOn(listEl, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        left: 0,
+        right: 600,
+        bottom: 200,
+        width: 600,
+        height: 200,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(rowEl, "getBoundingClientRect").mockReturnValue({
+        top: 185,
+        left: 0,
+        right: 600,
+        bottom: 225,
+        width: 600,
+        height: 40,
+        x: 0,
+        y: 185,
+        toJSON: () => ({}),
+      });
+
+      // Act: check the bottom row (0 -> 1 reveals footer and schedules scroll correction)
+      const rowCb = screen.getAllByRole("checkbox")[1];
+      if (!rowCb) {
+        throw new Error("Expected row checkbox");
+      }
+      fireEvent.click(rowCb);
+      for (const cb of rafCallbacks) {
+        cb(16);
+      }
+
+      // Assert: listEl.scrollTop increased by the hidden overflow (225 - 200 = 25)
+      expect(listEl.scrollTop).toBe(25);
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });
