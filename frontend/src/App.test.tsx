@@ -805,7 +805,9 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
     });
     expect(diffSpy).toHaveBeenCalledWith("work", "local", "snap-1", "snap-2");
     expect(screen.getByText("1 件の変更")).toBeTruthy();
+    expect(screen.getByRole("tree", { name: "差分ツリー" })).toBeTruthy();
     expect(screen.getByTitle("~/Documents/notes.md")).toBeTruthy();
+    expect(screen.getByTitle("追加: 1").textContent?.trim()).toBe("1");
     expect(screen.getByRole("button", { name: /追加/ })).toBeTruthy();
   });
 });

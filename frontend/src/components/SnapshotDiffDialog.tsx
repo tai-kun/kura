@@ -9,14 +9,45 @@ import {
   DialogTitle,
 } from "@ui-sdk/react/dialog";
 import { Input } from "@ui-sdk/react/input";
+import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from "@ui-sdk/react/tree";
 
 import { formatDateTime } from "../lib/formatters";
 import type { DiffEntry, Language, SnapshotInfo } from "../types/kura";
 import { EmptyState } from "./FormControls";
-import { CheckIcon, CopyIcon } from "./Icons";
+import { CheckIcon, ChevronIcon, CopyIcon, ProfilesIcon } from "./Icons";
 
 type DiffKind = "added" | "modified" | "removed" | "other";
 type DiffFilter = "all" | DiffKind;
+
+interface ClassifiedDiffItem {
+  entry: DiffEntry;
+  kind: DiffKind;
+}
+
+interface DiffCounts {
+  added: number;
+  modified: number;
+  removed: number;
+  other: number;
+}
+
+interface DiffFolderNode {
+  type: "folder";
+  id: string;
+  name: string;
+  counts: DiffCounts;
+  children: Array<DiffTreeNode>;
+}
+
+interface DiffFileNode {
+  type: "file";
+  id: string;
+  name: string;
+  entry: DiffEntry;
+  kind: DiffKind;
+}
+
+type DiffTreeNode = DiffFolderNode | DiffFileNode;
 
 function classifyDiffModifier(modifier: string): DiffKind {
   const m = modifier.trim().toUpperCase();
@@ -32,15 +63,107 @@ function classifyDiffModifier(modifier: string): DiffKind {
   return "other";
 }
 
-function splitPathParts(fullPath: string) {
-  const normalized = fullPath.replaceAll("\\", "/");
-  const idx = normalized.lastIndexOf("/");
-  if (idx === -1) {
-    return { dir: "", name: normalized };
+function addCount(counts: DiffCounts, kind: DiffKind): void {
+  if (kind === "added") {
+    counts.added += 1;
+  } else if (kind === "modified") {
+    counts.modified += 1;
+  } else if (kind === "removed") {
+    counts.removed += 1;
+  } else {
+    counts.other += 1;
   }
+}
+
+function mergeCounts(target: DiffCounts, source: DiffCounts): void {
+  target.added += source.added;
+  target.modified += source.modified;
+  target.removed += source.removed;
+  target.other += source.other;
+}
+
+function buildDiffTree(items: ReadonlyArray<ClassifiedDiffItem>) {
+  interface MutableDir {
+    name: string;
+    path: string;
+    dirs: Map<string, MutableDir>;
+    files: Array<DiffFileNode>;
+  }
+
+  const root: MutableDir = { name: "", path: "", dirs: new Map(), files: [] };
+
+  items.forEach((item, idx) => {
+    const normalized = item.entry.path.replaceAll("\\", "/").replaceAll(/\/+/g, "/");
+    const rawSegments = normalized.split("/").filter((seg) => seg.length > 0);
+    const segments = rawSegments.length > 0 ? rawSegments : [normalized];
+    let cur = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i] ?? "";
+      const nextPath = cur.path ? `${cur.path}/${seg}` : seg;
+      let child = cur.dirs.get(seg);
+      if (!child) {
+        child = { name: seg, path: nextPath, dirs: new Map(), files: [] };
+        cur.dirs.set(seg, child);
+      }
+      cur = child;
+    }
+    const fileName = segments.at(-1) ?? normalized;
+    cur.files.push({
+      type: "file",
+      id: `file:${item.entry.modifier}:${item.entry.path}:${idx}`,
+      name: fileName,
+      entry: item.entry,
+      kind: item.kind,
+    });
+  });
+
+  const folderIds: Array<string> = [];
+
+  const finalizeDir = (dir: MutableDir): DiffFolderNode => {
+    // Compact single-child directory chains (e.g. Projects/kura/docs) for concise browsing
+    let current = dir;
+    let label = dir.name;
+    while (current.files.length === 0 && current.dirs.size === 1) {
+      const onlyChild = current.dirs.values().next().value;
+      if (!onlyChild) {
+        break;
+      }
+      label = `${label}/${onlyChild.name}`;
+      current = onlyChild;
+    }
+
+    const childFolders = Array.from(current.dirs.values())
+      .map(finalizeDir)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const childFiles = [...current.files].sort((a, b) => a.name.localeCompare(b.name));
+
+    const counts: DiffCounts = { added: 0, modified: 0, removed: 0, other: 0 };
+    for (const folder of childFolders) {
+      mergeCounts(counts, folder.counts);
+    }
+    for (const file of childFiles) {
+      addCount(counts, file.kind);
+    }
+
+    const id = `dir:${current.path}`;
+    folderIds.push(id);
+    return {
+      type: "folder",
+      id,
+      name: label,
+      counts,
+      children: [...childFolders, ...childFiles],
+    };
+  };
+
+  const rootFolders = Array.from(root.dirs.values())
+    .map(finalizeDir)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const rootFiles = [...root.files].sort((a, b) => a.name.localeCompare(b.name));
+
   return {
-    dir: normalized.slice(0, idx + 1),
-    name: normalized.slice(idx + 1),
+    nodes: [...rootFolders, ...rootFiles] as Array<DiffTreeNode>,
+    folderIds,
   };
 }
 
@@ -72,6 +195,95 @@ function formatBytesCompact(bytes: number): string {
     unitIdx += 1;
   }
   return `${value.toFixed(1)} ${units[unitIdx] ?? "KiB"}`;
+}
+
+function DiffTreeBranch({
+  nodes,
+  kindLabel,
+  ui,
+}: {
+  nodes: ReadonlyArray<DiffTreeNode>;
+  kindLabel: (kind: DiffKind) => string;
+  ui: (ja: string, en: string) => string;
+}) {
+  return (
+    <>
+      {nodes.map((node) =>
+        node.type === "folder" ? (
+          <TreeItem key={node.id} value={node.id}>
+            <TreeItemLabel className="restore-diff-tree-folder">
+              <TreeItemIndicator>
+                <ChevronIcon size={13} />
+              </TreeItemIndicator>
+              <ProfilesIcon size={14} className="restore-diff-folder-icon" />
+              <span className="restore-diff-folder-name" title={node.name}>
+                {node.name}
+              </span>
+              <span className="restore-diff-folder-badges">
+                {node.counts.added > 0 && (
+                  <span
+                    className="restore-diff-folder-badge is-added"
+                    title={ui(`追加: ${node.counts.added}`, `Added: ${node.counts.added}`)}
+                  >
+                    {node.counts.added}
+                  </span>
+                )}
+                {node.counts.modified > 0 && (
+                  <span
+                    className="restore-diff-folder-badge is-modified"
+                    title={ui(`変更: ${node.counts.modified}`, `Modified: ${node.counts.modified}`)}
+                  >
+                    {node.counts.modified}
+                  </span>
+                )}
+                {node.counts.removed > 0 && (
+                  <span
+                    className="restore-diff-folder-badge is-removed"
+                    title={ui(`削除: ${node.counts.removed}`, `Removed: ${node.counts.removed}`)}
+                  >
+                    {node.counts.removed}
+                  </span>
+                )}
+                {node.counts.other > 0 && (
+                  <span
+                    className="restore-diff-folder-badge is-other"
+                    title={ui(`その他: ${node.counts.other}`, `Other: ${node.counts.other}`)}
+                  >
+                    {node.counts.other}
+                  </span>
+                )}
+              </span>
+            </TreeItemLabel>
+            <TreeGroup>
+              <DiffTreeBranch nodes={node.children} kindLabel={kindLabel} ui={ui} />
+            </TreeGroup>
+          </TreeItem>
+        ) : (
+          <TreeItem key={node.id} value={node.id}>
+            <TreeItemLabel
+              className={`restore-diff-tree-file is-${node.kind}`}
+              title={node.entry.path}
+            >
+              <span className={`restore-diff-pill is-${node.kind}`}>
+                <span className="restore-diff-pill-sym" aria-hidden="true">
+                  {node.entry.modifier}
+                </span>
+                <span>{kindLabel(node.kind)}</span>
+              </span>
+              <span className="restore-diff-name">{node.name}</span>
+              {typeof node.entry.sizeDiff === "number" && node.entry.sizeDiff !== 0 && (
+                <span
+                  className={`restore-diff-size ${node.entry.sizeDiff > 0 ? "is-pos" : "is-neg"}`}
+                >
+                  {formatSizeDelta(node.entry.sizeDiff)}
+                </span>
+              )}
+            </TreeItemLabel>
+          </TreeItem>
+        ),
+      )}
+    </>
+  );
 }
 
 export function SnapshotDiffDialog({
@@ -109,33 +321,21 @@ export function SnapshotDiffDialog({
     };
   }, []);
 
-  const classified = useMemo(
+  const classified = useMemo<Array<ClassifiedDiffItem>>(
     () =>
       entries.map((entry) => ({
         entry,
         kind: classifyDiffModifier(entry.modifier),
-        parts: splitPathParts(entry.path),
       })),
     [entries],
   );
 
   const counts = useMemo(() => {
-    let added = 0;
-    let modified = 0;
-    let removed = 0;
-    let other = 0;
+    const c: DiffCounts = { added: 0, modified: 0, removed: 0, other: 0 };
     for (const item of classified) {
-      if (item.kind === "added") {
-        added += 1;
-      } else if (item.kind === "modified") {
-        modified += 1;
-      } else if (item.kind === "removed") {
-        removed += 1;
-      } else {
-        other += 1;
-      }
+      addCount(c, item.kind);
     }
-    return { total: classified.length, added, modified, removed, other };
+    return { total: classified.length, ...c };
   }, [classified]);
 
   const filtered = useMemo(() => {
@@ -150,6 +350,9 @@ export function SnapshotDiffDialog({
       return true;
     });
   }, [classified, kindFilter, query]);
+
+  const treeData = useMemo(() => buildDiffTree(filtered), [filtered]);
+  const treeKey = `${kindFilter}:${query.trim()}:${counts.total}`;
 
   const kindLabel = (kind: DiffKind): string => {
     switch (kind) {
@@ -358,11 +561,7 @@ export function SnapshotDiffDialog({
                 />
               </div>
 
-              <div
-                className="restore-diff-list"
-                role="list"
-                aria-label={ui("差分一覧", "Diff list")}
-              >
+              <div className="restore-diff-tree-container">
                 {filtered.length === 0 ? (
                   <EmptyState
                     icon={false}
@@ -383,35 +582,15 @@ export function SnapshotDiffDialog({
                     </Button>
                   </EmptyState>
                 ) : (
-                  filtered.map((item, idx) => (
-                    <div
-                      key={`${item.entry.modifier}:${item.entry.path}:${idx}`}
-                      className={`restore-diff-row is-${item.kind}`}
-                      role="listitem"
-                    >
-                      <span className={`restore-diff-pill is-${item.kind}`}>
-                        <span className="restore-diff-pill-sym" aria-hidden="true">
-                          {item.entry.modifier}
-                        </span>
-                        <span>{kindLabel(item.kind)}</span>
-                      </span>
-                      <span className="restore-diff-path" title={item.entry.path}>
-                        {item.parts.dir && (
-                          <span className="restore-diff-dir">{item.parts.dir}</span>
-                        )}
-                        <span className="restore-diff-name">{item.parts.name}</span>
-                      </span>
-                      {typeof item.entry.sizeDiff === "number" && item.entry.sizeDiff !== 0 && (
-                        <span
-                          className={`restore-diff-size ${
-                            item.entry.sizeDiff > 0 ? "is-pos" : "is-neg"
-                          }`}
-                        >
-                          {formatSizeDelta(item.entry.sizeDiff)}
-                        </span>
-                      )}
-                    </div>
-                  ))
+                  <Tree
+                    key={treeKey}
+                    className="restore-diff-tree"
+                    aria-label={ui("差分ツリー", "Diff tree")}
+                    defaultExpanded={treeData.folderIds}
+                    expandOnPress
+                  >
+                    <DiffTreeBranch nodes={treeData.nodes} kindLabel={kindLabel} ui={ui} />
+                  </Tree>
                 )}
               </div>
             </>

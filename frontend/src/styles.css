@@ -14,6 +14,12 @@
   --ok: #146c35;
   --warn: #9a4406;
   --err: #c81e1e;
+  --diff-added: #16a34a;
+  --diff-added-fg: #15803d;
+  --diff-modified: #f59e0b;
+  --diff-modified-fg: #b45309;
+  --diff-removed: #ef4444;
+  --diff-removed-fg: #dc2626;
   --ui-background: var(--surface);
   --ui-foreground: var(--text);
   --ui-muted: var(--surface-alt);
@@ -67,6 +73,12 @@
   --ok: #4cc38a;
   --warn: #e5a93c;
   --err: #f87171;
+  --diff-added: #4ade80;
+  --diff-added-fg: #4ade80;
+  --diff-modified: #fbbf24;
+  --diff-modified-fg: #fbbf24;
+  --diff-removed: #f87171;
+  --diff-removed-fg: #f87171;
   --shadow-sm: none;
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.42);
   --shadow-sticky-top: 0 -4px 16px rgba(0, 0, 0, 0.42);
@@ -1197,13 +1209,13 @@ th {
   min-width: 6px;
 }
 .restore-diff-bar-seg.is-added {
-  background: var(--ok);
+  background: var(--diff-added);
 }
 .restore-diff-bar-seg.is-modified {
-  background: var(--warn);
+  background: var(--diff-modified);
 }
 .restore-diff-bar-seg.is-removed {
-  background: var(--err);
+  background: var(--diff-removed);
 }
 .restore-diff-bar-seg.is-other {
   background: var(--text-muted);
@@ -1255,34 +1267,34 @@ th {
   font-weight: 600;
 }
 .restore-diff-chip.is-added[data-active] {
-  border-color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, transparent);
-  color: var(--ok);
+  border-color: var(--diff-added);
+  background: color-mix(in srgb, var(--diff-added) 14%, transparent);
+  color: var(--diff-added-fg);
 }
 .restore-diff-chip.is-modified[data-active] {
-  border-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  border-color: var(--diff-modified);
+  background: color-mix(in srgb, var(--diff-modified) 16%, transparent);
+  color: var(--diff-modified-fg);
 }
 .restore-diff-chip.is-removed[data-active] {
-  border-color: var(--err);
-  background: color-mix(in srgb, var(--err) 12%, transparent);
-  color: var(--err);
+  border-color: var(--diff-removed);
+  background: color-mix(in srgb, var(--diff-removed) 14%, transparent);
+  color: var(--diff-removed-fg);
 }
 .restore-diff-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 .restore-diff-dot.is-added {
-  background: var(--ok);
+  background: var(--diff-added);
 }
 .restore-diff-dot.is-modified {
-  background: var(--warn);
+  background: var(--diff-modified);
 }
 .restore-diff-dot.is-removed {
-  background: var(--err);
+  background: var(--diff-removed);
 }
 .restore-diff-dot.is-other {
   background: var(--text-muted);
@@ -1298,49 +1310,97 @@ th {
   min-height: 28px;
   font-size: 12px;
 }
-.restore-diff-list {
+.restore-diff-tree-container {
   flex: 1;
-  min-height: 140px;
+  min-height: 160px;
   max-height: 44vh;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 10px;
+  padding: 6px;
   background: var(--surface);
   scrollbar-gutter: stable;
 }
-.restore-diff-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  border-left: 3px solid transparent;
+[data-slot="tree"].restore-diff-tree {
+  max-width: none;
+  width: 100%;
+  gap: 2px;
+}
+.restore-diff-tree [data-slot="tree-group"] {
+  gap: 2px;
+  margin-top: 2px;
+}
+.restore-diff-tree [data-slot="tree-label"] {
+  height: 32px;
   font-size: 13px;
-  transition: background-color 120ms var(--ease-out);
+  border-radius: 6px;
 }
-.restore-diff-row:last-child {
-  border-bottom: none;
+.restore-diff-tree-folder {
+  font-weight: 500;
+  color: var(--text);
 }
-.restore-diff-row.is-added {
-  border-left-color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 4%, transparent);
+.restore-diff-folder-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
-.restore-diff-row.is-modified {
-  border-left-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 4%, transparent);
+.restore-diff-folder-name {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-feature-settings: normal;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.restore-diff-row.is-removed {
-  border-left-color: var(--err);
-  background: color-mix(in srgb, var(--err) 4%, transparent);
+.restore-diff-folder-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
-.restore-diff-row:hover {
+.restore-diff-folder-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.restore-diff-folder-badge.is-added {
+  background: color-mix(in srgb, var(--diff-added) 18%, transparent);
+  color: var(--diff-added-fg);
+}
+.restore-diff-folder-badge.is-modified {
+  background: color-mix(in srgb, var(--diff-modified) 22%, transparent);
+  color: var(--diff-modified-fg);
+}
+.restore-diff-folder-badge.is-removed {
+  background: color-mix(in srgb, var(--diff-removed) 16%, transparent);
+  color: var(--diff-removed-fg);
+}
+.restore-diff-folder-badge.is-other {
   background: var(--surface-alt);
+  color: var(--text-secondary);
+}
+.restore-diff-tree-file.is-added {
+  background: color-mix(in srgb, var(--diff-added) 5%, transparent);
+}
+.restore-diff-tree-file.is-modified {
+  background: color-mix(in srgb, var(--diff-modified) 6%, transparent);
+}
+.restore-diff-tree-file.is-removed {
+  background: color-mix(in srgb, var(--diff-removed) 5%, transparent);
 }
 .restore-diff-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 56px;
+  min-width: 54px;
   justify-content: center;
   padding: 2px 7px;
   border-radius: 6px;
@@ -1349,16 +1409,16 @@ th {
   flex-shrink: 0;
 }
 .restore-diff-pill.is-added {
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--ok);
+  background: color-mix(in srgb, var(--diff-added) 16%, transparent);
+  color: var(--diff-added-fg);
 }
 .restore-diff-pill.is-modified {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--diff-modified) 20%, transparent);
+  color: var(--diff-modified-fg);
 }
 .restore-diff-pill.is-removed {
-  background: color-mix(in srgb, var(--err) 14%, transparent);
-  color: var(--err);
+  background: color-mix(in srgb, var(--diff-removed) 15%, transparent);
+  color: var(--diff-removed-fg);
 }
 .restore-diff-pill.is-other {
   background: var(--surface-alt);
@@ -1368,7 +1428,7 @@ th {
   font-family: var(--font-mono);
   font-weight: 700;
 }
-.restore-diff-path {
+.restore-diff-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1377,19 +1437,15 @@ th {
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-feature-settings: normal;
-}
-.restore-diff-dir {
-  color: var(--text-muted);
-}
-.restore-diff-name {
   color: var(--text);
   font-weight: 600;
 }
-.restore-diff-row.is-removed .restore-diff-name {
+.restore-diff-tree-file.is-removed .restore-diff-name {
   text-decoration: line-through;
-  color: var(--err);
+  color: var(--diff-removed-fg);
 }
 .restore-diff-size {
+  margin-left: auto;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
@@ -1398,10 +1454,10 @@ th {
   flex-shrink: 0;
 }
 .restore-diff-size.is-pos {
-  color: var(--ok);
+  color: var(--diff-added-fg);
 }
 .restore-diff-size.is-neg {
-  color: var(--err);
+  color: var(--diff-removed-fg);
 }
 .restore-diff-loading {
   display: flex;
