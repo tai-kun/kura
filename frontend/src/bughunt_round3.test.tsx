@@ -261,15 +261,12 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       fireEvent.click(screen.getByText("aaaa1111"));
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /2つの履歴の違いを見る/ }));
-    await selectOption("Compare snapshot", /bbbb2222/);
-    const diffButtons = screen.getAllByRole("button", { name: /2つの履歴の違いを見る/ });
-    const runDiffBtn = diffButtons.at(-1);
-    if (!runDiffBtn) {
-      throw new Error("Expected run diff button");
-    }
-    fireEvent.click(runDiffBtn);
+    fireEvent.click(screen.getByRole("checkbox", { name: /比較対象として選択: aaaa1111/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /比較対象として選択: bbbb2222/ }));
+    fireEvent.click(screen.getByRole("button", { name: "差分を表示する" }));
 
+    // Close the diff dialog and switch target while the stale diff request is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
     await selectOption("Restore target", /gdrive/);
 
     // Now the stale 'local' diff resolves.
@@ -277,11 +274,10 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       resolveStaleDiff?.([{ modifier: "+", path: "/stale/local-only-diff.txt" }]);
     });
 
-    // Re-load snapshots for gdrive so the diff section is mounted and verify stale diff is absent.
+    // Re-load snapshots for gdrive and verify stale diff is absent.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /過去の履歴を読み込む/ }));
     });
-    fireEvent.click(screen.getByRole("button", { name: /2つの履歴の違いを見る/ }));
     expect(screen.queryByText(/local-only-diff\.txt/)).toBeNull();
   });
 

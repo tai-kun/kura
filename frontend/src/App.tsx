@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { Button } from "@ui-sdk/react/button";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { Input } from "@ui-sdk/react/input";
 import {
@@ -61,11 +62,14 @@ import {
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { RunHistoryPanel } from "./components/RunHistoryPanel";
+import { SnapshotDiffDialog } from "./components/SnapshotDiffDialog";
 import type { DateRangeFilter } from "./components/RunHistoryPanel";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { StatusIndicator } from "./components/StatusIndicator";
 import { TargetEditor } from "./components/TargetEditor";
 import { VirtualList } from "./components/VirtualList";
+import { matchesFileFilter } from "./lib/fileFilter";
+import type { FileFilterMode } from "./lib/fileFilter";
 import { formatDateTime, formatSchedule } from "./lib/formatters";
 import { INPUT_LIMITS } from "./lib/limits";
 import {
@@ -153,14 +157,15 @@ interface RestoreState {
   targetId: string;
   snapshots: Array<SnapshotInfo>;
   selectedId: string;
-  compareId: string;
+  compareIds: Array<string>;
   files: Array<FileEntry>;
   selectedPaths: Array<string>;
+  filterMode: FileFilterMode;
   filter: string;
-  extFilter: string;
   destDir: string;
   overwrite: boolean;
   diff: Array<DiffEntry>;
+  diffOpen: boolean;
 }
 
 const EMPTY_RESTORE: RestoreState = {
@@ -168,14 +173,15 @@ const EMPTY_RESTORE: RestoreState = {
   targetId: "",
   snapshots: [],
   selectedId: "",
-  compareId: "",
+  compareIds: [],
   files: [],
   selectedPaths: [],
+  filterMode: "name",
   filter: "",
-  extFilter: "",
   destDir: "",
   overwrite: false,
   diff: [],
+  diffOpen: false,
 };
 
 export function App() {
@@ -295,6 +301,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const snapshotCacheRef = useRef<Map<string, Array<SnapshotInfo>>>(new Map());
   const fileCacheRef = useRef<Map<string, Array<FileEntry>>>(new Map());
   const reqIdRef = useRef({ snapshots: 0, files: 0, diff: 0 });
+  const snapshotScrollRef = useRef<HTMLDivElement | null>(null);
   const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
   const workspaceCleanupRef = useCallback((_node: HTMLElement | null) => {
     return () => {
@@ -451,16 +458,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   );
 
   const filteredFiles = useMemo(() => {
-    const q = restore.filter.trim().toLowerCase();
-    const ext = restore.extFilter.trim().toLowerCase().replace(/^\./, "");
-    if (!q && !ext) {
+    if (!restore.filter.trim()) {
       return restore.files;
     }
-    return restore.files.filter((f) => {
-      const p = f.path.toLowerCase();
-      return (!q || p.includes(q)) && (!ext || p.endsWith(`.${ext}`));
-    });
-  }, [restore.files, restore.filter, restore.extFilter]);
+    return restore.files.filter((f) =>
+      matchesFileFilter(f.path, restore.filterMode, restore.filter),
+    );
+  }, [restore.files, restore.filter, restore.filterMode]);
 
   const statusLabel = (st: string) => (isJa ? (STATUS_JA.get(st) ?? st) : st);
   const opLabel = (op: string) => (isJa ? (OP_JA.get(op) ?? op) : op);
@@ -1007,223 +1011,292 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
     </div>
   );
 
-  const renderRestore = () => (
-    <div className="card flex-col" style={{ marginBottom: 0 }}>
-      <div className="row card-nested guide-strip">
-        {[
-          ui("設定と保存先を選ぶ", "Choose plan & destination"),
-          ui("「過去の履歴を読み込む」を押す", "Click Load Snapshots"),
-          ui("復元したいファイルを選んで実行", "Select files and restore"),
-        ].map((label, idx) => (
-          <span key={label} style={{ display: "contents" }}>
-            {idx > 0 && <span aria-hidden="true">→</span>}
-            <span className="row-compact" style={{ gap: 6 }}>
-              <span className="guide-num">{idx + 1}</span>
-              <span>{label}</span>
+  const renderRestore = () => {
+    const compareSnapshotA = restore.snapshots.find((s) => s.id === restore.compareIds[0]);
+    const compareSnapshotB = restore.snapshots.find((s) => s.id === restore.compareIds[1]);
+
+    return (
+      <div className="card flex-col restore-card" style={{ marginBottom: 0 }}>
+        <div className="row card-nested guide-strip">
+          {[
+            ui("設定と保存先を選ぶ", "Choose plan & destination"),
+            ui("「過去の履歴を読み込む」を押す", "Click Load Snapshots"),
+            ui("復元したいファイルを選んで実行", "Select files and restore"),
+          ].map((label, idx) => (
+            <span key={label} style={{ display: "contents" }}>
+              {idx > 0 && <span aria-hidden="true">→</span>}
+              <span className="row-compact" style={{ gap: 6 }}>
+                <span className="guide-num">{idx + 1}</span>
+                <span>{label}</span>
+              </span>
             </span>
-          </span>
-        ))}
-      </div>
-      <div className="row" style={{ marginBottom: 14 }}>
-        <SelectBox
-          ariaLabel="Restore profile"
-          value={effectiveRestoreProfileId}
-          options={optimisticProfiles.map((p) => [p.id, p.name] as const)}
-          onChange={(profileId) => {
-            reqIdRef.current.snapshots += 1;
-            reqIdRef.current.files += 1;
-            reqIdRef.current.diff += 1;
-            setBusyKey("snapshots", false);
-            setBusyKey("files", false);
-            setBusyKey("diff", false);
-            const nextTargets = profileMap.get(profileId)?.targets ?? [];
-            const nextTargetId =
-              nextTargets.find((tgt) => tgt.primary)?.id ?? nextTargets[0]?.id ?? "";
-            setRestore({
-              ...EMPTY_RESTORE,
-              profileId,
-              targetId: nextTargetId,
-              destDir: restore.destDir,
-              overwrite: restore.overwrite,
-            });
-          }}
-        />
-        <SelectBox
-          ariaLabel="Restore target"
-          value={effectiveRestoreTargetId}
-          options={effectiveRestoreTargets.map(
-            (tgt) => [tgt.id, `${t(`provider.${tgt.type}.name`)} (${tgt.id})`] as const,
-          )}
-          onChange={(targetId) => {
-            reqIdRef.current.snapshots += 1;
-            reqIdRef.current.files += 1;
-            reqIdRef.current.diff += 1;
-            setBusyKey("snapshots", false);
-            setBusyKey("files", false);
-            setBusyKey("diff", false);
-            patchRestore({
-              targetId,
-              snapshots: [],
-              selectedId: "",
-              compareId: "",
-              files: [],
-              selectedPaths: [],
-              diff: [],
-            });
-          }}
-        />
-        <Button
-          data-variant="solid"
-          disabled={!effectiveRestoreProfileId || !effectiveRestoreTargetId || busy.snapshots}
-          onClick={() =>
-            effectiveRestoreProfileId &&
-            effectiveRestoreTargetId &&
-            void loadWithSwr(
-              "snapshots",
-              snapshotCacheRef.current,
-              `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}`,
-              () =>
-                kuraApi.restore.listSnapshots(effectiveRestoreProfileId, effectiveRestoreTargetId),
-              (snapshots) => patchRestore({ snapshots }),
-            )
-          }
-        >
-          <RestoreIcon />
-          {busy.snapshots ? ui("読み込み中…", "Loading…") : t("restore.select_snapshot")}
-        </Button>
-        {store.health?.fuse.supported && (
+          ))}
+        </div>
+        <div className="row restore-toolbar">
+          <SelectBox
+            ariaLabel="Restore profile"
+            value={effectiveRestoreProfileId}
+            options={optimisticProfiles.map((p) => [p.id, p.name] as const)}
+            onChange={(profileId) => {
+              reqIdRef.current.snapshots += 1;
+              reqIdRef.current.files += 1;
+              reqIdRef.current.diff += 1;
+              setBusyKey("snapshots", false);
+              setBusyKey("files", false);
+              setBusyKey("diff", false);
+              const nextTargets = profileMap.get(profileId)?.targets ?? [];
+              const nextTargetId =
+                nextTargets.find((tgt) => tgt.primary)?.id ?? nextTargets[0]?.id ?? "";
+              setRestore({
+                ...EMPTY_RESTORE,
+                profileId,
+                targetId: nextTargetId,
+                destDir: restore.destDir,
+                overwrite: restore.overwrite,
+              });
+            }}
+          />
+          <SelectBox
+            ariaLabel="Restore target"
+            value={effectiveRestoreTargetId}
+            options={effectiveRestoreTargets.map(
+              (tgt) => [tgt.id, `${t(`provider.${tgt.type}.name`)} (${tgt.id})`] as const,
+            )}
+            onChange={(targetId) => {
+              reqIdRef.current.snapshots += 1;
+              reqIdRef.current.files += 1;
+              reqIdRef.current.diff += 1;
+              setBusyKey("snapshots", false);
+              setBusyKey("files", false);
+              setBusyKey("diff", false);
+              patchRestore({
+                targetId,
+                snapshots: [],
+                selectedId: "",
+                compareIds: [],
+                files: [],
+                selectedPaths: [],
+                diff: [],
+                diffOpen: false,
+              });
+            }}
+          />
           <Button
-            disabled={
-              !store.health.fuse.available ||
-              !effectiveRestoreProfileId ||
-              !effectiveRestoreTargetId ||
-              busy.mount
-            }
+            data-variant="solid"
+            disabled={!effectiveRestoreProfileId || !effectiveRestoreTargetId || busy.snapshots}
             onClick={() =>
-              runBusy("mount", async () => {
-                const m = await kuraApi.restore.mount(
-                  effectiveRestoreProfileId,
-                  effectiveRestoreTargetId,
-                );
-                pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
-                setStoreMounts(await kuraApi.restore.listMounts());
-              })
+              effectiveRestoreProfileId &&
+              effectiveRestoreTargetId &&
+              void loadWithSwr(
+                "snapshots",
+                snapshotCacheRef.current,
+                `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}`,
+                () =>
+                  kuraApi.restore.listSnapshots(
+                    effectiveRestoreProfileId,
+                    effectiveRestoreTargetId,
+                  ),
+                (snapshots) => {
+                  const idSet = new Set(snapshots.map((s) => s.id));
+                  setRestore((prev) => ({
+                    ...prev,
+                    snapshots,
+                    compareIds: prev.compareIds.filter((id) => idSet.has(id)),
+                  }));
+                },
+              )
             }
           >
-            {busy.mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
+            <RestoreIcon />
+            {busy.snapshots ? ui("読み込み中…", "Loading…") : t("restore.select_snapshot")}
           </Button>
-        )}
-      </div>
+          {store.health?.fuse.supported && (
+            <Button
+              className="restore-mount-btn"
+              disabled={
+                !store.health.fuse.available ||
+                !effectiveRestoreProfileId ||
+                !effectiveRestoreTargetId ||
+                busy.mount
+              }
+              onClick={() =>
+                runBusy("mount", async () => {
+                  const m = await kuraApi.restore.mount(
+                    effectiveRestoreProfileId,
+                    effectiveRestoreTargetId,
+                  );
+                  pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
+                  setStoreMounts(await kuraApi.restore.listMounts());
+                })
+              }
+            >
+              {busy.mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
+            </Button>
+          )}
+        </div>
 
-      <div className="scroll-y" style={{ paddingRight: 2 }}>
-        {busy.snapshots && restore.snapshots.length === 0 ? (
-          <SkeletonLines title />
-        ) : restore.snapshots.length === 0 ? (
-          <EmptyState
-            title={ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}
-            description={ui(
-              "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
-              "Choose your backup plan and destination above, then click Load Snapshots.",
-            )}
-          />
-        ) : (
-          <div className="grid-2">
-            <div className={`stack${busy.snapshots ? " is-refreshing" : ""}`}>
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{ui("履歴ID", "ID")}</th>
-                      <th>{ui("日時", "Time")}</th>
-                      <th>{ui("パソコン名", "Host")}</th>
-                      <th>{ui("容量", "Size")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {restore.snapshots.map((s) => (
-                      <tr
-                        key={s.id}
-                        className="snapshot-row"
-                        tabIndex={0}
-                        aria-selected={restore.selectedId === s.id}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            e.currentTarget.click();
-                          }
-                        }}
-                        onClick={() => {
-                          patchRestore(
-                            restore.selectedId === s.id
-                              ? { selectedId: s.id }
-                              : { selectedId: s.id, selectedPaths: [] },
-                          );
-                          void loadWithSwr(
-                            "files",
-                            fileCacheRef.current,
-                            `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}:${s.id}`,
-                            () =>
-                              kuraApi.restore.listFiles(
-                                effectiveRestoreProfileId,
-                                effectiveRestoreTargetId,
-                                s.id,
-                              ),
-                            (files) => patchRestore({ files }),
-                          );
-                        }}
-                      >
-                        <td>
-                          <code>{s.shortId}</code>
-                        </td>
-                        <td>{formatDateTime(s.time, store.lang)}</td>
-                        <td>{s.hostname}</td>
-                        <td>{formatBytes(s.size ?? 0)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <DisclosureSection
-                label={t("restore.diff")}
-                badge={
-                  restore.diff.length > 0 && <span className="badge">{restore.diff.length}</span>
-                }
+        <div className="restore-body">
+          {busy.snapshots && restore.snapshots.length === 0 ? (
+            <SkeletonLines title />
+          ) : restore.snapshots.length === 0 ? (
+            <EmptyState
+              title={ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}
+              description={ui(
+                "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
+                "Choose your backup plan and destination above, then click Load Snapshots.",
+              )}
+            />
+          ) : (
+            <div className="restore-split">
+              <div
+                className={`restore-pane restore-snapshot-pane${busy.snapshots ? " is-refreshing" : ""}`}
               >
-                <div className="stack" style={{ marginTop: 8 }}>
-                  <div className="row">
-                    <SelectBox
-                      ariaLabel="Compare snapshot"
-                      value={restore.compareId}
-                      options={[
-                        ["", ui("比較する履歴を選択", "Select snapshot to compare")],
-                        ...restore.snapshots.map(
-                          (s) =>
-                            [s.id, `${s.shortId} (${formatDateTime(s.time, store.lang)})`] as const,
-                        ),
-                      ]}
-                      onChange={(compareId) => patchRestore({ compareId })}
-                    />
+                <div ref={snapshotScrollRef} className="restore-snapshot-scroll">
+                  <table className="restore-snapshot-table">
+                    <thead>
+                      <tr>
+                        <th className="snapshot-check-col">
+                          <span className="sr-only">{ui("比較選択", "Compare")}</span>
+                        </th>
+                        <th>{ui("履歴ID", "ID")}</th>
+                        <th>{ui("日時", "Time")}</th>
+                        <th>{ui("パソコン名", "Host")}</th>
+                        <th>{ui("容量", "Size")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {restore.snapshots.map((s, rowIdx) => {
+                        const compareIdx = restore.compareIds.indexOf(s.id);
+                        const isCompared = compareIdx !== -1;
+                        const compareDisabled = !isCompared && restore.compareIds.length >= 2;
+                        return (
+                          <tr
+                            key={s.id}
+                            className="snapshot-row"
+                            tabIndex={0}
+                            aria-selected={restore.selectedId === s.id}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                e.currentTarget.click();
+                              }
+                            }}
+                            onClick={() => {
+                              patchRestore(
+                                restore.selectedId === s.id
+                                  ? { selectedId: s.id }
+                                  : { selectedId: s.id, selectedPaths: [] },
+                              );
+                              void loadWithSwr(
+                                "files",
+                                fileCacheRef.current,
+                                `${effectiveRestoreProfileId}:${effectiveRestoreTargetId}:${s.id}`,
+                                () =>
+                                  kuraApi.restore.listFiles(
+                                    effectiveRestoreProfileId,
+                                    effectiveRestoreTargetId,
+                                    s.id,
+                                  ),
+                                (files) => patchRestore({ files }),
+                              );
+                            }}
+                          >
+                            <td
+                              className="snapshot-check-cell"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              <Checkbox
+                                className="compare-checkbox"
+                                aria-label={ui(
+                                  `比較対象として選択: ${s.shortId}`,
+                                  `Select for comparison: ${s.shortId}`,
+                                )}
+                                checked={isCompared}
+                                disabled={compareDisabled}
+                                onCheckedChange={(nextChecked) => {
+                                  const checked = nextChecked === true;
+                                  const prevLen = restore.compareIds.length;
+                                  const nextCompareIds = checked
+                                    ? prevLen < 2 && !restore.compareIds.includes(s.id)
+                                      ? [...restore.compareIds, s.id]
+                                      : restore.compareIds
+                                    : restore.compareIds.filter((id) => id !== s.id);
+                                  patchRestore({ compareIds: nextCompareIds });
+                                  if (
+                                    prevLen === 0 &&
+                                    nextCompareIds.length > 0 &&
+                                    rowIdx === restore.snapshots.length - 1
+                                  ) {
+                                    requestAnimationFrame(() => {
+                                      const el = snapshotScrollRef.current;
+                                      if (el) {
+                                        el.scrollTop = el.scrollHeight;
+                                      }
+                                    });
+                                  }
+                                }}
+                              >
+                                <CheckboxIndicator>
+                                  <span className="compare-check-num">
+                                    {isCompared ? compareIdx + 1 : ""}
+                                  </span>
+                                </CheckboxIndicator>
+                              </Checkbox>
+                            </td>
+                            <td>
+                              <code>{s.shortId}</code>
+                            </td>
+                            <td>{formatDateTime(s.time, store.lang)}</td>
+                            <td>{s.hostname}</td>
+                            <td>{formatBytes(s.size ?? 0)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {restore.compareIds.length > 0 && (
+                  <div
+                    className="restore-compare-footer"
+                    role="region"
+                    aria-label={ui("履歴比較", "Snapshot comparison")}
+                  >
+                    <span className="restore-compare-count">
+                      {ui(
+                        `2件中${restore.compareIds.length}件選択`,
+                        `${restore.compareIds.length} of 2 selected`,
+                      )}
+                    </span>
                     <Button
-                      disabled={!restore.selectedId || !restore.compareId || busy.diff}
+                      data-variant="solid"
+                      className="btn-compact"
+                      disabled={restore.compareIds.length !== 2 || busy.diff}
                       onClick={() => {
+                        const [firstId, secondId] = restore.compareIds;
+                        if (!firstId || !secondId) {
+                          return;
+                        }
                         const reqId = ++reqIdRef.current.diff;
                         setBusyKey("diff", true);
+                        patchRestore({ diff: [], diffOpen: true });
                         void (async () => {
                           try {
                             const diff = await kuraApi.restore.diff(
                               effectiveRestoreProfileId,
                               effectiveRestoreTargetId,
-                              restore.compareId,
-                              restore.selectedId,
+                              firstId,
+                              secondId,
                             );
                             if (reqIdRef.current.diff !== reqId) {
                               return;
                             }
-                            patchRestore({ diff });
+                            patchRestore({ diff: Array.isArray(diff) ? diff : [] });
                           } catch (error) {
                             if (reqIdRef.current.diff === reqId) {
                               pushActionError(error);
+                              patchRestore({ diffOpen: false });
                             }
                           } finally {
                             if (reqIdRef.current.diff === reqId) {
@@ -1233,155 +1306,186 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                         })();
                       }}
                     >
-                      {busy.diff ? ui("比較中…", "Comparing…") : t("restore.diff")}
+                      {busy.diff ? ui("比較中…", "Comparing…") : ui("差分を表示する", "Show diff")}
                     </Button>
                   </div>
-                  {restore.diff.length > 0 && (
-                    <div className="card-nested pre-box" style={{ maxHeight: 180 }}>
-                      {restore.diff.map((d) => `${d.modifier}  ${d.path}`).join("\n")}
-                    </div>
-                  )}
-                </div>
-              </DisclosureSection>
-            </div>
+                )}
+              </div>
 
-            <div className={`stack${busy.files ? " is-refreshing" : ""}`}>
-              <Input
-                aria-label={ui("ファイル名で絞り込み", "Filter files")}
-                maxLength={INPUT_LIMITS.patternMaxLen}
-                placeholder={ui("ファイル名で絞り込み", "Filter files")}
-                value={restore.filter}
-                onChange={(e) => patchRestore({ filter: e.target.value })}
-              />
-              <DisclosureSection
-                label={ui("拡張子フィルタ", "Extension filter")}
-                badge={restore.extFilter && <span className="badge ok">.{restore.extFilter}</span>}
+              <div
+                className={`restore-pane restore-files-pane${busy.files ? " is-refreshing" : ""}`}
               >
-                <div style={{ marginTop: 8 }}>
+                <div className="restore-filter-bar">
+                  <SelectBox
+                    ariaLabel={ui("絞り込み方法", "Filter mode")}
+                    value={restore.filterMode}
+                    options={[
+                      ["name", ui("ファイル名", "File name")],
+                      ["ext", ui("拡張子", "Extension")],
+                      ["glob", ui("globパターン", "Glob pattern")],
+                    ]}
+                    onChange={(mode) => {
+                      if (mode === "name" || mode === "ext" || mode === "glob") {
+                        patchRestore({ filterMode: mode });
+                      }
+                    }}
+                  />
                   <Input
-                    aria-label={ui("拡張子で絞り込み", "Filter by extension")}
-                    maxLength={24}
-                    placeholder={ui("例：pdf, jpg, md", "e.g. pdf, jpg, md")}
-                    value={restore.extFilter}
-                    onChange={(e) => patchRestore({ extFilter: e.target.value })}
+                    className="restore-filter-input"
+                    aria-label={
+                      restore.filterMode === "ext"
+                        ? ui("拡張子で絞り込み", "Filter by extension")
+                        : restore.filterMode === "glob"
+                          ? ui("globパターンで絞り込み", "Filter by glob pattern")
+                          : ui("ファイル名で絞り込み", "Filter by file name")
+                    }
+                    maxLength={INPUT_LIMITS.patternMaxLen}
+                    placeholder={
+                      restore.filterMode === "ext"
+                        ? ui("例：pdf, jpg, md", "e.g. pdf, jpg, md")
+                        : restore.filterMode === "glob"
+                          ? ui("例：**/*.md, ~/Documents/*.pdf", "e.g. **/*.md, ~/Documents/*.pdf")
+                          : ui("ファイル名で絞り込み", "Filter by file name")
+                    }
+                    value={restore.filter}
+                    onChange={(e) => patchRestore({ filter: e.target.value })}
                   />
                 </div>
-              </DisclosureSection>
 
-              {busy.files && restore.files.length === 0 ? (
-                <SkeletonLines />
-              ) : filteredFiles.length === 0 ? (
-                <EmptyState
-                  icon={false}
-                  compact
-                  description={ui("表示するファイルがありません", "No files to display")}
-                >
-                  {(restore.filter || restore.extFilter) && (
-                    <Button onClick={() => patchRestore({ filter: "", extFilter: "" })}>
-                      {ui("絞り込みを解除", "Clear filter")}
-                    </Button>
+                <div className="restore-files-area">
+                  {busy.files && restore.files.length === 0 ? (
+                    <SkeletonLines />
+                  ) : filteredFiles.length === 0 ? (
+                    <EmptyState
+                      icon={false}
+                      compact
+                      description={ui("表示するファイルがありません", "No files to display")}
+                    >
+                      {restore.filter.trim() && (
+                        <Button onClick={() => patchRestore({ filter: "" })}>
+                          {ui("絞り込みを解除", "Clear filter")}
+                        </Button>
+                      )}
+                    </EmptyState>
+                  ) : (
+                    <VirtualList
+                      fillHeight
+                      items={filteredFiles}
+                      itemHeight={32}
+                      viewportHeight={224}
+                      ariaLabel="Snapshot files"
+                      getKey={(f) => f.path}
+                      renderItem={(f) => (
+                        <CheckRow
+                          style={{ width: "100%", minWidth: 0, flexWrap: "nowrap" }}
+                          checked={selectedPathSet.has(f.path)}
+                          onChange={(checked) =>
+                            patchRestore({
+                              selectedPaths: checked
+                                ? [...restore.selectedPaths, f.path]
+                                : restore.selectedPaths.filter((x) => x !== f.path),
+                            })
+                          }
+                        >
+                          <span className="truncate-text" title={f.path}>
+                            {f.path} ({formatBytes(f.size)})
+                          </span>
+                        </CheckRow>
+                      )}
+                    />
                   )}
-                </EmptyState>
-              ) : (
-                <VirtualList
-                  items={filteredFiles}
-                  itemHeight={32}
-                  viewportHeight={224}
-                  ariaLabel="Snapshot files"
-                  getKey={(f) => f.path}
-                  renderItem={(f) => (
-                    <CheckRow
-                      style={{ width: "100%", minWidth: 0, flexWrap: "nowrap" }}
-                      checked={selectedPathSet.has(f.path)}
-                      onChange={(checked) =>
-                        patchRestore({
-                          selectedPaths: checked
-                            ? [...restore.selectedPaths, f.path]
-                            : restore.selectedPaths.filter((x) => x !== f.path),
-                        })
+                </div>
+
+                <div className="restore-controls">
+                  <LabeledField
+                    label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
+                    help={{
+                      buttonLabel: ui("復元先フォルダーのヘルプ", "Help for restore folder"),
+                      title: ui("安全な別フォルダーへの復元", "Restoring to a separate folder"),
+                      body: ui(
+                        "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
+                        "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
+                      ),
+                      example: "~/kura-restore",
+                    }}
+                  >
+                    <Input
+                      disabled={restore.overwrite}
+                      value={restore.destDir}
+                      onChange={(e) => patchRestore({ destDir: e.target.value })}
+                      placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
+                    />
+                  </LabeledField>
+
+                  <DisclosureSection
+                    label={ui("高度な復元オプション", "Advanced restore options")}
+                    badge={restore.overwrite && <span className="badge warn">ON</span>}
+                  >
+                    <div className="row-compact" style={{ marginTop: 8 }}>
+                      <CheckRow
+                        checked={restore.overwrite}
+                        onChange={(overwrite) => patchRestore({ overwrite })}
+                      >
+                        <span>{t("restore.overwrite")}</span>
+                      </CheckRow>
+                      <FieldHelp
+                        buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
+                        title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
+                        body={ui(
+                          "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。実行前に確認画面が出ます。",
+                          "When checked, files are restored directly to their original paths after a confirmation prompt.",
+                        )}
+                      />
+                    </div>
+                  </DisclosureSection>
+
+                  <div className="restore-action-row">
+                    <Button
+                      data-variant="solid"
+                      className={restore.overwrite ? "btn-danger-solid" : undefined}
+                      disabled={
+                        busy.restore ||
+                        !restore.selectedId ||
+                        (!restore.overwrite && restore.destDir.trim().length === 0)
+                      }
+                      onClick={() =>
+                        restore.overwrite
+                          ? setConfirmSpec({
+                              title: t("restore.overwrite"),
+                              description: t("restore.overwrite_confirm"),
+                              confirmLabel: t("restore.overwrite"),
+                              onConfirm: () => void executeRestore(),
+                            })
+                          : void executeRestore()
                       }
                     >
-                      <span className="truncate-text" title={f.path}>
-                        {f.path} ({formatBytes(f.size)})
-                      </span>
-                    </CheckRow>
-                  )}
-                />
-              )}
-
-              <LabeledField
-                label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
-                help={{
-                  buttonLabel: ui("復元先フォルダーのヘルプ", "Help for restore folder"),
-                  title: ui("安全な別フォルダーへの復元", "Restoring to a separate folder"),
-                  body: ui(
-                    "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
-                    "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
-                  ),
-                  example: "~/kura-restore",
-                }}
-              >
-                <Input
-                  disabled={restore.overwrite}
-                  value={restore.destDir}
-                  onChange={(e) => patchRestore({ destDir: e.target.value })}
-                  placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
-                />
-              </LabeledField>
-
-              <DisclosureSection
-                label={ui("高度な復元オプション", "Advanced restore options")}
-                badge={restore.overwrite && <span className="badge warn">ON</span>}
-              >
-                <div className="row-compact" style={{ marginTop: 8 }}>
-                  <CheckRow
-                    checked={restore.overwrite}
-                    onChange={(overwrite) => patchRestore({ overwrite })}
-                  >
-                    <span>{t("restore.overwrite")}</span>
-                  </CheckRow>
-                  <FieldHelp
-                    buttonLabel={ui("上書き復元のヘルプ", "Help for overwrite restore")}
-                    title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
-                    body={ui(
-                      "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。実行前に確認画面が出ます。",
-                      "When checked, files are restored directly to their original paths after a confirmation prompt.",
-                    )}
-                  />
+                      {busy.restore
+                        ? ui("復元中…", "Restoring…")
+                        : restore.overwrite
+                          ? t("restore.overwrite")
+                          : t("restore.to_folder")}
+                    </Button>
+                  </div>
                 </div>
-              </DisclosureSection>
-
-              <Button
-                data-variant="solid"
-                className={restore.overwrite ? "btn-danger-solid" : undefined}
-                disabled={
-                  busy.restore ||
-                  !restore.selectedId ||
-                  (!restore.overwrite && restore.destDir.trim().length === 0)
-                }
-                onClick={() =>
-                  restore.overwrite
-                    ? setConfirmSpec({
-                        title: t("restore.overwrite"),
-                        description: t("restore.overwrite_confirm"),
-                        confirmLabel: t("restore.overwrite"),
-                        onConfirm: () => void executeRestore(),
-                      })
-                    : void executeRestore()
-                }
-              >
-                {busy.restore
-                  ? ui("復元中…", "Restoring…")
-                  : restore.overwrite
-                    ? t("restore.overwrite")
-                    : t("restore.to_folder")}
-              </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+
+        <SnapshotDiffDialog
+          key={`${restore.compareIds.join(":")}#${restore.diffOpen ? "open" : "closed"}`}
+          open={restore.diffOpen}
+          onOpenChange={(diffOpen) => patchRestore({ diffOpen })}
+          title={t("restore.diff")}
+          snapshotA={compareSnapshotA}
+          snapshotB={compareSnapshotB}
+          entries={restore.diff}
+          loading={Boolean(busy.diff)}
+          lang={store.lang}
+        />
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderProfiles = () => {
     const primaryTarget = activeProfile?.targets.find((tgt) => tgt.primary);

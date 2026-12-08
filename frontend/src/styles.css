@@ -14,6 +14,12 @@
   --ok: #146c35;
   --warn: #9a4406;
   --err: #c81e1e;
+  --diff-added: #16a34a;
+  --diff-added-fg: #15803d;
+  --diff-modified: #f59e0b;
+  --diff-modified-fg: #b45309;
+  --diff-removed: #ef4444;
+  --diff-removed-fg: #dc2626;
   --ui-background: var(--surface);
   --ui-foreground: var(--text);
   --ui-muted: var(--surface-alt);
@@ -67,6 +73,12 @@
   --ok: #4cc38a;
   --warn: #e5a93c;
   --err: #f87171;
+  --diff-added: #4ade80;
+  --diff-added-fg: #4ade80;
+  --diff-modified: #fbbf24;
+  --diff-modified-fg: #fbbf24;
+  --diff-removed: #f87171;
+  --diff-removed-fg: #f87171;
   --shadow-sm: none;
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.42);
   --shadow-sticky-top: 0 -4px 16px rgba(0, 0, 0, 0.42);
@@ -968,6 +980,517 @@ th {
 }
 .snapshot-row[aria-selected="true"] td {
   color: var(--text);
+}
+
+.restore-toolbar {
+  margin-bottom: 14px;
+  flex-shrink: 0;
+}
+.restore-mount-btn {
+  margin-left: auto;
+}
+.restore-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.restore-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  overflow: hidden;
+}
+.restore-pane {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.restore-snapshot-pane {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.restore-snapshot-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.restore-snapshot-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border-strong);
+}
+.snapshot-check-col,
+.snapshot-check-cell {
+  width: 36px;
+  padding-right: 0;
+  text-align: center;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.compare-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+.compare-checkbox [data-slot="checkbox-indicator"]::before {
+  display: none;
+  content: none;
+}
+.compare-check-num {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.restore-compare-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.restore-compare-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.restore-files-pane {
+  gap: 12px;
+}
+.restore-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.restore-filter-bar [data-slot="select"] {
+  flex-shrink: 0;
+}
+.restore-filter-input {
+  flex: 1;
+  min-width: 0;
+}
+.restore-files-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px 8px;
+  background: var(--surface);
+}
+.restore-files-area .empty-state {
+  flex: 1;
+  justify-content: center;
+}
+.restore-controls {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.restore-action-row {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+[data-slot="dialog-content"].restore-diff-dialog {
+  width: min(760px, calc(100vw - 48px));
+  height: calc(100vh - 64px);
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+}
+.restore-diff-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  flex: 1;
+}
+.restore-diff-header {
+  flex-shrink: 0;
+}
+.restore-diff-total-badge {
+  font-variant-numeric: tabular-nums;
+}
+.restore-diff-compare-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.restore-diff-snap-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  min-width: 0;
+}
+.restore-diff-num-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--ui-primary);
+  color: var(--ui-primary-foreground);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.restore-diff-snap-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.restore-diff-snap-size {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.restore-diff-snap-time {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.restore-diff-arrow {
+  color: var(--text-muted);
+  font-size: 16px;
+  font-weight: 600;
+}
+.restore-diff-stat-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--surface-alt);
+  flex-shrink: 0;
+}
+.restore-diff-bar-seg {
+  min-width: 6px;
+}
+.restore-diff-bar-seg.is-added {
+  background: var(--diff-added);
+}
+.restore-diff-bar-seg.is-modified {
+  background: var(--diff-modified);
+}
+.restore-diff-bar-seg.is-removed {
+  background: var(--diff-removed);
+}
+.restore-diff-bar-seg.is-other {
+  background: var(--text-muted);
+}
+.restore-diff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  flex-shrink: 0;
+}
+.restore-diff-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.restore-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+.restore-diff-chip:hover:not(:disabled) {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+.restore-diff-chip:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.restore-diff-chip[data-active] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.restore-diff-chip.is-added[data-active] {
+  border-color: var(--diff-added);
+  background: color-mix(in srgb, var(--diff-added) 14%, transparent);
+  color: var(--diff-added-fg);
+}
+.restore-diff-chip.is-modified[data-active] {
+  border-color: var(--diff-modified);
+  background: color-mix(in srgb, var(--diff-modified) 16%, transparent);
+  color: var(--diff-modified-fg);
+}
+.restore-diff-chip.is-removed[data-active] {
+  border-color: var(--diff-removed);
+  background: color-mix(in srgb, var(--diff-removed) 14%, transparent);
+  color: var(--diff-removed-fg);
+}
+.restore-diff-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.restore-diff-dot.is-added {
+  background: var(--diff-added);
+}
+.restore-diff-dot.is-modified {
+  background: var(--diff-modified);
+}
+.restore-diff-dot.is-removed {
+  background: var(--diff-removed);
+}
+.restore-diff-dot.is-other {
+  background: var(--text-muted);
+}
+.restore-diff-chip-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.restore-diff-search {
+  width: 210px;
+  max-width: 100%;
+  height: 28px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.restore-diff-tree-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px;
+  background: var(--surface);
+  scrollbar-gutter: stable;
+}
+[data-slot="tree"].restore-diff-tree {
+  --diff-gutter: 50px;
+  position: relative;
+  max-width: none;
+  width: 100%;
+}
+[data-slot="tree"].restore-diff-tree[data-lang="en"] {
+  --diff-gutter: 70px;
+}
+.restore-diff-tree [data-slot="tree-item"] {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 26px;
+}
+.restore-diff-tree [data-slot="tree-label"] {
+  position: relative;
+  height: 26px;
+  font-size: 12.5px;
+  border-radius: 5px;
+  padding-inline: calc(var(--diff-gutter) + 6px + var(--ui-tree-indent)) 8px;
+}
+.restore-diff-tree [data-slot="tree-label"]:not([data-branch]) {
+  padding-inline-start: calc(var(--diff-gutter) + 22px + var(--ui-tree-indent));
+}
+.restore-diff-tree-folder {
+  font-weight: 500;
+  color: var(--text);
+}
+.restore-diff-folder-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.restore-diff-folder-name {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-feature-settings: normal;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.restore-diff-folder-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.restore-diff-folder-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.restore-diff-folder-badge.is-added {
+  background: color-mix(in srgb, var(--diff-added) 18%, transparent);
+  color: var(--diff-added-fg);
+}
+.restore-diff-folder-badge.is-modified {
+  background: color-mix(in srgb, var(--diff-modified) 22%, transparent);
+  color: var(--diff-modified-fg);
+}
+.restore-diff-folder-badge.is-removed {
+  background: color-mix(in srgb, var(--diff-removed) 16%, transparent);
+  color: var(--diff-removed-fg);
+}
+.restore-diff-folder-badge.is-other {
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+}
+.restore-diff-tree-file.is-added {
+  background: color-mix(in srgb, var(--diff-added) 5%, transparent);
+}
+.restore-diff-tree-file.is-modified {
+  background: color-mix(in srgb, var(--diff-modified) 6%, transparent);
+}
+.restore-diff-tree-file.is-removed {
+  background: color-mix(in srgb, var(--diff-removed) 5%, transparent);
+}
+.restore-diff-pill {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--diff-gutter) - 12px);
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  box-sizing: border-box;
+}
+.restore-diff-pill.is-added {
+  background: color-mix(in srgb, var(--diff-added) 16%, transparent);
+  color: var(--diff-added-fg);
+}
+.restore-diff-pill.is-modified {
+  background: color-mix(in srgb, var(--diff-modified) 20%, transparent);
+  color: var(--diff-modified-fg);
+}
+.restore-diff-pill.is-removed {
+  background: color-mix(in srgb, var(--diff-removed) 15%, transparent);
+  color: var(--diff-removed-fg);
+}
+.restore-diff-pill.is-other {
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+}
+.restore-diff-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-feature-settings: normal;
+  color: var(--text);
+  font-weight: 400;
+}
+.restore-diff-tree-file.is-removed .restore-diff-name {
+  text-decoration: line-through;
+  color: var(--diff-removed-fg);
+}
+.restore-diff-size {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.restore-diff-size.is-pos {
+  color: var(--diff-added-fg);
+}
+.restore-diff-size.is-neg {
+  color: var(--diff-removed-fg);
+}
+.restore-diff-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 4px;
+}
+.restore-diff-footer {
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+.restore-diff-footer-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 820px) {
+  .restore-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 1fr) minmax(220px, 1.4fr);
+  }
 }
 
 .history-header-wrap,
