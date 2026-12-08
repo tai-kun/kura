@@ -1322,18 +1322,27 @@ th {
   scrollbar-gutter: stable;
 }
 [data-slot="tree"].restore-diff-tree {
+  --diff-gutter: 50px;
   max-width: none;
   width: 100%;
-  gap: 2px;
+  gap: 1px;
+}
+[data-slot="tree"].restore-diff-tree[data-lang="en"] {
+  --diff-gutter: 70px;
 }
 .restore-diff-tree [data-slot="tree-group"] {
-  gap: 2px;
-  margin-top: 2px;
+  gap: 1px;
+  margin-top: 1px;
 }
 .restore-diff-tree [data-slot="tree-label"] {
-  height: 32px;
-  font-size: 13px;
-  border-radius: 6px;
+  position: relative;
+  height: 26px;
+  font-size: 12.5px;
+  border-radius: 5px;
+  padding-inline: calc(var(--diff-gutter) + 6px + var(--ui-tree-indent)) 8px;
+}
+.restore-diff-tree [data-slot="tree-label"]:not([data-branch]) {
+  padding-inline-start: calc(var(--diff-gutter) + 22px + var(--ui-tree-indent));
 }
 .restore-diff-tree-folder {
   font-weight: 500;
@@ -1362,9 +1371,9 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
@@ -1397,16 +1406,21 @@ th {
   background: color-mix(in srgb, var(--diff-removed) 5%, transparent);
 }
 .restore-diff-pill {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-width: 54px;
   justify-content: center;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
+  width: calc(var(--diff-gutter) - 12px);
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10.5px;
   font-weight: 600;
-  flex-shrink: 0;
+  line-height: 1;
+  box-sizing: border-box;
 }
 .restore-diff-pill.is-added {
   background: color-mix(in srgb, var(--diff-added) 16%, transparent);
@@ -1424,10 +1438,6 @@ th {
   background: var(--surface-alt);
   color: var(--text-secondary);
 }
-.restore-diff-pill-sym {
-  font-family: var(--font-mono);
-  font-weight: 700;
-}
 .restore-diff-name {
   flex: 1;
   min-width: 0;
@@ -1438,7 +1448,7 @@ th {
   font-size: 12.5px;
   font-feature-settings: normal;
   color: var(--text);
-  font-weight: 600;
+  font-weight: 400;
 }
 .restore-diff-tree-file.is-removed .restore-diff-name {
   text-decoration: line-through;

@@ -264,12 +264,7 @@ function DiffTreeBranch({
               className={`restore-diff-tree-file is-${node.kind}`}
               title={node.entry.path}
             >
-              <span className={`restore-diff-pill is-${node.kind}`}>
-                <span className="restore-diff-pill-sym" aria-hidden="true">
-                  {node.entry.modifier}
-                </span>
-                <span>{kindLabel(node.kind)}</span>
-              </span>
+              <span className={`restore-diff-pill is-${node.kind}`}>{kindLabel(node.kind)}</span>
               <span className="restore-diff-name">{node.name}</span>
               {typeof node.entry.sizeDiff === "number" && node.entry.sizeDiff !== 0 && (
                 <span
@@ -585,6 +580,7 @@ export function SnapshotDiffDialog({
                   <Tree
                     key={treeKey}
                     className="restore-diff-tree"
+                    data-lang={lang}
                     aria-label={ui("差分ツリー", "Diff tree")}
                     defaultExpanded={treeData.folderIds}
                     expandOnPress
