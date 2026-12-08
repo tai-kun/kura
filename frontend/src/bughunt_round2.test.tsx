@@ -24,12 +24,21 @@ async function renderApp(): Promise<void> {
   });
 }
 
-async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Promise<void> {
+async function selectOption(
+  ariaLabel: string,
+  optionLabel: string | RegExp,
+  index = 0,
+): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByRole("combobox", { name: ariaLabel }));
   });
   await act(async () => {
-    fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+    const options = screen.getAllByRole("option", { name: optionLabel });
+    const target = options[index];
+    if (!target) {
+      throw new Error(`Option not found at index ${index}`);
+    }
+    fireEvent.click(target);
   });
 }
 
@@ -63,6 +72,13 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
 
   it("clears loaded snapshots and file selection when switching Restore target", async () => {
     const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const usb = {
+      ...prof.targets[0],
+      id: "local-usb",
+      primary: false,
+      options: { repo_path: "/mnt/usb/work" },
+    };
+    prof.targets.push(usb);
     vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
     vi.spyOn(kuraApi.restore, "listSnapshots").mockResolvedValue([
       {
@@ -100,7 +116,7 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     });
     expect(screen.getByText(/report\.pdf/)).toBeTruthy();
 
-    await selectOption("Restore target", "Google ドライブ");
+    await selectOption("Restore target", "パソコン・外付けドライブ", 1);
 
     expect(screen.queryByText("aaaa1111")).toBeNull();
     expect(screen.queryByText(/report\.pdf/)).toBeNull();
@@ -132,6 +148,15 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
 
   it("syncs secondary TargetEditor textareas after disabling selection inheritance", async () => {
     const prof = createDefaultProfile("work", "仕事用", ["~/Docs", "~/Projects"], "~/Backups/work");
+    const usb = {
+      ...prof.targets[0],
+      id: "local-usb",
+      primary: false,
+      inheritSelection: true,
+      inheritRetention: true,
+      options: { repo_path: "/mnt/usb/work" },
+    };
+    prof.targets = [prof.targets[0], usb];
     vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
     vi.spyOn(kuraApi.profile, "save").mockImplementation(async (p) => p);
 
@@ -152,7 +177,9 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
       fireEvent.click(inheritSwitch);
     });
 
-    const gdrivePathsInput = screen.getByLabelText<HTMLTextAreaElement>("gdrive 対象のフォルダー");
+    const gdrivePathsInput = screen.getByLabelText<HTMLTextAreaElement>(
+      "local-usb 対象のフォルダー",
+    );
     expect(gdrivePathsInput.value).toBe("~/Docs\n~/Projects");
   });
 

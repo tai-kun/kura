@@ -560,21 +560,23 @@ func BuildScheduleJobs(cfg domain.AppConfig, binaryPath string) []domain.Schedul
 					Persistent: true,
 				})
 			}
-			if sched := strings.TrimSpace(t.Maintenance.PruneSchedule); sched != "" {
-				jobs = append(jobs, domain.ScheduleJob{
-					ID:         fmt.Sprintf("prune-%s-%s", p.ID, t.ID),
-					OnCalendar: sched,
-					Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "prune"},
-					Persistent: true,
-				})
-			}
-			if sched := strings.TrimSpace(t.Maintenance.CheckSchedule); sched != "" {
-				jobs = append(jobs, domain.ScheduleJob{
-					ID:         fmt.Sprintf("check-%s-%s", p.ID, t.ID),
-					OnCalendar: sched,
-					Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "check"},
-					Persistent: true,
-				})
+			if t.Type != "gdrive" {
+				if sched := strings.TrimSpace(t.Maintenance.PruneSchedule); sched != "" {
+					jobs = append(jobs, domain.ScheduleJob{
+						ID:         fmt.Sprintf("prune-%s-%s", p.ID, t.ID),
+						OnCalendar: sched,
+						Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "prune"},
+						Persistent: true,
+					})
+				}
+				if sched := strings.TrimSpace(t.Maintenance.CheckSchedule); sched != "" {
+					jobs = append(jobs, domain.ScheduleJob{
+						ID:         fmt.Sprintf("check-%s-%s", p.ID, t.ID),
+						OnCalendar: sched,
+						Command:    []string{binaryPath, "maintain", "--profile", p.ID, "--target", t.ID, "--mode", "check"},
+						Persistent: true,
+					})
+				}
 			}
 		}
 	}

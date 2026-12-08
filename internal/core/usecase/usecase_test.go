@@ -997,3 +997,46 @@ func TestBackupUseCase_NonRetryableGDriveErrorsFailFastWithoutTrippingBreaker(t 
 		})
 	}
 }
+
+func TestBackupUseCase_SerializesLocalBackupAndGDriveMirrorSyncWithinProfile(t *testing.T) {
+	cfg := makeTestConfig(t.TempDir())
+	gdrive := cfg.Profiles[0].Targets[0]
+	gdrive.ID = "gdrive"
+	gdrive.Type = "gdrive"
+	gdrive.Primary = false
+	gdrive.Options = map[string]any{"rclone_remote": "kura-gdrive", "repo_subpath": "work"}
+	cfg.Profiles[0].Targets = append(cfg.Profiles[0].Targets, gdrive)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	eng := &detailMockEngine{
+		backupFn: func(_ context.Context, _ func(domain.Progress)) (domain.BackupResult, error) {
+			close(started)
+			<-release
+			return domain.BackupResult{SnapshotID: "snap-1"}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     &memHistoryStore{},
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+
+	done := make(chan domain.RunRecord, 1)
+	go func() {
+		rec, _ := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+		done <- rec
+	}()
+	<-started
+
+	syncRec, syncErr := uc.RunBackup(context.Background(), "work", "gdrive", domain.TriggerManual)
+	if syncRec.Status != domain.RunStatusSkipped || domain.ErrorCode(syncErr) != domain.ErrCodeProcessLocked {
+		t.Fatalf("expected gdrive sync to skip with process locked while local backup runs, got status=%s err=%v", syncRec.Status, syncErr)
+	}
+	close(release)
+	localRec := <-done
+	if localRec.Status != domain.RunStatusSuccess {
+		t.Fatalf("expected local backup to succeed, got %s", localRec.Status)
+	}
+}

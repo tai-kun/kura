@@ -141,6 +141,7 @@ export function TargetEditor(props: {
     onReset,
     onSaveDefaultExclude,
   } = props;
+  const isMirror = target.type === "gdrive";
   const inheritSelection = !target.primary && (target.inheritSelection ?? true);
   const nextPathsText = target.selection.paths.join("\n");
   const nextExcludeText = target.selection.exclude.join("\n");
@@ -252,107 +253,111 @@ export function TargetEditor(props: {
         />
       </div>
 
-      <div className="stack target-editor-section">
-        <strong className="target-editor-heading">
-          {ui("対象のフォルダーと除外設定", "Target folders & exclusions")}
-        </strong>
-        {inheritSelection ? (
-          <>
-            <p className="field-hint" style={{ marginTop: 0 }}>
-              {ui(
-                "基本の保存先と同期中です。上の「基本と同じフォルダーを対象にする」スイッチをオフにすると、この保存先だけの対象フォルダーや除外ルールを設定できます。",
-                "Synced with primary destination. Turn off the inherit switch above to customize folders and exclusions for this destination.",
-              )}
-            </p>
-            <dl className="detail-grid">
-              <dt>{ui("対象のフォルダー", "Target folders")}</dt>
-              <dd>{effectiveSelection.paths.join(", ") || ui("指定なし", "None")}</dd>
-              <dt>{ui("除外パターン", "Exclusions")}</dt>
-              <dd>{effectiveSelection.exclude.join(", ") || ui("指定なし", "None")}</dd>
-              <dt>.gitignore</dt>
-              <dd>
-                {effectiveSelection.respectGitignore
-                  ? ui("ルールに従う", "Follow rules")
-                  : ui("従わない", "Ignore")}
-              </dd>
-            </dl>
-          </>
-        ) : (
-          <div className="stack">
-            <LineListField
-              label={ui(
-                "対象のフォルダー（1行に1つ・glob 不可・# 始まりはコメント）",
-                "Target folders (one per line, exact paths)",
-              )}
-              ariaLabel={`${target.id} ${ui("対象のフォルダー", "Target folders")}`}
-              maxLength={INPUT_LIMITS.pathsTextMaxLen}
-              value={pathsText}
-              onChange={(v) => {
-                setPathsText(v);
-                updateSelection({ paths: parseConfigLines(v) });
-              }}
-              placeholder={ui("例：~/Documents", "e.g. ~/Documents")}
-              count={target.selection.paths.length}
-              maxCount={INPUT_LIMITS.selectionPathsMaxCount}
-            />
-            <LineListField
-              label={ui(
-                "除外パターン（1行に1つ・glob 対応・# 始まりはコメント）",
-                "Exclusion patterns (one per line, glob)",
-              )}
-              ariaLabel={`${target.id} ${ui("除外パターン", "Exclusion patterns")}`}
-              help={{
-                buttonLabel: ui("除外パターンのヘルプ", "Help for exclusions"),
-                title: ui("glob パターンでの除外", "Glob exclusion patterns"),
-                body: ui(
-                  "「*」は任意の文字列（/ を除く）、「**」は階層をまたぐ任意のフォルダーを表します。",
-                  "'*' matches characters within a path segment; '**' matches across nested folders.",
-                ),
-                example: "**/node_modules/**\n**/*.tmp",
-              }}
-              maxLength={INPUT_LIMITS.patternsTextMaxLen}
-              value={excludeText}
-              onChange={(v) => {
-                setSavedDefault(false);
-                setExcludeText(v);
-                updateSelection({ exclude: parseConfigLines(v) });
-              }}
-              placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
-              count={target.selection.exclude.length}
-              maxCount={INPUT_LIMITS.excludePatternsMaxCount}
-              action={
-                onSaveDefaultExclude && (
-                  <Button
-                    type="button"
-                    className="btn-compact"
-                    disabled={
-                      target.selection.exclude.length > INPUT_LIMITS.excludePatternsMaxCount
-                    }
-                    onClick={() => {
-                      onSaveDefaultExclude(target.selection.exclude);
-                      setSavedDefault(true);
-                    }}
-                  >
-                    {savedDefault
-                      ? ui("既定値として保存しました", "Saved as default")
-                      : ui("既定値として保存", "Save as default")}
-                  </Button>
-                )
-              }
-            />
-            <CheckRow
-              checked={target.selection.respectGitignore}
-              onChange={(c) => updateSelection({ respectGitignore: c })}
-            >
-              <span>{ui(".gitignore のルールに従う", "Follow .gitignore rules")}</span>
-            </CheckRow>
-          </div>
-        )}
-      </div>
+      {!isMirror && (
+        <div className="stack target-editor-section">
+          <strong className="target-editor-heading">
+            {ui("対象のフォルダーと除外設定", "Target folders & exclusions")}
+          </strong>
+          {inheritSelection ? (
+            <>
+              <p className="field-hint" style={{ marginTop: 0 }}>
+                {ui(
+                  "基本の保存先と同期中です。上の「基本と同じフォルダーを対象にする」スイッチをオフにすると、この保存先だけの対象フォルダーや除外ルールを設定できます。",
+                  "Synced with primary destination. Turn off the inherit switch above to customize folders and exclusions for this destination.",
+                )}
+              </p>
+              <dl className="detail-grid">
+                <dt>{ui("対象のフォルダー", "Target folders")}</dt>
+                <dd>{effectiveSelection.paths.join(", ") || ui("指定なし", "None")}</dd>
+                <dt>{ui("除外パターン", "Exclusions")}</dt>
+                <dd>{effectiveSelection.exclude.join(", ") || ui("指定なし", "None")}</dd>
+                <dt>.gitignore</dt>
+                <dd>
+                  {effectiveSelection.respectGitignore
+                    ? ui("ルールに従う", "Follow rules")
+                    : ui("従わない", "Ignore")}
+                </dd>
+              </dl>
+            </>
+          ) : (
+            <div className="stack">
+              <LineListField
+                label={ui(
+                  "対象のフォルダー（1行に1つ・glob 不可・# 始まりはコメント）",
+                  "Target folders (one per line, exact paths)",
+                )}
+                ariaLabel={`${target.id} ${ui("対象のフォルダー", "Target folders")}`}
+                maxLength={INPUT_LIMITS.pathsTextMaxLen}
+                value={pathsText}
+                onChange={(v) => {
+                  setPathsText(v);
+                  updateSelection({ paths: parseConfigLines(v) });
+                }}
+                placeholder={ui("例：~/Documents", "e.g. ~/Documents")}
+                count={target.selection.paths.length}
+                maxCount={INPUT_LIMITS.selectionPathsMaxCount}
+              />
+              <LineListField
+                label={ui(
+                  "除外パターン（1行に1つ・glob 対応・# 始まりはコメント）",
+                  "Exclusion patterns (one per line, glob)",
+                )}
+                ariaLabel={`${target.id} ${ui("除外パターン", "Exclusion patterns")}`}
+                help={{
+                  buttonLabel: ui("除外パターンのヘルプ", "Help for exclusions"),
+                  title: ui("glob パターンでの除外", "Glob exclusion patterns"),
+                  body: ui(
+                    "「*」は任意の文字列（/ を除く）、「**」は階層をまたぐ任意のフォルダーを表します。",
+                    "'*' matches characters within a path segment; '**' matches across nested folders.",
+                  ),
+                  example: "**/node_modules/**\n**/*.tmp",
+                }}
+                maxLength={INPUT_LIMITS.patternsTextMaxLen}
+                value={excludeText}
+                onChange={(v) => {
+                  setSavedDefault(false);
+                  setExcludeText(v);
+                  updateSelection({ exclude: parseConfigLines(v) });
+                }}
+                placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
+                count={target.selection.exclude.length}
+                maxCount={INPUT_LIMITS.excludePatternsMaxCount}
+                action={
+                  onSaveDefaultExclude && (
+                    <Button
+                      type="button"
+                      className="btn-compact"
+                      disabled={
+                        target.selection.exclude.length > INPUT_LIMITS.excludePatternsMaxCount
+                      }
+                      onClick={() => {
+                        onSaveDefaultExclude(target.selection.exclude);
+                        setSavedDefault(true);
+                      }}
+                    >
+                      {savedDefault
+                        ? ui("既定値として保存しました", "Saved as default")
+                        : ui("既定値として保存", "Save as default")}
+                    </Button>
+                  )
+                }
+              />
+              <CheckRow
+                checked={target.selection.respectGitignore}
+                onChange={(c) => updateSelection({ respectGitignore: c })}
+              >
+                <span>{ui(".gitignore のルールに従う", "Follow .gitignore rules")}</span>
+              </CheckRow>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="stack target-editor-section">
         <strong className="target-editor-heading">
-          {ui("実行タイミングと世代管理", "Schedule & retention")}
+          {isMirror
+            ? ui("同期タイミング", "Sync schedule")
+            : ui("実行タイミングと世代管理", "Schedule & retention")}
         </strong>
         <ScheduleFields
           lang={lang}
@@ -369,25 +374,26 @@ export function TargetEditor(props: {
           selectAriaLabel={`${target.id} ${ui("バックアップのタイミング", "Backup schedule")}`}
           label={ui("バックアップのタイミング", "Backup schedule")}
         />
-        {inheritRetention ? (
-          <dl className="detail-grid">
-            <dt>{ui("世代管理", "Retention")}</dt>
-            <dd>
-              {ui(
-                `直近 ${effectiveRetention.keepLast} / 日次 ${effectiveRetention.keepDaily} / 週次 ${effectiveRetention.keepWeekly} / 月次 ${effectiveRetention.keepMonthly}（基本の保存先と同期中）`,
-                `latest ${effectiveRetention.keepLast} / daily ${effectiveRetention.keepDaily} / weekly ${effectiveRetention.keepWeekly} / monthly ${effectiveRetention.keepMonthly} (synced with primary)`,
-              )}
-            </dd>
-          </dl>
-        ) : (
-          <RetentionFields
-            retention={target.retention}
-            lang={lang}
-            onChange={(key, value) =>
-              onChange({ ...target, retention: { ...target.retention, [key]: value } })
-            }
-          />
-        )}
+        {!isMirror &&
+          (inheritRetention ? (
+            <dl className="detail-grid">
+              <dt>{ui("世代管理", "Retention")}</dt>
+              <dd>
+                {ui(
+                  `直近 ${effectiveRetention.keepLast} / 日次 ${effectiveRetention.keepDaily} / 週次 ${effectiveRetention.keepWeekly} / 月次 ${effectiveRetention.keepMonthly}（基本の保存先と同期中）`,
+                  `latest ${effectiveRetention.keepLast} / daily ${effectiveRetention.keepDaily} / weekly ${effectiveRetention.keepWeekly} / monthly ${effectiveRetention.keepMonthly} (synced with primary)`,
+                )}
+              </dd>
+            </dl>
+          ) : (
+            <RetentionFields
+              retention={target.retention}
+              lang={lang}
+              onChange={(key, value) =>
+                onChange({ ...target, retention: { ...target.retention, [key]: value } })
+              }
+            />
+          ))}
       </div>
 
       <div className="stack target-editor-section">
@@ -406,7 +412,7 @@ export function TargetEditor(props: {
                 />
               </LabeledField>
             )}
-            {!inheritSelection && (
+            {!isMirror && !inheritSelection && (
               <LineListField
                 label={ui(
                   "強制対象パターン（任意・1行に1つ）",

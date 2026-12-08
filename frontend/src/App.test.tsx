@@ -1749,4 +1749,26 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
       rafSpy.mockRestore();
     }
   });
+
+  it("opens disaster-recovery pull dialog on Restore tab and calls pullFromMirror", async () => {
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    const pullSpy = vi
+      .spyOn(kuraApi.restore, "pullFromMirror")
+      .mockResolvedValue({ filesTransferred: 5, bytesTransferred: 2048 });
+
+    await renderApp();
+
+    fireEvent.click(screen.getByRole("tab", { name: /復元・比較/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Google ドライブから取得" }));
+
+    const destInput = screen.getByLabelText<HTMLInputElement>("保存先ローカルフォルダー");
+    expect(destInput.value).toBe("~/Backups/work");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "取得を開始" }));
+    });
+
+    expect(pullSpy).toHaveBeenCalledWith("work", "gdrive", "~/Backups/work");
+  });
 });

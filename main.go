@@ -122,6 +122,7 @@ func run(args []string) int {
 	resticEng := engine.NewResticEngine(cfg.Binaries.ResticPath)
 	resticEng.SetRclonePath(cfg.Binaries.RclonePath)
 	resticEng.SetRuntimeDir(plat.Paths.RuntimeDir)
+	rcloneMirror := engine.NewRcloneMirror(cfg.Binaries.RclonePath)
 	envChecker := engine.NewDefaultEnvChecker(rcloneConfigPath)
 	registry := destination.NewRegistry(
 		destination.NewLocalProvider(plat.MountChecker),
@@ -134,6 +135,7 @@ func run(args []string) int {
 		History:      historyStore,
 		Registry:     registry,
 		Engine:       resticEng,
+		Mirror:       rcloneMirror,
 		Locker:       plat.ProcessLocker,
 		Inspector:    plat.ProcessInspector,
 		Notifier:     plat.Notifier,
@@ -155,6 +157,7 @@ func run(args []string) int {
 		binaryPath,
 		mountRoot,
 	)
+	restoreUC.SetMirror(rcloneMirror)
 
 	migrationUC := usecase.NewMigrationUseCase(
 		configStore,

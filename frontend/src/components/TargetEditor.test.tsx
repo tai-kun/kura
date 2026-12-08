@@ -30,10 +30,10 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
       "/var/backups/kura/work",
     );
     const primary = requireTarget(profile.targets[0], "primary");
-    const gdrive = requireTarget(profile.targets[1], "gdrive");
-
-    const detachedGDrive = {
-      ...gdrive,
+    const secondaryLocal = {
+      ...primary,
+      id: "local-usb",
+      primary: false,
       enabled: true,
       inheritSelection: false,
       inheritRetention: false,
@@ -46,11 +46,11 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     const onChange = vi.fn();
 
     render(
-      <TargetEditor target={detachedGDrive} primary={primary} lang="ja" onChange={onChange} />,
+      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={onChange} />,
     );
 
     // Act
-    const foldersTextarea = screen.getByLabelText("gdrive 対象のフォルダー");
+    const foldersTextarea = screen.getByLabelText("local-usb 対象のフォルダー");
     fireEvent.change(foldersTextarea, { target: { value: "/home/user/Photos\n/home/user/Docs" } });
 
     // Assert
@@ -68,13 +68,38 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
       "/var/backups/kura/work",
     );
     const primary = requireTarget(profile.targets[0], "primary");
-    const gdrive = requireTarget(profile.targets[1], "gdrive");
+    const secondaryLocal = {
+      ...primary,
+      id: "local-usb",
+      primary: false,
+      inheritSelection: true,
+      inheritRetention: true,
+    };
 
     // Act
-    render(<TargetEditor target={gdrive} primary={primary} lang="ja" onChange={() => {}} />);
+    render(
+      <TargetEditor target={secondaryLocal} primary={primary} lang="ja" onChange={() => {}} />,
+    );
 
     // Assert
     expect(screen.getByText(/基本の保存先と同期中です/)).toBeTruthy();
+  });
+
+  it("omits folder selection and retention sections on gdrive mirror targets", () => {
+    const profile = createDefaultProfile(
+      "work",
+      "Work",
+      ["/home/user/Documents"],
+      "/var/backups/kura/work",
+    );
+    const primary = requireTarget(profile.targets[0], "primary");
+    const gdrive = requireTarget(profile.targets[1], "gdrive");
+
+    render(<TargetEditor target={gdrive} primary={primary} lang="ja" onChange={() => {}} />);
+
+    expect(screen.getByText("同期タイミング")).toBeTruthy();
+    expect(screen.queryByText(/基本の保存先と同期中です/)).toBeNull();
+    expect(screen.queryByLabelText(/対象のフォルダー/)).toBeNull();
   });
 
   it("reveals mount check path, force-include patterns, and write speed limit with unit selector inside Advanced settings", () => {

@@ -14,6 +14,8 @@ type RunOperation string
 
 const (
 	RunOpBackup  RunOperation = "backup"
+	RunOpSync    RunOperation = "sync"
+	RunOpPull    RunOperation = "pull"
 	RunOpPrune   RunOperation = "prune"
 	RunOpCheck   RunOperation = "check"
 	RunOpRestore RunOperation = "restore"

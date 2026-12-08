@@ -24,12 +24,21 @@ async function renderApp(): Promise<void> {
   });
 }
 
-async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Promise<void> {
+async function selectOption(
+  ariaLabel: string,
+  optionLabel: string | RegExp,
+  index = 0,
+): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByRole("combobox", { name: ariaLabel }));
   });
   await act(async () => {
-    fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+    const options = screen.getAllByRole("option", { name: optionLabel });
+    const target = options[index];
+    if (!target) {
+      throw new Error(`Option not found at index ${index}`);
+    }
+    fireEvent.click(target);
   });
 }
 
@@ -218,6 +227,13 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
 
   it("ignores stale diff responses that resolve after switching Restore target", async () => {
     const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const usb = {
+      ...prof.targets[0],
+      id: "local-usb",
+      primary: false,
+      options: { repo_path: "/mnt/usb/work" },
+    };
+    prof.targets.push(usb);
     vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
     vi.spyOn(kuraApi.restore, "listSnapshots").mockResolvedValue([
       {
@@ -267,7 +283,7 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
 
     // Close the diff dialog and switch target while the stale diff request is still in flight.
     fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
-    await selectOption("Restore target", "Google ドライブ");
+    await selectOption("Restore target", "パソコン・外付けドライブ", 1);
 
     // Now the stale 'local' diff resolves.
     await act(async () => {

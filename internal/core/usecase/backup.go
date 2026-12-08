@@ -45,6 +45,7 @@ type BackupUseCase struct {
 	history      port.HistoryStore
 	registry     port.DestinationRegistry
 	engine       port.SnapshotEngine
+	mirror       port.RepoMirror
 	locker       port.ProcessLocker
 	inspector    port.ProcessInspector
 	notifier     port.Notifier
@@ -99,6 +100,7 @@ type BackupDeps struct {
 	History      port.HistoryStore
 	Registry     port.DestinationRegistry
 	Engine       port.SnapshotEngine
+	Mirror       port.RepoMirror
 	Locker       port.ProcessLocker
 	Inspector    port.ProcessInspector
 	Notifier     port.Notifier
@@ -126,6 +128,7 @@ func NewBackupUseCase(deps BackupDeps) *BackupUseCase {
 		history:               deps.History,
 		registry:              deps.Registry,
 		engine:                deps.Engine,
+		mirror:                deps.Mirror,
 		locker:                deps.Locker,
 		inspector:             deps.Inspector,
 		notifier:              deps.Notifier,
@@ -354,6 +357,117 @@ func (u *BackupUseCase) findTerminalRunRecord(ctx context.Context, prev domain.P
 	return domain.RunRecord{}, false
 }
 
+func (u *BackupUseCase) runMirrorSync(
+	ctx context.Context,
+	runCtx context.Context,
+	cfg domain.AppConfig,
+	profile domain.Profile,
+	mirrorTarget domain.TargetConfig,
+	mirrorProvider port.DestinationProvider,
+	rec domain.RunRecord,
+	progressSink *resilience.BackpressureSink[domain.Progress],
+	droppedProgress *atomic.Int64,
+	lastFileWrite *time.Time,
+) (domain.RunRecord, error) {
+	if u.mirror == nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{"detail": "rclone mirror engine is not configured"}))
+	}
+	primaryTarget, ok := config.FindPrimaryTarget(profile)
+	if !ok {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, domain.NewCodedError(domain.ErrCodeTargetNotFound, map[string]any{"target_id": "primary"}))
+	}
+	primaryProvider, ok := u.registry.Get(primaryTarget.Type)
+	if !ok {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, domain.ProviderNotFoundError(primaryTarget.Type))
+	}
+	if err := primaryProvider.Preflight(runCtx, primaryTarget); err != nil {
+		status := domain.RunStatusFailed
+		if domain.ErrorCode(err) == domain.ErrCodeTargetUnmounted {
+			status = domain.RunStatusSkipped
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
+	}
+	if err := mirrorProvider.Preflight(runCtx, mirrorTarget); err != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+	}
+
+	if u.history != nil {
+		_ = u.history.RecordRun(ctx, rec)
+	}
+
+	localSpec, err := primaryProvider.ResolveRepo(runCtx, primaryTarget)
+	if err != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+	}
+	remoteSpec, err := mirrorProvider.ResolveRepo(runCtx, mirrorTarget)
+	if err != nil {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, err)
+	}
+
+	var syncRes port.MirrorSyncResult
+	err = u.executeWithRecovery(runCtx, remoteSpec, nil, mirrorTarget.Recovery, func(attemptCtx context.Context) error {
+		onProgress := func(p domain.Progress) {
+			p.RunID = rec.ID
+			p.ProfileID = rec.ProfileID
+			p.TargetID = rec.TargetID
+			u.updateRunProgress(p)
+			now := u.nowFn()
+			if p.Percent >= 100 || now.Sub(*lastFileWrite) >= activeRunFileInterval {
+				*lastFileWrite = now
+				u.writeActiveRunFile(externalActiveRunState{
+					RunID:         rec.ID,
+					ProfileID:     rec.ProfileID,
+					TargetID:      rec.TargetID,
+					Operation:     domain.RunOpSync,
+					TriggerSource: rec.TriggerSource,
+					PID:           os.Getpid(),
+					StartedAt:     rec.StartedAt,
+					UpdatedAt:     now,
+					Percent:       p.Percent,
+					BytesDone:     p.BytesDone,
+					BytesTotal:    p.BytesTotal,
+					CurrentFile:   p.CurrentFile,
+					SpeedBps:      p.SpeedBps,
+				})
+			}
+			if progressSink != nil {
+				if sendErr := progressSink.Send(attemptCtx, p); sendErr != nil {
+					droppedProgress.Add(1)
+				}
+			}
+		}
+		var callErr error
+		syncRes, callErr = u.mirror.SyncToRemote(attemptCtx, port.MirrorSyncRequest{
+			LocalRepoPath:  localSpec.URI,
+			RemoteSpec:     remoteSpec,
+			UploadLimitKiB: mirrorTarget.Recovery.UploadLimitKiB,
+		}, onProgress)
+		return callErr
+	})
+	if err != nil {
+		if syncRes.DetailLog != "" {
+			appendDetailLog(&rec, domain.RedactSecrets(syncRes.DetailLog))
+		}
+		if dropped := droppedProgress.Load(); dropped > 0 {
+			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+		}
+		status := domain.RunStatusFailed
+		if isRunCanceled(runCtx, err) {
+			status = domain.RunStatusCanceled
+		}
+		return u.finishRun(ctx, cfg, rec, status, err)
+	}
+
+	rec.FilesNew = syncRes.FilesTransferred
+	rec.BytesAdded = syncRes.BytesTransferred
+	rec.BytesProcessed = syncRes.BytesTransferred
+	rec.DetailLog = domain.RedactSecrets(syncRes.DetailLog)
+	if dropped := droppedProgress.Load(); dropped > 0 {
+		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+	}
+	return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
+}
+
 // CancelRun cancels a running backup or maintenance job by runID.
 func (u *BackupUseCase) CancelRun(runID string) bool {
 	u.runMu.Lock()
@@ -435,30 +549,36 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		return domain.RunRecord{}, domain.ProviderNotFoundError(target.Type)
 	}
 
+	isMirror := target.Type == "gdrive"
+	op := domain.RunOpBackup
+	if isMirror {
+		op = domain.RunOpSync
+	}
+
 	startedAt := u.nowFn()
 	runID := fmt.Sprintf("%s-%s-%d", profileID, targetID, startedAt.UnixNano())
 	rec := domain.RunRecord{
 		ID:            runID,
 		ProfileID:     profileID,
 		TargetID:      targetID,
-		Operation:     domain.RunOpBackup,
+		Operation:     op,
 		TriggerSource: trigger,
 		Status:        domain.RunStatusRunning,
 		StartedAt:     startedAt,
 	}
 
-	targetKey := fmt.Sprintf("%s:%s", profileID, targetID)
-	if !u.acquireInProcessTarget(targetKey) {
-		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": targetKey}))
+	// Serialize all repo writes and mirror syncs within the same profile.
+	repoLockKey := fmt.Sprintf("profile:%s", profileID)
+	if !u.acquireInProcessTarget(repoLockKey) {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": repoLockKey}))
 	}
-	defer u.releaseInProcessTarget(targetKey)
+	defer u.releaseInProcessTarget(repoLockKey)
 
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
 
 	if u.locker != nil {
-		lockKey := fmt.Sprintf("%s:%s", profileID, targetID)
-		release, lockErr := u.locker.Acquire(runCtx, lockKey)
+		release, lockErr := u.locker.Acquire(runCtx, repoLockKey)
 		if lockErr != nil {
 			return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, lockErr)
 		}
@@ -488,13 +608,17 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		RunID:         runID,
 		ProfileID:     profileID,
 		TargetID:      targetID,
-		Operation:     domain.RunOpBackup,
+		Operation:     op,
 		TriggerSource: trigger,
 		PID:           os.Getpid(),
 		StartedAt:     startedAt,
 		UpdatedAt:     lastFileWrite,
 	})
 	defer u.removeActiveRunFile(profileID, targetID, runID)
+
+	if isMirror {
+		return u.runMirrorSync(ctx, runCtx, cfg, profile, target, provider, rec, progressSink, &droppedProgress, &lastFileWrite)
+	}
 
 	if err := provider.Preflight(runCtx, target); err != nil {
 		status := domain.RunStatusFailed

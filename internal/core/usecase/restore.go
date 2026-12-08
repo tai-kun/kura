@@ -30,6 +30,7 @@ type RestoreUseCase struct {
 	history     port.HistoryStore
 	registry    port.DestinationRegistry
 	engine      port.SnapshotEngine
+	mirror      port.RepoMirror
 	events      port.EventSink
 	binaryPath  string
 	mountRoot   string
@@ -73,6 +74,113 @@ func NewRestoreUseCase(
 		mu:          resilience.NewOrderedMutex(resilience.RankMount, "restore.mounts"),
 		mounts:      make(map[string]trackedMount),
 	}
+}
+
+// SetMirror injects the rclone mirror engine used for disaster-recovery pulls from remote mirrors.
+func (u *RestoreUseCase) SetMirror(mirror port.RepoMirror) {
+	u.mirror = mirror
+}
+
+// PullFromMirror downloads the encrypted restic repository from a remote mirror (e.g., gdrive) into a local directory.
+func (u *RestoreUseCase) PullFromMirror(ctx context.Context, profileID, targetID, destLocalDir string) (port.MirrorSyncResult, error) {
+	if u.mirror == nil {
+		return port.MirrorSyncResult{}, domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{"detail": "rclone mirror engine is not configured"})
+	}
+	cfg, err := u.configStore.Load(ctx)
+	if err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+	profile, err := config.FindProfile(cfg, profileID)
+	if err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+
+	var mirrorTarget domain.TargetConfig
+	if strings.TrimSpace(targetID) != "" {
+		t, resolveErr := config.ResolveTarget(profile, targetID)
+		if resolveErr != nil {
+			return port.MirrorSyncResult{}, resolveErr
+		}
+		mirrorTarget = t
+	} else {
+		found := false
+		for _, t := range profile.Targets {
+			if t.Type == "gdrive" {
+				mirrorTarget = t
+				found = true
+				break
+			}
+		}
+		if !found {
+			return port.MirrorSyncResult{}, domain.NewCodedError(domain.ErrCodeTargetNotFound, map[string]any{"target_id": "gdrive"})
+		}
+	}
+
+	localDir := strings.TrimSpace(destLocalDir)
+	if localDir == "" {
+		primary, ok := config.FindPrimaryTarget(profile)
+		if !ok {
+			return port.MirrorSyncResult{}, domain.InvalidField("dest_dir", "local destination folder is required")
+		}
+		if rawPath, ok := primary.Options["repo_path"].(string); ok {
+			localDir = strings.TrimSpace(rawPath)
+		}
+		if localDir == "" {
+			return port.MirrorSyncResult{}, domain.InvalidField("dest_dir", "local destination folder is required")
+		}
+	}
+
+	provider, ok := u.registry.Get(mirrorTarget.Type)
+	if !ok {
+		return port.MirrorSyncResult{}, domain.ProviderNotFoundError(mirrorTarget.Type)
+	}
+	if err := provider.Preflight(ctx, mirrorTarget); err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+	remoteSpec, err := provider.ResolveRepo(ctx, mirrorTarget)
+	if err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+
+	startedAt := u.nowFn()
+	rec := domain.RunRecord{
+		ID:            fmt.Sprintf("pull-%s-%s-%d", profileID, mirrorTarget.ID, startedAt.UnixNano()),
+		ProfileID:     profileID,
+		TargetID:      mirrorTarget.ID,
+		Operation:     domain.RunOpPull,
+		TriggerSource: domain.TriggerManual,
+		Status:        domain.RunStatusRunning,
+		StartedAt:     startedAt,
+	}
+
+	var res port.MirrorSyncResult
+	err = u.executeWithBreaker(remoteSpec, func() error {
+		var pullErr error
+		res, pullErr = u.mirror.PullFromRemote(ctx, port.MirrorPullRequest{
+			RemoteSpec:     remoteSpec,
+			LocalRepoPath:  localDir,
+			UploadLimitKiB: mirrorTarget.Recovery.UploadLimitKiB,
+		}, nil)
+		return pullErr
+	})
+	finishedAt := u.nowFn()
+	rec.FinishedAt = &finishedAt
+	rec.FilesNew = res.FilesTransferred
+	rec.BytesProcessed = res.BytesTransferred
+	rec.DetailLog = domain.RedactSecrets(res.DetailLog)
+	if err != nil {
+		rec.Status = domain.RunStatusFailed
+		rec.ErrorCode = domain.ErrorCode(err)
+		rec.ErrorParams = domain.ErrorParams(err)
+	} else {
+		rec.Status = domain.RunStatusSuccess
+	}
+	if u.history != nil {
+		histCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyRecordTimeout)
+		_ = u.history.RecordRun(histCtx, rec)
+		cancel()
+	}
+	return res, err
 }
 
 // SetBaseContext binds an application lifecycle context to idempotent restore executions.

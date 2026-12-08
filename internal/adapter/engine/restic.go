@@ -26,9 +26,12 @@ import (
 var _ port.SnapshotEngine = (*ResticEngine)(nil)
 
 const (
-	detailLogHeadBytes    = 64 * 1024
-	detailLogTailBytes    = 192 * 1024
-	maxDetailLogBytes     = detailLogHeadBytes + detailLogTailBytes
+	//declscope:shared // shared output buffer limits across restic and rcloneMirror
+	detailLogHeadBytes = 64 * 1024
+	//declscope:shared // shared output buffer limits across restic and rcloneMirror
+	detailLogTailBytes = 192 * 1024
+	maxDetailLogBytes  = detailLogHeadBytes + detailLogTailBytes
+	//declscope:shared // shared output buffer limits across restic and rcloneMirror
 	maxStdoutBytes        = 64 * 1024 * 1024
 	resticCancelWaitDelay = 10 * time.Second
 	rcloneTimeoutOption   = "rclone.timeout=5m"
@@ -665,6 +668,7 @@ type limitedBuffer struct {
 	truncated bool
 }
 
+//declscope:shared // shared bounded stdout buffer across restic and rcloneMirror
 func newLimitedBuffer(limit int) *limitedBuffer { return &limitedBuffer{limit: limit} }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
@@ -686,6 +690,7 @@ func (l *limitedBuffer) String() string  { return l.buf.String() }
 func (l *limitedBuffer) Len() int        { return l.buf.Len() }
 func (l *limitedBuffer) Truncated() bool { return l.truncated }
 
+//declscope:shared // shared graceful interrupt cancellation across restic and rcloneMirror
 func configureResticCancel(cmd *exec.Cmd) {
 	cmd.WaitDelay = resticCancelWaitDelay
 	cmd.Cancel = func() error {
@@ -709,6 +714,7 @@ type headTailBuffer struct {
 	omitted   int64
 }
 
+//declscope:shared // shared head-tail stderr buffer across restic and rcloneMirror
 func newHeadTailBuffer(headLimit, tailLimit int) *headTailBuffer {
 	return &headTailBuffer{
 		headLimit: headLimit,
@@ -862,6 +868,7 @@ func buildSanitizedParentEnvMap() map[string]string {
 	return envMap
 }
 
+//declscope:shared // shared sanitized environment builder across restic and rcloneMirror
 func buildResticEnv(spec port.RepoSpec) []string {
 	envMap := buildSanitizedParentEnvMap()
 	for k, v := range spec.Env {
@@ -1076,6 +1083,7 @@ func classifyResticErrorWithContext(subcmd string, ctxErr error, exitCode int, s
 	return classifyResticErrorForRepo("", subcmd, ctxErr, exitCode, stderr, cause)
 }
 
+//declscope:shared // shared error classifier across restic and rcloneMirror
 func classifyResticErrorForRepo(repoURI, subcmd string, ctxErr error, exitCode int, stderr string, cause error) error {
 	trimmed := strings.TrimSpace(domain.RedactSecrets(stderr))
 	if errors.Is(ctxErr, context.Canceled) || exitCode == 130 {
@@ -1116,6 +1124,7 @@ func classifyResticErrorForRepo(repoURI, subcmd string, ctxErr error, exitCode i
 	return domain.WrapCodedError(domain.ErrCodeEngineFailed, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 }
 
+//declscope:shared // shared exit code extractor across restic and rcloneMirror
 func extractExitCode(err error) int {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
