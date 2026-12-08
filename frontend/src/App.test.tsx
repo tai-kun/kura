@@ -142,7 +142,12 @@ describe("Kura App (React 19, no useEffect, ui-sdk)", () => {
     ).toBeTruthy();
     expect(screen.getByText("error.engine.failed")).toBeTruthy();
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
+    const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
+    expect(copyBtn.textContent).toContain("詳細ログをコピー");
+    expect(document.querySelector(".history-detail-log-pre")?.textContent).toBe(
+      "disk full on /mnt/backup",
+    );
   });
 
   it("shows target status badges on Home, disables Run Now while backing up, and guards double invocation", async () => {
@@ -1360,8 +1365,15 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.getByTestId("history-count").textContent).toBe("3 / 3 件");
 
     fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
-    const calGrid = screen.getByRole("grid");
-    expect(calGrid).toBeTruthy();
+    const calGrids = screen.getAllByRole("grid");
+    expect(calGrids).toHaveLength(2);
+    expect(document.querySelectorAll(".history-calendar-caption")).toHaveLength(2);
+    const prevBtn = screen.getByRole("button", { name: "前の月" });
+    const nextBtn = screen.getByRole("button", { name: "次の月" });
+    expect(prevBtn.querySelector("svg")).not.toBeNull();
+    expect(nextBtn.querySelector("svg")).not.toBeNull();
+    expect(prevBtn.textContent?.trim()).toBe("");
+    expect(nextBtn.textContent?.trim()).toBe("");
 
     // Act: pick range Dec 2 -> Dec 5
     const dec2Cell = document.querySelector<HTMLElement>(
@@ -1516,5 +1528,81 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     // Assert: Dec 5 is a fresh single-day selection, NOT 2026-12-02 – 2026-12-05
     expect(screen.getByTestId("date-range-summary").textContent).toBe("2026-12-05");
     expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+  });
+
+  it("scrolls the checked bottom row into view when the selection footer first appears", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-bottom-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-06T01:00:00Z",
+        finishedAt: "2026-12-06T01:01:00Z",
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 1,
+        bytesAdded: 10,
+        bytesProcessed: 20,
+        skippedCount: 0,
+      },
+    ]);
+    const rafCallbacks: Array<FrameRequestCallback> = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    try {
+      await renderApp();
+      fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+      const listEl = document.querySelector<HTMLElement>('.history-list-pane [role="list"]');
+      const rowEl = document.querySelector<HTMLElement>('[data-run-id="r-bottom-1"]');
+      if (!listEl || !rowEl) {
+        throw new Error("Expected list and row elements");
+      }
+      vi.spyOn(listEl, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        left: 0,
+        right: 600,
+        bottom: 200,
+        width: 600,
+        height: 200,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(rowEl, "getBoundingClientRect").mockReturnValue({
+        top: 185,
+        left: 0,
+        right: 600,
+        bottom: 225,
+        width: 600,
+        height: 40,
+        x: 0,
+        y: 185,
+        toJSON: () => ({}),
+      });
+
+      // Act: check the bottom row (0 -> 1 reveals footer and schedules scroll correction)
+      const rowCb = screen.getAllByRole("checkbox")[1];
+      if (!rowCb) {
+        throw new Error("Expected row checkbox");
+      }
+      fireEvent.click(rowCb);
+      for (const cb of rafCallbacks) {
+        cb(16);
+      }
+
+      // Assert: listEl.scrollTop increased by the hidden overflow (225 - 200 = 25)
+      expect(listEl.scrollTop).toBe(25);
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });
