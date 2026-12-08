@@ -54,6 +54,25 @@ func (m *round2HistoryStore) QueryRuns(context.Context, domain.RunFilter) ([]dom
 	copy(out, m.runs)
 	return out, nil
 }
+func (m *round2HistoryStore) DeleteRuns(_ context.Context, ids []string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	target := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		target[id] = struct{}{}
+	}
+	kept := m.runs[:0]
+	deleted := 0
+	for _, r := range m.runs {
+		if _, ok := target[r.ID]; ok {
+			deleted++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.runs = kept
+	return deleted, nil
+}
 func (m *round2HistoryStore) GetCursor(_ context.Context, key string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

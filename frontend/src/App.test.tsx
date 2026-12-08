@@ -1180,4 +1180,341 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(staleRows.length).toBe(1);
     expect(staleRows[0]?.textContent).toContain("中断");
   });
+
+  it("supports row checkboxes, header select-all/indeterminate, disabled running row, sticky bottom footer, and deleteRuns confirmation", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const nowIso = new Date().toISOString();
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-del-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-06T01:00:00Z",
+        finishedAt: "2026-12-06T01:01:00Z",
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 10,
+        bytesAdded: 128,
+        bytesProcessed: 1024,
+        skippedCount: 0,
+      },
+      {
+        id: "r-del-2",
+        profileId: "work",
+        targetId: "local",
+        operation: "check",
+        triggerSource: "schedule",
+        status: "failed",
+        startedAt: "2026-12-05T01:00:00Z",
+        finishedAt: "2026-12-05T01:02:00Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 1,
+      },
+      {
+        id: "r-active-now",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: nowIso,
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+    const deleteSpy = vi.spyOn(kuraApi.backup, "deleteRuns").mockResolvedValue(2);
+    await renderApp();
+
+    // Act: open Diagnostics -> Run History
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+
+    // Assert: footer hidden initially, running row checkbox is disabled
+    expect(screen.queryByTestId("history-selection-footer")).toBeNull();
+    const checkboxes = screen.getAllByRole("checkbox");
+    const selectAllCb = checkboxes[0];
+    const row1Cb = checkboxes[1];
+    const row2Cb = checkboxes[2];
+    const runningCb = checkboxes[3];
+    if (!selectAllCb || !row1Cb || !row2Cb || !runningCb) {
+      throw new Error("Expected header + 3 row checkboxes");
+    }
+    expect(runningCb.getAttribute("aria-disabled")).toBe("true");
+
+    // Act: check first row -> footer appears, header becomes indeterminate, detail stays empty
+    fireEvent.click(row1Cb);
+    expect(screen.getByTestId("history-selection-footer")).toBeTruthy();
+    expect(screen.getByTestId("history-selection-count").textContent).toBe("1 件選択中");
+    expect(selectAllCb.getAttribute("aria-checked")).toBe("mixed");
+    expect(screen.getByTestId("history-detail-empty")).toBeTruthy();
+
+    // Act: uncheck first row -> footer disappears
+    fireEvent.click(row1Cb);
+    expect(screen.queryByTestId("history-selection-footer")).toBeNull();
+
+    // Act: click header select-all -> selects both deletable rows (not running)
+    fireEvent.click(selectAllCb);
+    expect(screen.getByTestId("history-selection-count").textContent).toBe("2 件選択中");
+    expect(selectAllCb.getAttribute("aria-checked")).toBe("true");
+
+    // Act: select first row in detail pane, then delete selected runs via confirmation dialog
+    const rows = document.querySelectorAll<HTMLButtonElement>(".history-row-btn");
+    if (!rows[0]) {
+      throw new Error("Expected first row button");
+    }
+    fireEvent.click(rows[0]);
+    expect(screen.queryByTestId("history-detail-empty")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "実行履歴を削除" }));
+    expect(screen.getByText("実行履歴を削除しますか？")).toBeTruthy();
+    const confirmBtns = screen.getAllByRole("button", { name: "実行履歴を削除" });
+    const dialogConfirmBtn = confirmBtns.at(-1);
+    if (!dialogConfirmBtn) {
+      throw new Error("Expected confirm delete button");
+    }
+    await act(async () => {
+      fireEvent.click(dialogConfirmBtn);
+    });
+
+    // Assert: API called with the 2 deletable IDs, list updated, selection & detail cleared
+    expect(deleteSpy).toHaveBeenCalledWith(["r-del-1", "r-del-2"]);
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 1 件");
+    expect(screen.queryByTestId("history-selection-footer")).toBeNull();
+    expect(screen.getByTestId("history-detail-empty")).toBeTruthy();
+  });
+
+  it("filters runs by startedAt and finishedAt date ranges via Calendar mode=range popovers and clears cleanly", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    const day1Start = new Date(2026, 11, 2, 10, 0, 0).toISOString();
+    const day1End = new Date(2026, 11, 2, 10, 5, 0).toISOString();
+    const day2Start = new Date(2026, 11, 5, 14, 0, 0).toISOString();
+    const day2End = new Date(2026, 11, 5, 14, 10, 0).toISOString();
+    const day3Start = new Date(2026, 11, 10, 9, 0, 0).toISOString();
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-dec10-nofinish",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "failed",
+        startedAt: day3Start,
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+      {
+        id: "r-dec05",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: day2Start,
+        finishedAt: day2End,
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 5,
+        bytesAdded: 100,
+        bytesProcessed: 500,
+        skippedCount: 0,
+      },
+      {
+        id: "r-dec02",
+        profileId: "work",
+        targetId: "local",
+        operation: "check",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: day1Start,
+        finishedAt: day1End,
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+    await renderApp();
+
+    // Act: open Diagnostics -> click 開始時刻 column header to open Calendar popover
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    expect(screen.getByTestId("history-count").textContent).toBe("3 / 3 件");
+
+    fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
+    const calGrid = screen.getByRole("grid");
+    expect(calGrid).toBeTruthy();
+
+    // Act: pick range Dec 2 -> Dec 5
+    const dec2Cell = document.querySelector<HTMLElement>(
+      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+    );
+    const dec5Cell = document.querySelector<HTMLElement>(
+      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+    );
+    if (!dec2Cell || !dec5Cell) {
+      throw new Error("Expected calendar day cells for 2026-12-02 and 2026-12-05");
+    }
+    fireEvent.click(dec2Cell);
+    // Single-day selection immediately filters to Dec 2 only
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 3 件");
+
+    fireEvent.click(dec5Cell);
+    // Range Dec 2 - Dec 5 matches 2 runs (excludes Dec 10)
+    expect(screen.getByTestId("history-count").textContent).toBe("2 / 3 件");
+    expect(screen.getByTestId("date-range-summary").textContent).toBe("2026-12-02 – 2026-12-05");
+
+    // Act: clear via popover Clear button
+    fireEvent.click(screen.getByRole("button", { name: "クリア" }));
+    expect(screen.getByTestId("history-count").textContent).toBe("3 / 3 件");
+
+    // Act: filter by 終了時刻 (Dec 5 only -> excludes r-dec10-nofinish and r-dec02)
+    fireEvent.click(screen.getByRole("button", { name: "終了時刻" }));
+    const endDec5Cell = document.querySelector<HTMLElement>(
+      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+    );
+    if (!endDec5Cell) {
+      throw new Error("Expected calendar day cell for 2026-12-05 in finishedAt popover");
+    }
+    fireEvent.click(endDec5Cell);
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 3 件");
+
+    // Act: reset all filters via header reset button
+    fireEvent.click(screen.getByRole("button", { name: "絞り込みを解除" }));
+    expect(screen.getByTestId("history-count").textContent).toBe("3 / 3 件");
+  });
+
+  it("immediately removes deleted stale_running records from the list", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-stale-del-1",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "running",
+        startedAt: "2025-01-01T00:00:00.000Z",
+        filesNew: 0,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 0,
+        bytesProcessed: 0,
+        skippedCount: 0,
+      },
+    ]);
+    const deleteSpy = vi.spyOn(kuraApi.backup, "deleteRuns").mockResolvedValue(1);
+    await renderApp();
+
+    // Act: open Diagnostics -> check stale_running row -> delete
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 1 件");
+    const checkboxes = screen.getAllByRole("checkbox");
+    const rowCb = checkboxes[1];
+    if (!rowCb) {
+      throw new Error("Expected stale_running row checkbox");
+    }
+    expect(rowCb.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(rowCb);
+    fireEvent.click(screen.getByRole("button", { name: "実行履歴を削除" }));
+    const confirmBtn = screen.getAllByRole("button", { name: "実行履歴を削除" }).at(-1);
+    if (!confirmBtn) {
+      throw new Error("Expected confirm delete button");
+    }
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+    });
+
+    // Assert: stale_running record is immediately removed from store and UI
+    expect(deleteSpy).toHaveBeenCalledWith(["r-stale-del-1"]);
+    expect(screen.getByTestId("history-count").textContent).toBe("0 / 0 件");
+  });
+
+  it("resets Calendar internal anchor on Clear so selecting another day does not form a range with the cleared day", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "r-d2",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: new Date(2026, 11, 2, 10, 0, 0).toISOString(),
+        finishedAt: new Date(2026, 11, 2, 10, 5, 0).toISOString(),
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 1,
+        bytesAdded: 10,
+        bytesProcessed: 20,
+        skippedCount: 0,
+      },
+      {
+        id: "r-d5",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "schedule",
+        status: "success",
+        startedAt: new Date(2026, 11, 5, 10, 0, 0).toISOString(),
+        finishedAt: new Date(2026, 11, 5, 10, 5, 0).toISOString(),
+        filesNew: 1,
+        filesChanged: 0,
+        filesUnmodified: 1,
+        bytesAdded: 10,
+        bytesProcessed: 20,
+        skippedCount: 0,
+      },
+    ]);
+    await renderApp();
+
+    // Act: open startedAt popover -> pick Dec 2 -> click Clear -> pick Dec 5
+    fireEvent.click(screen.getByRole("tab", { name: /履歴・診断/ }));
+    fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
+    const dec2 = document.querySelector<HTMLElement>(
+      '[data-slot="calendar-day"][data-value="2026-12-02"]',
+    );
+    if (!dec2) {
+      throw new Error("Expected Dec 2 day cell");
+    }
+    fireEvent.click(dec2);
+    expect(screen.getByTestId("date-range-summary").textContent).toBe("2026-12-02");
+
+    fireEvent.click(screen.getByRole("button", { name: "クリア" }));
+    expect(screen.getByTestId("history-count").textContent).toBe("2 / 2 件");
+
+    const dec5 = document.querySelector<HTMLElement>(
+      '[data-slot="calendar-day"][data-value="2026-12-05"]',
+    );
+    if (!dec5) {
+      throw new Error("Expected Dec 5 day cell");
+    }
+    fireEvent.click(dec5);
+
+    // Assert: Dec 5 is a fresh single-day selection, NOT 2026-12-02 – 2026-12-05
+    expect(screen.getByTestId("date-range-summary").textContent).toBe("2026-12-05");
+    expect(screen.getByTestId("history-count").textContent).toBe("1 / 2 件");
+  });
 });

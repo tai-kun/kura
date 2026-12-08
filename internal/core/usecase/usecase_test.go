@@ -44,6 +44,23 @@ func (m *memHistoryStore) RecordRun(_ context.Context, rec domain.RunRecord) err
 func (m *memHistoryStore) QueryRuns(context.Context, domain.RunFilter) ([]domain.RunRecord, error) {
 	return m.runs, nil
 }
+func (m *memHistoryStore) DeleteRuns(_ context.Context, ids []string) (int, error) {
+	target := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		target[id] = struct{}{}
+	}
+	kept := m.runs[:0]
+	deleted := 0
+	for _, r := range m.runs {
+		if _, ok := target[r.ID]; ok {
+			deleted++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.runs = kept
+	return deleted, nil
+}
 func (m *memHistoryStore) GetCursor(_ context.Context, key string) (string, error) {
 	return m.cursors[key], nil
 }

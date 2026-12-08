@@ -486,6 +486,40 @@ func (s *BackupService) ListActiveProgress() []domain.Progress {
 	return s.backup.ListActiveProgress()
 }
 
+// DeleteRuns deletes historical run records by ID while excluding currently active runs.
+func (s *BackupService) DeleteRuns(ctx context.Context, ids []string) (int, error) {
+	if s.history == nil || len(ids) == 0 {
+		return 0, nil
+	}
+	var activeIDs map[string]struct{}
+	if s.backup != nil {
+		active := s.backup.ListActiveProgress()
+		if len(active) > 0 {
+			activeIDs = make(map[string]struct{}, len(active))
+			for _, p := range active {
+				if p.RunID != "" {
+					activeIDs[p.RunID] = struct{}{}
+				}
+			}
+		}
+	}
+	filtered := make([]string, 0, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, isActive := activeIDs[trimmed]; isActive {
+			continue
+		}
+		filtered = append(filtered, trimmed)
+	}
+	if len(filtered) == 0 {
+		return 0, nil
+	}
+	return s.history.DeleteRuns(ctx, filtered)
+}
+
 // RestoreService exposes snapshot listing, file browsing, diffing, restore, and FUSE mounting.
 type RestoreService struct {
 	restore       *usecase.RestoreUseCase

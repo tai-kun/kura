@@ -309,3 +309,100 @@ func TestTOMLConfigStore_CacheIsolationAndInvalidation(t *testing.T) {
 		t.Fatalf("expected snapshot name ExternalEdit, got %q", snap.Profiles[0].Name)
 	}
 }
+
+func TestSQLiteHistoryStore_DeleteRuns(t *testing.T) {
+	// Arrange
+	ctx := context.Background()
+	st, err := NewSQLiteHistoryStore(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteHistoryStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	base := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		fin := base.Add(time.Duration(i+1) * time.Minute)
+		rec := domain.RunRecord{
+			ID:            fmt.Sprintf("run-%d", i),
+			ProfileID:     "work",
+			TargetID:      "local",
+			Operation:     domain.RunOpBackup,
+			TriggerSource: domain.TriggerManual,
+			Status:        domain.RunStatusSuccess,
+			StartedAt:     base.Add(time.Duration(i) * time.Minute),
+			FinishedAt:    &fin,
+		}
+		if err := st.RecordRun(ctx, rec); err != nil {
+			t.Fatalf("RecordRun(%d): %v", i, err)
+		}
+	}
+
+	// Arrange: warm the query cache before deletion
+	before, err := st.QueryRuns(ctx, domain.RunFilter{Limit: 10})
+	if err != nil || len(before) != 5 {
+		t.Fatalf("QueryRuns before delete: len=%d err=%v", len(before), err)
+	}
+
+	// Act: empty slice & whitespace-only IDs
+	emptyCount, err := st.DeleteRuns(ctx, nil)
+	if err != nil || emptyCount != 0 {
+		t.Fatalf("DeleteRuns(nil) = (%d, %v), want (0, nil)", emptyCount, err)
+	}
+	blankCount, err := st.DeleteRuns(ctx, []string{"", "   "})
+	if err != nil || blankCount != 0 {
+		t.Fatalf("DeleteRuns(blank) = (%d, %v), want (0, nil)", blankCount, err)
+	}
+
+	// Act: delete multiple with duplicates, whitespace, and non-existent IDs
+	deleted, err := st.DeleteRuns(ctx, []string{"run-1", "run-3", "run-1", "  ", "does-not-exist", " run-3 "})
+	if err != nil || deleted != 2 {
+		t.Fatalf("DeleteRuns(mixed) = (%d, %v), want (2, nil)", deleted, err)
+	}
+
+	// Assert: cache invalidated and remaining records are exact
+	after, err := st.QueryRuns(ctx, domain.RunFilter{Limit: 10})
+	if err != nil || len(after) != 3 {
+		t.Fatalf("QueryRuns after delete: len=%d err=%v", len(after), err)
+	}
+	for _, r := range after {
+		if r.ID == "run-1" || r.ID == "run-3" {
+			t.Fatalf("expected deleted run %s to be absent from cached query", r.ID)
+		}
+	}
+
+	// Arrange: large batch exceeding maxDeleteRunsChunkSize (250) to verify chunked transaction deletion
+	const totalBulk = 560
+	const deleteBulk = 520
+	bulkIDs := make([]string, 0, deleteBulk)
+	for i := range totalBulk {
+		id := fmt.Sprintf("bulk-%04d", i)
+		fin := base.Add(time.Duration(i+10) * time.Second)
+		if err := st.RecordRun(ctx, domain.RunRecord{
+			ID:            id,
+			ProfileID:     "bulk",
+			TargetID:      "local",
+			Operation:     domain.RunOpBackup,
+			TriggerSource: domain.TriggerManual,
+			Status:        domain.RunStatusSuccess,
+			StartedAt:     base.Add(time.Duration(i) * time.Second),
+			FinishedAt:    &fin,
+		}); err != nil {
+			t.Fatalf("RecordRun(bulk %d): %v", i, err)
+		}
+		if i < deleteBulk {
+			bulkIDs = append(bulkIDs, id)
+		}
+	}
+
+	// Act
+	bulkDeleted, err := st.DeleteRuns(ctx, bulkIDs)
+
+	// Assert
+	if err != nil || bulkDeleted != deleteBulk {
+		t.Fatalf("DeleteRuns(bulk %d) = (%d, %v), want (%d, nil)", deleteBulk, bulkDeleted, err, deleteBulk)
+	}
+	bulkRemaining, err := st.QueryRuns(ctx, domain.RunFilter{ProfileID: "bulk", Limit: 100})
+	if err != nil || len(bulkRemaining) != totalBulk-deleteBulk {
+		t.Fatalf("expected %d remaining bulk runs, got %d (err=%v)", totalBulk-deleteBulk, len(bulkRemaining), err)
+	}
+}

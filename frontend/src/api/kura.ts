@@ -542,6 +542,24 @@ export const kuraApi = {
     }) => callGo<Array<RunRecord>>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
     listActiveProgress: () =>
       callGo<Array<Progress>>("BackupService", "ListActiveProgress", [], () => []),
+    deleteRuns: (ids: ReadonlyArray<string>) =>
+      callGo<number>("BackupService", "DeleteRuns", [ids], () => {
+        const idSet = new Set(ids);
+        const nowMs = Date.now();
+        const staleThresholdMs = 12 * 60 * 60 * 1000;
+        const before = fallbackRuns.length;
+        fallbackRuns = fallbackRuns.filter((r) => {
+          if (!idSet.has(r.id)) {
+            return true;
+          }
+          if (r.status !== "running" || r.finishedAt) {
+            return false;
+          }
+          const startMs = Date.parse(r.startedAt);
+          return !Number.isNaN(startMs) && nowMs - startMs <= staleThresholdMs;
+        });
+        return before - fallbackRuns.length;
+      }),
   },
 
   restore: {

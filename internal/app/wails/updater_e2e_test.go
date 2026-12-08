@@ -423,6 +423,9 @@ func (h *e2eHistoryStore) RecordRun(_ context.Context, _ domain.RunRecord) error
 func (h *e2eHistoryStore) QueryRuns(_ context.Context, _ domain.RunFilter) ([]domain.RunRecord, error) {
 	return nil, nil
 }
+func (h *e2eHistoryStore) DeleteRuns(_ context.Context, _ []string) (int, error) {
+	return 0, nil
+}
 func (h *e2eHistoryStore) GetCursor(_ context.Context, _ string) (string, error) { return "", nil }
 func (h *e2eHistoryStore) SetCursor(_ context.Context, _, _ string) error        { return nil }
 func (h *e2eHistoryStore) GetUpdateCache(_ context.Context) (*domain.UpdateCacheRecord, error) {

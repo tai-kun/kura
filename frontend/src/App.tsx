@@ -61,6 +61,7 @@ import {
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { RunHistoryPanel } from "./components/RunHistoryPanel";
+import type { DateRangeFilter } from "./components/RunHistoryPanel";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { StatusIndicator } from "./components/StatusIndicator";
 import { TargetEditor } from "./components/TargetEditor";
@@ -79,6 +80,7 @@ import {
   changeStoreTheme,
   clearUpdateProgress,
   computeUnreadDiagnostics,
+  deleteRuns,
   getInitialLoadPromise,
   getKuraSnapshot,
   notifyProfileMutated,
@@ -269,6 +271,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [diag, setDiag] = useState<{
     subTab: "history" | "environment";
     expandedRunId: string | null;
+    startedAtFilter: DateRangeFilter | null;
+    finishedAtFilter: DateRangeFilter | null;
     profileFilter: string;
     statusFilter: string;
     opFilter: string;
@@ -278,6 +282,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   }>({
     subTab: "history",
     expandedRunId: null,
+    startedAtFilter: null,
+    finishedAtFilter: null,
     profileFilter: "",
     statusFilter: "",
     opFilter: "",
@@ -1833,15 +1839,28 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             profiles={optimisticProfiles}
             lang={store.lang}
             t={t}
+            startedAtFilter={diag.startedAtFilter}
+            finishedAtFilter={diag.finishedAtFilter}
             profileFilter={diag.profileFilter}
             opFilter={diag.opFilter}
             statusFilter={diag.statusFilter}
             selectedRunId={diag.expandedRunId}
+            onStartedAtFilterChange={(startedAtFilter) => patchDiag({ startedAtFilter })}
+            onFinishedAtFilterChange={(finishedAtFilter) => patchDiag({ finishedAtFilter })}
             onProfileFilterChange={(profileFilter) => patchDiag({ profileFilter })}
             onOpFilterChange={(opFilter) => patchDiag({ opFilter })}
             onStatusFilterChange={(statusFilter) => patchDiag({ statusFilter })}
-            onResetFilters={() => patchDiag({ profileFilter: "", opFilter: "", statusFilter: "" })}
+            onResetFilters={() =>
+              patchDiag({
+                startedAtFilter: null,
+                finishedAtFilter: null,
+                profileFilter: "",
+                opFilter: "",
+                statusFilter: "",
+              })
+            }
             onSelectRun={(expandedRunId) => patchDiag({ expandedRunId })}
+            onDeleteRuns={deleteRuns}
             resolveProfileName={resolveProfileName}
             resolveTargetLabel={resolveTargetLabel}
             formatRunErrorDetail={formatRunErrorDetail}

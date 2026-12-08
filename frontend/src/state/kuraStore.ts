@@ -935,6 +935,50 @@ export async function cancelBackupRun(runId: string): Promise<boolean> {
   }
 }
 
+/** Deletes completed run history records by ID and updates store state consistently. */
+export async function deleteRuns(ids: ReadonlyArray<string>): Promise<number> {
+  const idSet = new Set<string>();
+  for (const rawId of ids) {
+    const trimmed = rawId.trim();
+    if (trimmed.length > 0) {
+      idSet.add(trimmed);
+    }
+  }
+  const uniqueIds = [...idSet];
+  if (uniqueIds.length === 0) {
+    return 0;
+  }
+  try {
+    const deleted = await kuraApi.backup.deleteRuns(uniqueIds);
+    updateSnapshot((prev) => {
+      const activeRunIds = new Set(
+        Object.values(selectActiveJobs(prev.runs, prev.activeProgress)).map((job) => job.runId),
+      );
+      const nextRuns = prev.runs.filter((r) => !idSet.has(r.id) || activeRunIds.has(r.id));
+      return {
+        ...prev,
+        runs: nextRuns,
+        diagnosticsRead: reconcileDiagnosticsRead(
+          nextRuns,
+          prev.health,
+          false,
+          prev.diagnosticsRead,
+        ),
+      };
+    });
+    if (deleted > 0) {
+      pushNotification(
+        translateFromStore("diagnostics.selection.deleted", { count: deleted }),
+        "success",
+      );
+    }
+    return deleted;
+  } catch (error) {
+    pushStoreActionError(error);
+    return 0;
+  }
+}
+
 function buildNextDiagnosticsReadState(
   runs: ReadonlyArray<RunRecord>,
   health: EnvHealth | null,

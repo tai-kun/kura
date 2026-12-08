@@ -888,6 +888,17 @@ th,
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.history-compact-date-filters {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-slot="popover-trigger"].history-col-filter-trigger.is-compact {
+  margin-left: 0;
+  border-color: var(--border);
+  background: var(--surface);
+}
 [data-slot="resizable"].history-resizable {
   flex: 1;
   min-height: 0;
@@ -958,20 +969,49 @@ th {
   color: var(--text);
 }
 
+.history-header-wrap,
+.history-row-wrap {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+}
+.history-row-wrap {
+  transition: background-color 120ms var(--ease-out);
+}
+.history-row-wrap:hover {
+  background: var(--surface-alt);
+}
+.history-row-wrap[data-checked] {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
+.history-row-wrap[data-selected] {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.history-checkbox-cell {
+  width: 36px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 8px;
+}
 .history-grid {
   display: grid;
   grid-template-columns:
     minmax(148px, 1.1fr)
     minmax(148px, 1.1fr)
-    minmax(180px, 1.8fr)
-    minmax(112px, 0.9fr)
-    minmax(108px, 0.85fr)
-    72px;
+    minmax(176px, 1.75fr)
+    minmax(108px, 0.9fr)
+    minmax(104px, 0.85fr)
+    68px;
   align-items: center;
   gap: 12px;
-  width: 100%;
+  flex: 1;
   min-width: 0;
-  padding: 0 18px 0 12px;
+  padding: 0 18px 0 6px;
   box-sizing: border-box;
 }
 .history-header-row {
@@ -1102,6 +1142,80 @@ th {
   flex-shrink: 0;
   color: var(--accent);
 }
+[data-slot="popover-content"].history-date-popover {
+  width: auto;
+  max-width: min(332px, 92vw);
+  padding: 12px;
+  gap: 10px;
+  border-radius: 10px;
+}
+.history-date-popover-head {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.history-date-summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.history-date-popover [data-slot="calendar"] {
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  width: 100%;
+}
+.history-date-popover [data-slot="calendar-previous"],
+.history-date-popover [data-slot="calendar-next"] {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+.history-date-popover [data-slot="calendar-grid"] {
+  width: 100%;
+}
+.history-date-popover [data-slot="calendar-grid"] th,
+.history-date-popover [data-slot="calendar-grid"] td {
+  padding: 0;
+  border-bottom: none;
+  text-align: center;
+}
+.history-date-popover [data-slot="calendar-day"][data-range-middle] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.history-date-popover
+  [data-slot="calendar-day"]:is(
+    [data-selected]:not([data-range-middle]),
+    [data-range-start],
+    [data-range-end]
+  ) {
+  background: var(--accent);
+  color: var(--stepper-active-fg);
+}
+.history-selection-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 18px 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+  flex-shrink: 0;
+}
+.history-selection-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
 .history-row {
   font-size: 13px;
 }
@@ -1115,12 +1229,10 @@ th {
   cursor: pointer;
   transition: background-color 120ms var(--ease-out);
 }
-.history-row-btn:hover {
-  background: var(--surface-alt);
-}
+.history-row-btn:hover,
 .history-row-btn[data-selected] {
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: transparent;
+  box-shadow: none;
 }
 .history-row .badge {
   justify-self: center;
@@ -1852,6 +1964,9 @@ th {
   .detail-grid {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+  .history-compact-date-filters {
+    display: flex;
   }
   .history-grid {
     grid-template-columns: minmax(120px, 1fr) 96px 88px;

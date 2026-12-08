@@ -56,6 +56,7 @@ export const PlayIcon = makeIcon(<polygon points="7 4 19 12 7 20 7 4" />);
 export const PlusIcon = makeIcon(<path d="M12 5v14M5 12h14" />);
 export const ChevronIcon = makeIcon(<path d="m6 9 6 6 6-6" />);
 export const CheckIcon = makeIcon(<path d="m5 12 4.5 4.5L19 7" />, 14, 1.75);
+export const MinusIcon = makeIcon(<path d="M5 12h14" />, 14, 1.75);
 
 export const LinkIcon = makeIcon(
   <>
