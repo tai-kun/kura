@@ -3,6 +3,7 @@ package wailsapp
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -427,6 +428,23 @@ func (m *memHistoryForSvc) QueryRuns(_ context.Context, filter domain.RunFilter)
 	}
 	return out, nil
 }
+func (m *memHistoryForSvc) DeleteRuns(_ context.Context, ids []string) (int, error) {
+	target := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		target[id] = struct{}{}
+	}
+	kept := make([]domain.RunRecord, 0, len(m.runs))
+	deleted := 0
+	for _, r := range m.runs {
+		if _, ok := target[r.ID]; ok {
+			deleted++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	m.runs = kept
+	return deleted, nil
+}
 func (m *memHistoryForSvc) GetCursor(context.Context, string) (string, error) { return "", nil }
 func (m *memHistoryForSvc) SetCursor(context.Context, string, string) error   { return nil }
 func (m *memHistoryForSvc) GetUpdateCache(context.Context) (*domain.UpdateCacheRecord, error) {
@@ -465,5 +483,65 @@ func TestBackupService_ListRunsReconcilesOrphanedRunningRecords(t *testing.T) {
 	}
 	if runs[0].Status != domain.RunStatusFailed || runs[0].FinishedAt == nil {
 		t.Fatalf("expected orphaned running record reconciled on ListRuns, got %+v", runs[0])
+	}
+}
+
+type svcStubInspector struct {
+	alivePID int
+}
+
+func (s svcStubInspector) Hostname() (string, error) { return "test-host", nil }
+func (s svcStubInspector) IsProcessAlive(pid int) bool {
+	return pid == s.alivePID
+}
+
+func TestBackupService_DeleteRunsAndActiveProtection(t *testing.T) {
+	// Arrange
+	runtimeDir := t.TempDir()
+	activeDir := filepath.Join(runtimeDir, "active-runs")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatalf("mkdir active-runs: %v", err)
+	}
+	activeState := `{"runId":"run-active","profileId":"work","targetId":"local","operation":"backup","triggerSource":"manual","pid":4242}`
+	if err := os.WriteFile(filepath.Join(activeDir, "work-local.json"), []byte(activeState), 0o600); err != nil {
+		t.Fatalf("write active run state: %v", err)
+	}
+	now := time.Now().UTC()
+	hist := &memHistoryForSvc{
+		runs: []domain.RunRecord{
+			{ID: "run-active", ProfileID: "work", TargetID: "local", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerManual, Status: domain.RunStatusRunning, StartedAt: now},
+			{ID: "run-done-1", ProfileID: "work", TargetID: "local", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerManual, Status: domain.RunStatusSuccess, StartedAt: now.Add(-2 * time.Minute), FinishedAt: &now},
+			{ID: "run-done-2", ProfileID: "work", TargetID: "local", Operation: domain.RunOpBackup, TriggerSource: domain.TriggerManual, Status: domain.RunStatusFailed, StartedAt: now.Add(-1 * time.Minute), FinishedAt: &now},
+		},
+	}
+	backupUC := usecase.NewBackupUseCase(usecase.BackupDeps{
+		History:    hist,
+		RuntimeDir: runtimeDir,
+		Inspector:  svcStubInspector{alivePID: 4242},
+	})
+	svc := NewBackupService(backupUC, hist)
+	nilHistSvc := NewBackupService(backupUC, nil)
+
+	// Act
+	nilCount, nilErr := nilHistSvc.DeleteRuns(context.Background(), []string{"run-done-1"})
+	activeOnlyCount, activeOnlyErr := svc.DeleteRuns(context.Background(), []string{"run-active", "  "})
+	mixedCount, mixedErr := svc.DeleteRuns(context.Background(), []string{"run-active", "run-done-1", "run-missing"})
+	remaining, listErr := hist.QueryRuns(context.Background(), domain.RunFilter{Limit: 10})
+
+	// Assert
+	if nilErr != nil || nilCount != 0 {
+		t.Fatalf("expected nil history guard to return (0, nil), got (%d, %v)", nilCount, nilErr)
+	}
+	if activeOnlyErr != nil || activeOnlyCount != 0 {
+		t.Fatalf("expected active-only deletion to return (0, nil), got (%d, %v)", activeOnlyCount, activeOnlyErr)
+	}
+	if mixedErr != nil || mixedCount != 1 {
+		t.Fatalf("expected mixed deletion to delete only 1 inactive run, got (%d, %v)", mixedCount, mixedErr)
+	}
+	if listErr != nil || len(remaining) != 2 {
+		t.Fatalf("expected 2 remaining runs (active + run-done-2), got %+v err=%v", remaining, listErr)
+	}
+	if remaining[0].ID != "run-active" || remaining[1].ID != "run-done-2" {
+		t.Fatalf("expected run-active and run-done-2 preserved, got %+v", remaining)
 	}
 }

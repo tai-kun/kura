@@ -103,6 +103,7 @@ type ConfigStore interface {
 type HistoryStore interface {
 	RecordRun(ctx context.Context, rec domain.RunRecord) error
 	QueryRuns(ctx context.Context, filter domain.RunFilter) ([]domain.RunRecord, error)
+	DeleteRuns(ctx context.Context, ids []string) (int, error)
 	GetCursor(ctx context.Context, key string) (string, error)
 	SetCursor(ctx context.Context, key, value string) error
 	GetUpdateCache(ctx context.Context) (*domain.UpdateCacheRecord, error)

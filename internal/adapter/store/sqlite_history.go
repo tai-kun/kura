@@ -24,6 +24,7 @@ const (
 	maxQueryRunsOffset      = 100000
 	maxStoredDetailLogBytes = 256 * 1024
 	maxCachedRunQueries     = 32
+	maxDeleteRunsChunkSize  = 250
 	sortableTimestampLayout = "2006-01-02T15:04:05.000000000Z"
 )
 
@@ -317,6 +318,67 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 		s.invalidateRunCache()
 	}
 	return err
+}
+
+// DeleteRuns removes run history records matching the given IDs in a single transaction.
+func (s *SQLiteHistoryStore) DeleteRuns(ctx context.Context, ids []string) (int, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin delete runs tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var totalDeleted int64
+	for start := 0; start < len(unique); start += maxDeleteRunsChunkSize {
+		end := min(start+maxDeleteRunsChunkSize, len(unique))
+		chunk := unique[start:end]
+
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+
+		res, err := tx.ExecContext(ctx, "DELETE FROM runs WHERE id IN ("+placeholders+")", args...) //nolint:gosec // placeholders are fixed "?" tokens
+		if err != nil {
+			return 0, fmt.Errorf("delete runs chunk: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("delete runs rows affected: %w", err)
+		}
+		totalDeleted += affected
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit delete runs tx: %w", err)
+	}
+	committed = true
+	s.invalidateRunCache()
+	return int(totalDeleted), nil
 }
 
 // QueryRuns returns filtered run records ordered newest-first.
