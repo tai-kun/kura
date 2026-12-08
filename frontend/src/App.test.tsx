@@ -662,14 +662,149 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
     // Assert
     expect(listSnaps).toHaveBeenCalledTimes(1);
     expect(screen.getByText("aaaa1111")).toBeTruthy();
-    const diffTrigger = screen.getByRole("button", { name: /2つの履歴の違いを見る/ });
-    expect(diffTrigger.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(diffTrigger);
-    expect(screen.getByLabelText("Compare snapshot")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /拡張子フィルタ/ })).toBeNull();
+    expect(screen.getByRole("combobox", { name: /絞り込み方法/ })).toBeTruthy();
+    const compareCb = screen.getByRole("checkbox", { name: /比較対象として選択: aaaa1111/ });
+    fireEvent.click(compareCb);
+    expect(compareCb.textContent?.trim()).toBe("1");
+    expect(screen.getByText("2件中1件選択")).toBeTruthy();
+    const diffBtn = screen.getByRole("button", { name: "差分を表示する" });
+    expect(diffBtn.hasAttribute("disabled")).toBe(true);
     const advTrigger = screen.getByRole("button", { name: /高度な復元オプション/ });
     expect(advTrigger.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(advTrigger);
     expect(screen.getByText("元の場所へ上書き復元")).toBeTruthy();
+  });
+
+  it("supports numbered 2-snapshot comparison checkboxes, fixed footer, diff dialog, and 3-mode file filtering", async () => {
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([prof]);
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.restore, "listSnapshots").mockResolvedValue([
+      {
+        id: "snap-1",
+        shortId: "aaaa1111",
+        time: "2026-12-06T00:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 1024,
+      },
+      {
+        id: "snap-2",
+        shortId: "bbbb2222",
+        time: "2026-12-05T00:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 1024,
+      },
+      {
+        id: "snap-3",
+        shortId: "cccc3333",
+        time: "2026-12-04T00:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 1024,
+      },
+    ]);
+    vi.spyOn(kuraApi.restore, "listFiles").mockResolvedValue([
+      {
+        name: "notes.md",
+        path: "~/Documents/notes.md",
+        type: "file",
+        size: 100,
+        mtime: "2026-12-06T00:00:00Z",
+        mode: 0o644,
+      },
+      {
+        name: "tax.pdf",
+        path: "~/Documents/tax.pdf",
+        type: "file",
+        size: 200,
+        mtime: "2026-12-06T00:00:00Z",
+        mode: 0o644,
+      },
+      {
+        name: "spec.md",
+        path: "~/Projects/docs/spec.md",
+        type: "file",
+        size: 300,
+        mtime: "2026-12-06T00:00:00Z",
+        mode: 0o644,
+      },
+    ]);
+    const diffSpy = vi
+      .spyOn(kuraApi.restore, "diff")
+      .mockResolvedValue([{ modifier: "+", path: "~/Documents/notes.md" }]);
+
+    await renderApp();
+    await act(async () => {
+      await refreshKuraData();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /復元・比較/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /過去の履歴を読み込む/ }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("aaaa1111"));
+    });
+
+    // 3-mode filter: name -> ext -> glob
+    const filterInput = screen.getByLabelText("ファイル名で絞り込み");
+    fireEvent.change(filterInput, { target: { value: "tax" } });
+    expect(screen.getByText(/tax\.pdf/)).toBeTruthy();
+    expect(screen.queryByText(/notes\.md/)).toBeNull();
+
+    // Switch to ext mode
+    fireEvent.click(screen.getByRole("combobox", { name: /絞り込み方法/ }));
+    fireEvent.click(screen.getByRole("option", { name: "拡張子" }));
+    fireEvent.change(screen.getByLabelText("拡張子で絞り込み"), { target: { value: "md" } });
+    expect(screen.getByText(/notes\.md/)).toBeTruthy();
+    expect(screen.getByText(/spec\.md/)).toBeTruthy();
+    expect(screen.queryByText(/tax\.pdf/)).toBeNull();
+
+    // Switch to glob mode
+    fireEvent.click(screen.getByRole("combobox", { name: /絞り込み方法/ }));
+    fireEvent.click(screen.getByRole("option", { name: "globパターン" }));
+    fireEvent.change(screen.getByLabelText("globパターンで絞り込み"), {
+      target: { value: "**/docs/*.md" },
+    });
+    expect(screen.getByText(/spec\.md/)).toBeTruthy();
+    expect(screen.queryByText(/notes\.md/)).toBeNull();
+
+    // Numbered compare checkboxes: 1 -> 2 -> 3rd disabled -> Show diff
+    const cb1 = screen.getByRole("checkbox", { name: /比較対象として選択: aaaa1111/ });
+    const cb2 = screen.getByRole("checkbox", { name: /比較対象として選択: bbbb2222/ });
+    const cb3 = screen.getByRole("checkbox", { name: /比較対象として選択: cccc3333/ });
+
+    expect(screen.queryByText(/2件中/)).toBeNull();
+    fireEvent.click(cb1);
+    expect(cb1.textContent?.trim()).toBe("1");
+    expect(screen.getByText("2件中1件選択")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "差分を表示する" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(cb3.getAttribute("aria-disabled")).not.toBe("true");
+
+    fireEvent.click(cb2);
+    expect(cb1.textContent?.trim()).toBe("1");
+    expect(cb2.textContent?.trim()).toBe("2");
+    expect(cb3.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("2件中2件選択")).toBeTruthy();
+    const diffBtn = screen.getByRole("button", { name: "差分を表示する" });
+    expect(diffBtn.hasAttribute("disabled")).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(diffBtn);
+    });
+    expect(diffSpy).toHaveBeenCalledWith("work", "local", "snap-1", "snap-2");
+    expect(screen.getByText(/\+\s+~\/Documents\/notes\.md/)).toBeTruthy();
   });
 });
 
