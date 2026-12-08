@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { formatDateTime, formatSchedule } from "./formatters";
+import { splitPathForMiddleEllipsis } from "./formatters";
 
 describe("formatDateTime & formatSchedule localization", () => {
   it("formats ISO UTC timestamps into natural localized strings without raw T/Z", () => {
@@ -34,5 +35,28 @@ describe("formatDateTime & formatSchedule localization", () => {
     expect(formatSchedule("manual", "ja")).toBe("手動のみ");
     expect(formatSchedule("", "en")).toBe("Manual only");
     expect(formatSchedule("daily 03:00", "en")).toBe("Daily (03:00)");
+  });
+});
+
+describe("splitPathForMiddleEllipsis", () => {
+  it("keeps short paths intact in start", () => {
+    expect(splitPathForMiddleEllipsis("README.md")).toEqual({ start: "README.md", end: "" });
+  });
+
+  it("splits normal nested paths at the last slash so prefix and filename stay visible", () => {
+    const res = splitPathForMiddleEllipsis("~/Documents/Projects/kura/architecture-notes.md");
+    expect(res).toEqual({
+      start: "~/Documents/Projects/kura",
+      end: "/architecture-notes.md",
+    });
+    expect(res.start + res.end).toBe("~/Documents/Projects/kura/architecture-notes.md");
+  });
+
+  it("splits very long filenames without losing the prefix or extension", () => {
+    const p = "~/Docs/very-long-quarterly-financial-report-2026-final-signed.pdf";
+    const res = splitPathForMiddleEllipsis(p);
+    expect(res.start.startsWith("~/Docs/")).toBe(true);
+    expect(res.end.endsWith(".pdf")).toBe(true);
+    expect(res.start + res.end).toBe(p);
   });
 });

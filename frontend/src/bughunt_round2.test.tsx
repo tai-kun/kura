@@ -100,7 +100,7 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     });
     expect(screen.getByText(/report\.pdf/)).toBeTruthy();
 
-    await selectOption("Restore target", /gdrive/);
+    await selectOption("Restore target", "Google ドライブ");
 
     expect(screen.queryByText("aaaa1111")).toBeNull();
     expect(screen.queryByText(/report\.pdf/)).toBeNull();
