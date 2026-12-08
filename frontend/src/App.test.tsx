@@ -1388,6 +1388,8 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     if (!dec2Cell || !dec5Cell) {
       throw new Error("Expected calendar day cells for 2026-12-02 and 2026-12-05");
     }
+    expect(dec2Cell.textContent?.trim()).toBe("2");
+    expect(dec5Cell.textContent?.trim()).toBe("5");
     fireEvent.click(dec2Cell);
     // Single-day selection immediately filters to Dec 2 only
     expect(screen.getByTestId("history-count").textContent).toBe("1 / 3 件");

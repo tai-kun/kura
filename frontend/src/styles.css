@@ -1208,6 +1208,9 @@ th {
   border-bottom: none;
   text-align: center;
 }
+.history-date-popover [data-slot="calendar-day"] {
+  font-weight: 400;
+}
 .history-date-popover [data-slot="calendar-day"][data-outside] {
   color: var(--text-muted);
   opacity: 0.38;

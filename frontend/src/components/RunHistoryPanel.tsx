@@ -436,7 +436,13 @@ function DateRangeFilterHeader({
                     <CalendarWeekdays>
                       {(index) => <CalendarWeekday index={index} />}
                     </CalendarWeekdays>
-                    <CalendarWeeks>{(cell) => <CalendarDay value={cell.date} />}</CalendarWeeks>
+                    <CalendarWeeks>
+                      {(cell) => (
+                        <CalendarDay value={cell.date}>
+                          {Number.parseInt(cell.date.slice(8, 10), 10)}
+                        </CalendarDay>
+                      )}
+                    </CalendarWeeks>
                   </>
                 )}
               </CalendarGrid>
