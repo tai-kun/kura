@@ -13,6 +13,14 @@ import type { ReactNode } from "react";
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/react/dialog";
 import { Input } from "@ui-sdk/react/input";
 import {
   Popover,
@@ -128,6 +136,8 @@ const STATUS_JA = new Map<string, string>([
 ]);
 const OP_JA = new Map<string, string>([
   ["backup", "バックアップ"],
+  ["sync", "同期"],
+  ["pull", "クラウド取得"],
   ["prune", "古い履歴の整理"],
   ["check", "整合性チェック"],
   ["restore", "復元"],
@@ -305,6 +315,8 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const [tab, setTab] = useState<NavTab>("dashboard");
   const [updateOpen, setUpdateOpen] = useState(false);
   const [updateCheckResult, setUpdateCheckResult] = useState<"up_to_date" | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
+  const [pullDestDir, setPullDestDir] = useState("");
   const [isPending, startTransition] = useTransition();
 
   const [optimisticProfiles, applyOptimisticProfiles] = useOptimistic(
@@ -498,7 +510,11 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
   const selectedPathSet = useMemo(() => new Set(restore.selectedPaths), [restore.selectedPaths]);
   const effectiveSelectedProfileId = selectedProfileId || optimisticProfiles[0]?.id || "";
   const effectiveRestoreProfileId = restore.profileId || optimisticProfiles[0]?.id || "";
-  const effectiveRestoreTargets = profileMap.get(effectiveRestoreProfileId)?.targets ?? [];
+  const allRestoreTargets = profileMap.get(effectiveRestoreProfileId)?.targets ?? [];
+  const localRestoreTargets = allRestoreTargets.filter((tgt) => tgt.type !== "gdrive");
+  const effectiveRestoreTargets =
+    localRestoreTargets.length > 0 ? localRestoreTargets : allRestoreTargets;
+  const restoreGDriveTarget = allRestoreTargets.find((tgt) => tgt.type === "gdrive");
   const effectiveRestoreTargetId = effectiveRestoreTargets.some((t) => t.id === restore.targetId)
     ? restore.targetId
     : (effectiveRestoreTargets.find((t) => t.primary)?.id ?? effectiveRestoreTargets[0]?.id ?? "");
@@ -964,7 +980,13 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                             ) : (
                               <PlayIcon />
                             )}
-                            {view.isRunning ? t("dashboard.running") : t("dashboard.run_now")}
+                            {tgt.type === "gdrive"
+                              ? view.isRunning
+                                ? ui("同期中…", "Syncing…")
+                                : ui("今すぐ同期", "Sync now")
+                              : view.isRunning
+                                ? t("dashboard.running")
+                                : t("dashboard.run_now")}
                           </Button>
                         </div>
                         <div className="row target-meta">
@@ -1168,30 +1190,49 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
             <RestoreIcon />
             {busy.snapshots ? ui("読み込み中…", "Loading…") : t("restore.select_snapshot")}
           </Button>
-          {store.health?.fuse.supported && (
-            <Button
-              className="restore-mount-btn"
-              disabled={
-                !store.health.fuse.available ||
-                !effectiveRestoreProfileId ||
-                !effectiveRestoreTargetId ||
-                busy.mount ||
-                busy.snapshots
-              }
-              onClick={() =>
-                runBusy("mount", async () => {
-                  const m = await kuraApi.restore.mount(
-                    effectiveRestoreProfileId,
-                    effectiveRestoreTargetId,
-                  );
-                  pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
-                  setStoreMounts(await kuraApi.restore.listMounts());
-                })
-              }
-            >
-              {busy.mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
-            </Button>
-          )}
+          <div className="row-compact restore-mount-btn">
+            {restoreGDriveTarget && (
+              <Button
+                disabled={!effectiveRestoreProfileId || busy.pull}
+                onClick={() => {
+                  const primaryLocal = effectiveRestoreTargets.find((t) => t.primary);
+                  const defaultRepo =
+                    typeof primaryLocal?.options.repo_path === "string"
+                      ? primaryLocal.options.repo_path
+                      : "";
+                  setPullDestDir(defaultRepo);
+                  setPullOpen(true);
+                }}
+              >
+                {busy.pull
+                  ? ui("取得中…", "Fetching…")
+                  : ui("Google ドライブから取得", "Fetch from Google Drive")}
+              </Button>
+            )}
+            {store.health?.fuse.supported && (
+              <Button
+                disabled={
+                  !store.health.fuse.available ||
+                  !effectiveRestoreProfileId ||
+                  !effectiveRestoreTargetId ||
+                  busy.mount ||
+                  busy.snapshots
+                }
+                onClick={() =>
+                  runBusy("mount", async () => {
+                    const m = await kuraApi.restore.mount(
+                      effectiveRestoreProfileId,
+                      effectiveRestoreTargetId,
+                    );
+                    pushNotification(`${t("restore.mount")}: ${m.mountDir}`, "success");
+                    setStoreMounts(await kuraApi.restore.listMounts());
+                  })
+                }
+              >
+                {busy.mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
+              </Button>
+            )}
+          </div>
         </div>
 
         <div className="restore-body">
@@ -1690,6 +1731,63 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           loading={Boolean(busy.diff)}
           lang={store.lang}
         />
+
+        <Dialog open={pullOpen} onOpenChange={setPullOpen}>
+          <DialogBackdrop />
+          <DialogContent>
+            <DialogTitle>
+              {ui("Google ドライブからバックアップを取得", "Fetch backup from Google Drive")}
+            </DialogTitle>
+            <DialogDescription>
+              {ui(
+                "Google ドライブ上の暗号化バックアップをローカルフォルダーへダウンロードします。完了後、この画面からそのまま履歴の確認と復元を行えます。",
+                "Downloads the encrypted repository from Google Drive to a local folder so you can browse snapshots and restore safely.",
+              )}
+            </DialogDescription>
+            <LabeledField label={ui("保存先ローカルフォルダー", "Destination local folder")}>
+              <Input
+                maxLength={INPUT_LIMITS.pathMaxLen}
+                value={pullDestDir}
+                onChange={(e) => setPullDestDir(e.target.value)}
+                placeholder={ui("例：~/Backups/kura/work-docs", "e.g. ~/Backups/kura/work-docs")}
+              />
+            </LabeledField>
+            <div className="row-compact" style={{ justifyContent: "flex-end", marginTop: 8 }}>
+              <DialogClose disabled={Boolean(busy.pull)}>{t("dashboard.cancel")}</DialogClose>
+              <Button
+                data-variant="solid"
+                disabled={
+                  Boolean(busy.pull) || pullDestDir.trim().length === 0 || !restoreGDriveTarget
+                }
+                onClick={() => {
+                  if (!restoreGDriveTarget) {
+                    return;
+                  }
+                  const target = restoreGDriveTarget;
+                  const dest = pullDestDir.trim();
+                  void runBusy("pull", async () => {
+                    await kuraApi.restore.pullFromMirror(
+                      effectiveRestoreProfileId,
+                      target.id,
+                      dest,
+                    );
+                    snapshotCacheRef.current.clear();
+                    setPullOpen(false);
+                    pushNotification(
+                      ui(
+                        "Google ドライブからローカルへの取得が完了しました",
+                        "Fetched repository from Google Drive to local storage",
+                      ),
+                      "success",
+                    );
+                  });
+                }}
+              >
+                {busy.pull ? ui("取得中…", "Fetching…") : ui("取得を開始", "Start fetch")}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
     );
   };
@@ -1806,11 +1904,12 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                 <div className="stack" style={{ paddingTop: 12 }}>
                   {activeProfile.targets.map((tgt) => {
                     const savedTarget = selectedProfile?.targets.find((x) => x.id === tgt.id);
+                    const isMirrorTarget = tgt.type === "gdrive";
                     const effectiveRetention =
                       !tgt.primary && (tgt.inheritRetention ?? true) && primaryTarget
                         ? primaryTarget.retention
                         : tgt.retention;
-                    const switches: ReadonlyArray<
+                    const allSwitches: ReadonlyArray<
                       readonly [string, string, boolean, (checked: boolean) => void]
                     > = [
                       [
@@ -1864,6 +1963,7 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                           ),
                       ],
                     ];
+                    const switches = isMirrorTarget ? allSwitches.slice(0, 1) : allSwitches;
 
                     return (
                       <div key={tgt.id} className="card-nested stack">
@@ -1907,32 +2007,41 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                 {ui("この保存先を削除", "Remove")}
                               </Button>
                             )}
-                            <Button
-                              disabled={busy.scan}
-                              onClick={() =>
-                                runBusy("scan", async () =>
-                                  setDryRunScan(
-                                    await kuraApi.profile.dryRunScan(activeProfile.id, tgt.id),
-                                  ),
-                                )
-                              }
-                            >
-                              {busy.scan ? ui("確認中…", "Scanning…") : t("profiles.dry_run_scan")}
-                            </Button>
-                            <Button
-                              disabled={busy.forget}
-                              onClick={() =>
-                                runBusy("forget", async () =>
-                                  setDryRunForget(
-                                    await kuraApi.profile.dryRunForget(activeProfile.id, tgt.id),
-                                  ),
-                                )
-                              }
-                            >
-                              {busy.forget
-                                ? ui("確認中…", "Checking…")
-                                : t("profiles.dry_run_forget")}
-                            </Button>
+                            {!isMirrorTarget && (
+                              <>
+                                <Button
+                                  disabled={busy.scan}
+                                  onClick={() =>
+                                    runBusy("scan", async () =>
+                                      setDryRunScan(
+                                        await kuraApi.profile.dryRunScan(activeProfile.id, tgt.id),
+                                      ),
+                                    )
+                                  }
+                                >
+                                  {busy.scan
+                                    ? ui("確認中…", "Scanning…")
+                                    : t("profiles.dry_run_scan")}
+                                </Button>
+                                <Button
+                                  disabled={busy.forget}
+                                  onClick={() =>
+                                    runBusy("forget", async () =>
+                                      setDryRunForget(
+                                        await kuraApi.profile.dryRunForget(
+                                          activeProfile.id,
+                                          tgt.id,
+                                        ),
+                                      ),
+                                    )
+                                  }
+                                >
+                                  {busy.forget
+                                    ? ui("確認中…", "Checking…")
+                                    : t("profiles.dry_run_forget")}
+                                </Button>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -1960,10 +2069,15 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
                                 {formatSchedule(tgt.schedule, store.lang)}
                               </span>
                             </CollapsibleTrigger>
-                            <span className="disclosure-retention">
-                              {ui("保存期間", "Retention")}:{" "}
-                              <RetentionPopover retention={effectiveRetention} lang={store.lang} />
-                            </span>
+                            {!isMirrorTarget && (
+                              <span className="disclosure-retention">
+                                {ui("保存期間", "Retention")}:{" "}
+                                <RetentionPopover
+                                  retention={effectiveRetention}
+                                  lang={store.lang}
+                                />
+                              </span>
+                            )}
                           </div>
                           <CollapsiblePanel>
                             <TargetEditor

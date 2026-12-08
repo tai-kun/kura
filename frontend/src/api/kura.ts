@@ -3,6 +3,7 @@ import jaCatalog from "../../../locales/ja.json";
 import { DEFAULT_GDRIVE_UPLOAD_LIMIT, convertUploadLimitToKiB } from "../lib/limits";
 import type {
   ActiveMount,
+  MirrorSyncResult,
   DiffEntry,
   DryRunScanResult,
   EnvHealth,
@@ -634,6 +635,14 @@ export const kuraApi = {
       callGo<Array<ActiveMount>>("RestoreService", "ListActiveMounts", [], () => [
         ...fallbackMounts,
       ]),
+    pullFromMirror: (profileId: string, targetId: string, destDir: string) =>
+      callGo<MirrorSyncResult>(
+        "RestoreService",
+        "PullFromMirror",
+        [profileId, targetId, destDir],
+        () => ({ filesTransferred: 12, bytesTransferred: 1024 * 1024 * 4 }),
+        0,
+      ),
   },
 
   system: {

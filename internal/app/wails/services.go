@@ -689,6 +689,22 @@ func (s *RestoreService) ListActiveMounts() []domain.ActiveMount {
 	return s.restore.ListActiveMounts()
 }
 
+// PullFromMirror pulls the encrypted restic repository from a remote mirror (e.g. gdrive) into a local folder.
+func (s *RestoreService) PullFromMirror(ctx context.Context, profileID, targetID, destDir string) (port.MirrorSyncResult, error) {
+	pID, err := domain.ParseProfileID(profileID)
+	if err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+	if strings.TrimSpace(targetID) != "" {
+		tID, parseErr := domain.ParseTargetID(targetID)
+		if parseErr != nil {
+			return port.MirrorSyncResult{}, parseErr
+		}
+		targetID = tID.String()
+	}
+	return s.restore.PullFromMirror(s.runContext(ctx), pID.String(), targetID, destDir)
+}
+
 // SystemService exposes environment diagnostics, settings, recovery sheet, diagnostic ZIP, i18n, and GDrive OAuth.
 type SystemService struct {
 	configStore      port.ConfigStore

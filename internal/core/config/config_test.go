@@ -178,8 +178,8 @@ func TestValidateProfileAllowsGDriveOnlyWithoutLocal(t *testing.T) {
 	if invErr != nil {
 		t.Fatalf("expected gdrive-only profile to satisfy invariants, got %v", invErr)
 	}
-	if len(jobs) != 3 {
-		t.Fatalf("expected 3 scheduled jobs for gdrive-only profile, got %d", len(jobs))
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 scheduled sync job for gdrive-only profile, got %d", len(jobs))
 	}
 }
 

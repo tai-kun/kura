@@ -21,22 +21,23 @@
 
 ## 2. Functional Requirements
 
-### 2.1 Storage Destination Model (Independent Repositories, Local-First Default, Extensible)
+### 2.1 Storage Destination Model (Local-First Repository + Encrypted Cloud Mirror)
 
 1. **Local-Only Default:** When creating a new profile, only the **local destination (`primary = true`)** is enabled by default, allowing immediate use without cloud setup or OAuth configuration.
-2. **Opt-In Additional Destinations:** External destinations such as Google Drive are optional and explicitly enabled per profile (default `enabled = false`).
-3. **Independent Repository Architecture:** Local and optional destinations each maintain completely separate `restic` repositories.
-   * Schedules, retention policies, file selections, and bandwidth limits can be configured independently per destination.
-   * If one destination is offline or unmounted, backups to other destinations continue uninterrupted, preventing repository corruption from cascading across targets.
-4. **Generalized Destination Providers:** Destination-specific differences (option validation, authentication, preflight checks, and `restic` URI resolution) are abstracted behind the `DestinationProvider` port. Supporting future backends (S3, SFTP, WebDAV, OneDrive, etc.) requires only implementing and registering a new provider without modifying core logic.
+2. **Opt-In Cloud Mirror (`gdrive`):** External cloud destinations such as Google Drive are optional and explicitly enabled per profile (default `enabled = false`).
+3. **Local-First Repository + `rclone sync` Mirror Architecture:**
+   * The **local `primary` target holds the sole `restic` repository** for the profile. All `restic` operations (`backup`, `forget`, `prune`, `check`, `snapshots`, `ls`, `diff`, `restore`, `mount`) run exclusively against the local repository so normal operations never hit Google Drive API rate limits or timeouts.
+   * The `gdrive` target acts as an **encrypted offsite mirror**: it synchronizes the local `restic` repository directory to Google Drive via `rclone sync` (preserving end-to-end `restic` encryption and standalone recoverability) instead of running `restic -r rclone:...` directly against Drive.
+   * **Independent Sync Schedule & Manual Trigger:** `gdrive` maintains its own schedule (e.g., daily at `04:00`) and bandwidth limit, and can also be triggered manually ("Sync Now").
+   * **Profile-Level Serialization:** Local `backup`/`maintain` and `gdrive` `sync` acquire a shared profile-level repository lock so an incomplete or actively pruned local repository is never uploaded mid-operation.
+   * **Sync Deletion Safety Guard:** Before running `rclone sync` (which propagates `prune` deletions to Google Drive so Drive storage is not exhausted), Kura verifies that the local `primary` destination is mounted (via `MountChecker`) and contains a valid `restic` `config` file, and enforces `--max-delete` safety limits to prevent empty directories from wiping remote backups.
+4. **Generalized Destination Providers:** Destination-specific differences (option validation, authentication, preflight checks, and `restic` URI / `rclone` remote resolution) are abstracted behind the `DestinationProvider` port.
 
-### 2.2 Local-Baseline Configuration Inheritance & Overrides
+### 2.2 Single-Repository Configuration & Backward Compatibility
 
-1. **Inheritance Mechanism:** The `primary` target (local) serves as the baseline within a profile. Optional targets (e.g., Google Drive) independently control inheritance for two configuration groups (both default to `true`):
-   * `inherit_selection` (source directories, `.gitignore` settings, Include/Exclude patterns)
-   * `inherit_retention` (GFS snapshot retention policy)
-2. **Dynamic Resolution:** While an inheritance flag is `true`, both execution and dry-run previews dynamically resolve against the `primary` target's current settings. Edits to local settings automatically propagate to inheriting targets.
-3. **UI Override Experience:** Toggling an inheritance switch `OFF` on an optional target immediately copies the current local values into the target's form as initial values, allowing the user to edit only the differences rather than starting from scratch.
+1. **Single Source of Truth in Local (`primary`):** Because `gdrive` mirrors the local `restic` repository rather than maintaining a separate repository, file selections (`paths`, `.gitignore`, Include/Exclude) and GFS retention/maintenance policies are configured once on the `primary` local target.
+2. **Mirror Target Settings:** Mirror targets (`gdrive`) expose only mirror-relevant settings: enabled toggle, sync schedule, Google Drive remote/subpath & OAuth credentials, and upload bandwidth cap (`upload_limit_kib`).
+3. **Backward Compatibility (`config.toml`):** Legacy `inherit_selection`, `inherit_retention`, and per-target `password_keyring_key` fields in existing `config.toml` files remain tolerated on load for non-breaking upgrades.
 
 ### 2.3 File Selection & Recursive `.gitignore` Evaluation
 
@@ -85,10 +86,8 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
 ### 2.6 Retention (GFS) & Split Maintenance
 
 1. **GFS Retention Policies:**
-   * Supports per-target `keep_last`, `keep_daily`, `keep_weekly`, and `keep_monthly` rules.
-   * Recommended default presets:
-     * Local: `keep_last=5, keep_daily=14, keep_weekly=8, keep_monthly=12`
-     * Google Drive: `keep_last=3, keep_daily=7, keep_weekly=4, keep_monthly=6`
+   * Configured on the profile's `primary` local repository with `keep_last`, `keep_daily`, `keep_weekly`, and `keep_monthly` rules (mirrored automatically to Google Drive via `rclone sync` after local `forget`/`prune`).
+   * Recommended default preset: `keep_last=5, keep_daily=14, keep_weekly=8, keep_monthly=12`
    * Defaults to **`--group-by tags`** (tag `profile:<id>`) so snapshot retention remains cohesive across host renames or machine migrations.
 2. **Deletion Guard & Dry Run:**
    * Enforces **`min_keep_guard >= 1`** (always retaining at least one snapshot) to prevent accidental total deletion from misconfiguration.
@@ -114,11 +113,14 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
 3. **Bandwidth Throttling:**
    * Network destinations support per-target upload limits (`upload_limit_kib`, `0` = unlimited), passed to `restic --limit-upload` (and `rclone --bwlimit` where applicable).
 
-### 2.8 Restore, Diff, & Cross-Machine Migration
+### 2.8 Restore, Diff, & Disaster Recovery
 
-1. **Built-In File Tree Restore (Primary Cross-OS Workflow):**
-   * Browse snapshots (`restic snapshots --json`) -> search and select items in a directory tree (`restic ls --json`) -> restore selected items (`restic restore`).
+1. **Built-In File Tree Restore (Primary Local-First Workflow):**
+   * Browse snapshots (`restic snapshots --json`) -> search and select items in a directory tree (`restic ls --json`) -> restore selected items (`restic restore`) strictly against the local repository for instant, rate-limit-free operation.
    * **Non-destructive restore is the default**, extracting into a user-chosen destination folder (e.g., `<dest>/restored_<timestamp>`). Overwriting original paths in place requires an explicit opt-in toggle and confirmation dialog.
+2. **Disaster Recovery Pull from Google Drive (`rclone copy` -> Local Restore):**
+   * When local storage is lost or restoring on a new machine, users never run `restic` directly over Google Drive APIs.
+   * Instead, both the **Restore & Diff** toolbar ("Fetch from Google Drive") and the **Connect Existing Repository Wizard** pull the encrypted `restic` repository from Google Drive to a chosen local directory via `rclone copy` (with Drive-tuned pacing/TPS limits), and then browse and restore from that local copy normally.
 2. **Snapshot Diff (`restic diff`):**
    * Compares any two snapshots and lists added, modified, and removed files.
 3. **On-Demand FUSE Mount (OS-Conditional):**
@@ -303,6 +305,12 @@ type SnapshotEngine interface {
 	Mount(ctx context.Context, spec RepoSpec, passwordCmd []string, mountDir string) (unmount func() error, err error)
 }
 
+// RepoMirror synchronizes a local restic repository to/from a remote rclone mirror.
+type RepoMirror interface {
+	SyncToRemote(ctx context.Context, req MirrorSyncRequest, onProgress func(Progress)) (MirrorSyncResult, error)
+	PullFromRemote(ctx context.Context, req MirrorPullRequest, onProgress func(Progress)) (MirrorSyncResult, error)
+}
+
 type ConfigStore interface {
 	Load(ctx context.Context) (AppConfig, error)
 	Save(ctx context.Context, cfg AppConfig) error
@@ -402,7 +410,7 @@ type LockInfo struct {
 | :--- | :--- |
 | `ProfileService` | `ListProfiles`, `SaveProfile`, `DeleteProfile`, `DryRunScan(profileID, targetID)`, `DryRunForget(profileID, targetID)`, `ExportProfileTOML`, `ImportProfileTOML`, `ConnectExistingRepo` |
 | `BackupService` | `RunNow(profileID, targetID)`, `CancelRun(runID)`, `RunMaintenance(profileID, targetID, mode)`, `UnlockManual(profileID, targetID)`, `ListRuns(filter)` |
-| `RestoreService` | `ListSnapshots`, `ListFiles`, `DiffSnapshots`, `RestoreFiles`, `MountSnapshot`, `UnmountSnapshot`, `ListActiveMounts` |
+| `RestoreService` | `ListSnapshots`, `ListFiles`, `DiffSnapshots`, `RestoreFiles`, `MountSnapshot`, `UnmountSnapshot`, `ListActiveMounts`, `PullFromMirror` |
 | `SystemService` | `HealthCheck`, `GetSettings`, `SaveSettings`, `GetRecoverySheet`, `ExportDiagnosticZip`, `GetTranslations(lang)`, `StartGDriveOAuth` |
 | `UpdateService` | `GetUpdateStatus`, `CheckNow`, `SkipVersion`, `ApplyUpgrade` |
 
@@ -539,7 +547,7 @@ CREATE TABLE IF NOT EXISTS runs (
     id                TEXT PRIMARY KEY,
     profile_id        TEXT NOT NULL,
     target_id         TEXT NOT NULL,
-    operation         TEXT NOT NULL, -- 'backup' | 'prune' | 'check' | 'restore' | 'unlock'
+    operation         TEXT NOT NULL, -- 'backup' | 'sync' | 'pull' | 'prune' | 'check' | 'restore' | 'unlock'
     trigger_source    TEXT NOT NULL, -- 'manual' | 'schedule'
     status            TEXT NOT NULL, -- 'running' | 'success' | 'warning' | 'failed' | 'canceled' | 'skipped'
     started_at        TEXT NOT NULL, -- RFC3339 UTC
@@ -599,11 +607,11 @@ CREATE TABLE IF NOT EXISTS update_cache (
 
 ### 5.1 Primary Layout
 
-* **Top Fixed Navigation Tabs (4 Views):**
-  1. **Dashboard:** Profile cards with per-target status (local shown by default; optional destinations shown only when enabled), last successful run time, next scheduled run, unmounted indicator, "Run Now" trigger, live progress bar (transfer speed, current file, cancel button).
-  2. **Restore & Diff:** Profile/target selector -> snapshot list (hostname, tags, size) -> searchable built-in file tree with checkboxes -> **"Restore to Folder" (default)** / "Overwrite Original Path" (confirmation-gated) / "Diff Against Snapshot" / "Mount & Browse" (supported OSes only).
-  3. **Profiles:** Left pane for profile list + "New Profile", "Connect Existing Repo", and "Import/Export". Right pane split into **"Local (Baseline)"** and **"Additional Destinations (Optional)"**. Optional targets expose "Inherit Selection from Local" and "Inherit Retention from Local" toggles, and every target provides both a **Dry-Run File Tree Preview** and a **`forget --dry-run` Preview**.
-  4. **Logs & Diagnostics:** Filterable run history (by profile, target, status), skipped-file breakdown, external tool health checks (`restic`, `rclone`, Go PQ-TLS support, `fuse3`, scheduler status), App-Independent Recovery Sheet viewer/exporter, and Diagnostic ZIP export.
+* **Top Fixed Navigation Tabs (4 Views, Preserving Existing Layout):**
+  1. **Dashboard:** Profile cards with per-target status (local shown by default; `gdrive` mirror shown when enabled), last successful run/sync time, next scheduled run, unmounted indicator, "Run Now" / "Sync Now" trigger, live progress bar (transfer speed, current file, cancel button).
+  2. **Restore & Diff:** Profile selector (local repository) + **"Fetch from Google Drive"** disaster-recovery button in the toolbar -> resizable split with snapshot list (ID, time, size, numbered 1/2 compare checkboxes) and searchable middle-truncated file tree -> **"Restore to Folder" (default)** / "Overwrite Original Path" (confirmation-gated) / "Diff Against Snapshot" (virtualized tree dialog) / "Mount & Browse" (supported OSes only).
+  3. **Profiles:** Left pane for profile list + "New Profile", "Connect Existing Repo", and "Import/Export". Right pane split into **"Primary (Local)"** (selection, `.gitignore`, GFS retention, dry-run previews) and **"Additional Mirror (Google Drive)"** (enabled toggle, sync schedule, OAuth/remote path, bandwidth limit — omitting redundant per-mirror selection/retention inheritance toggles).
+  4. **Logs & Diagnostics:** Filterable run history (by profile, operation including `sync`/`pull`, status, date range), skipped-file breakdown, external tool health checks (`restic`, `rclone`, Go PQ-TLS support, `fuse3`, scheduler status), App-Independent Recovery Sheet viewer/exporter, and Diagnostic ZIP export.
 * **Bottom Status Bar:**
   * Left: Environment health summary (Healthy / Attention Needed).
   * Center: Active background job indicator and mounted FUSE snapshot counter (with one-click Unmount All).

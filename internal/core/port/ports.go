@@ -92,6 +92,34 @@ type SnapshotEngine interface {
 	Mount(ctx context.Context, spec RepoSpec, passwordCmd []string, mountDir string) (unmount func() error, err error)
 }
 
+// MirrorSyncRequest configures an rclone sync from the primary local restic repository to a remote mirror.
+type MirrorSyncRequest struct {
+	LocalRepoPath  string
+	RemoteSpec     RepoSpec
+	UploadLimitKiB int
+	MaxDelete      int
+}
+
+// MirrorPullRequest configures an rclone copy from a remote mirror into a local directory for disaster recovery.
+type MirrorPullRequest struct {
+	RemoteSpec     RepoSpec
+	LocalRepoPath  string
+	UploadLimitKiB int
+}
+
+// MirrorSyncResult summarizes an rclone sync or pull operation.
+type MirrorSyncResult struct {
+	FilesTransferred int64  `json:"filesTransferred"`
+	BytesTransferred int64  `json:"bytesTransferred"`
+	DetailLog        string `json:"detailLog,omitempty"`
+}
+
+// RepoMirror synchronizes a local restic repository to/from a remote rclone mirror.
+type RepoMirror interface {
+	SyncToRemote(ctx context.Context, req MirrorSyncRequest, onProgress func(domain.Progress)) (MirrorSyncResult, error)
+	PullFromRemote(ctx context.Context, req MirrorPullRequest, onProgress func(domain.Progress)) (MirrorSyncResult, error)
+}
+
 // ConfigStore persists and loads the application TOML configuration.
 type ConfigStore interface {
 	Load(ctx context.Context) (domain.AppConfig, error)

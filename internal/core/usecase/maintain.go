@@ -79,17 +79,22 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 		StartedAt:     startedAt,
 	}
 
-	targetKey := fmt.Sprintf("%s:%s", profileID, targetID)
-	if !u.acquireInProcessTarget(targetKey) {
-		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": targetKey}))
+	if target.Type == "gdrive" {
+		appendDetailLog(&rec, "mirror target relies on primary local repository maintenance; skipping separate remote prune/check")
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, nil)
 	}
-	defer u.releaseInProcessTarget(targetKey)
+
+	repoLockKey := fmt.Sprintf("profile:%s", profileID)
+	if !u.acquireInProcessTarget(repoLockKey) {
+		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": repoLockKey}))
+	}
+	defer u.releaseInProcessTarget(repoLockKey)
 
 	runCtx, untrack := u.trackRun(ctx, runID)
 	defer untrack()
 
 	if u.locker != nil {
-		release, lockErr := u.locker.Acquire(runCtx, targetKey)
+		release, lockErr := u.locker.Acquire(runCtx, repoLockKey)
 		if lockErr != nil {
 			return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, lockErr)
 		}

@@ -250,3 +250,9 @@ export interface ImportPreview {
   profile: Profile;
   missingPaths: Array<{ originalPath: string; remappedPath: string; exists: boolean }>;
 }
+
+export interface MirrorSyncResult {
+  filesTransferred: number;
+  bytesTransferred: number;
+  detailLog?: string;
+}
