@@ -13,14 +13,6 @@ import type { ReactNode } from "react";
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@ui-sdk/react/dialog";
 import { Input } from "@ui-sdk/react/input";
 import {
   Popover,
@@ -70,6 +62,7 @@ import {
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { RunHistoryPanel } from "./components/RunHistoryPanel";
+import { SnapshotDiffDialog } from "./components/SnapshotDiffDialog";
 import type { DateRangeFilter } from "./components/RunHistoryPanel";
 import { ConnectExistingDialog, FirstRunWizardDialog } from "./components/SetupWizards";
 import { StatusIndicator } from "./components/StatusIndicator";
@@ -1479,42 +1472,17 @@ function AppWorkspace({ initialLoad }: { initialLoad: Promise<void> }) {
           )}
         </div>
 
-        <Dialog open={restore.diffOpen} onOpenChange={(diffOpen) => patchRestore({ diffOpen })}>
-          <DialogBackdrop />
-          <DialogContent className="restore-diff-dialog">
-            <div className="row-between">
-              <DialogTitle>{t("restore.diff")}</DialogTitle>
-              {!busy.diff && <span className="badge">{restore.diff.length}</span>}
-            </div>
-            {compareSnapshotA && compareSnapshotB && (
-              <DialogDescription className="restore-diff-meta">
-                <code>{compareSnapshotA.shortId}</code> (
-                {formatDateTime(compareSnapshotA.time, store.lang)}){" → "}
-                <code>{compareSnapshotB.shortId}</code> (
-                {formatDateTime(compareSnapshotB.time, store.lang)})
-              </DialogDescription>
-            )}
-            {busy.diff ? (
-              <SkeletonLines />
-            ) : restore.diff.length === 0 ? (
-              <EmptyState
-                icon={false}
-                compact
-                description={ui(
-                  "2つの履歴の間に差分はありません",
-                  "No differences between the two snapshots",
-                )}
-              />
-            ) : (
-              <div className="card-nested pre-box restore-diff-output">
-                {restore.diff.map((d) => `${d.modifier}  ${d.path}`).join("\n")}
-              </div>
-            )}
-            <div className="row-compact" style={{ justifyContent: "flex-end" }}>
-              <DialogClose>{ui("閉じる", "Close")}</DialogClose>
-            </div>
-          </DialogContent>
-        </Dialog>
+        <SnapshotDiffDialog
+          key={`${restore.compareIds.join(":")}#${restore.diffOpen ? "open" : "closed"}`}
+          open={restore.diffOpen}
+          onOpenChange={(diffOpen) => patchRestore({ diffOpen })}
+          title={t("restore.diff")}
+          snapshotA={compareSnapshotA}
+          snapshotB={compareSnapshotB}
+          entries={restore.diff}
+          loading={Boolean(busy.diff)}
+          lang={store.lang}
+        />
       </div>
     );
   };

@@ -250,10 +250,10 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
             case "RestoreService.ListFiles": return DEMO_FILES;
             case "RestoreService.DiffSnapshots":
               return [
-                { modifier: "+", path: "~/Documents/2026-tax-receipts.pdf" },
-                { modifier: "M", path: "~/Documents/architecture-notes.md" },
-                { modifier: "M", path: "~/Projects/kura/docs/spec.md" },
-                { modifier: "-", path: "~/Documents/old-draft-2025.md" },
+                { modifier: "+", path: "~/Documents/2026-tax-receipts.pdf", sizeDiff: 1887436 },
+                { modifier: "M", path: "~/Documents/architecture-notes.md", sizeDiff: 4096 },
+                { modifier: "M", path: "~/Projects/kura/docs/spec.md", sizeDiff: 12800 },
+                { modifier: "-", path: "~/Documents/old-draft-2025.md", sizeDiff: -18432 },
               ];
             case "SystemService.HealthCheck":
               return {
