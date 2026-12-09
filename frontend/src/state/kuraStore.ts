@@ -7,6 +7,7 @@ import {
   parseKuraError,
   resetFallbackApiForTest,
 } from "../api/kura";
+import { isSupportedLanguage } from "../lib/i18n";
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
   ActiveMount,
@@ -57,6 +58,7 @@ export interface UnreadDiagnosticsSummary {
 }
 
 const LEGACY_SWR_STORAGE_KEY = "kura:swr:v1";
+const LANG_STORAGE_KEY = "kura:lang";
 const THEME_STORAGE_KEY = "kura:theme:v1";
 const DEFAULT_EXCLUDE_STORAGE_KEY = "kura:default-exclude:v1";
 export const DIAGNOSTICS_READ_STORAGE_KEY = "kura:diagnostics-read:v1";
@@ -84,15 +86,6 @@ const WARNING_ERROR_CODES = new Set([
   "error.retention.min_keep_guard",
   "error.target.unmounted",
   "error.process.locked",
-]);
-
-const STATUS_JA = new Map<string, string>([
-  ["success", "成功"],
-  ["warning", "警告"],
-  ["failed", "失敗"],
-  ["skipped", "スキップ"],
-  ["canceled", "キャンセル"],
-  ["running", "実行中"],
 ]);
 
 export const kuraToaster = createToaster({ duration: 4500 });
@@ -195,8 +188,7 @@ function notifyRunCompleted(rec: RunRecord): void {
   const profileName = profile?.name || rec.profileId;
   const target = profile?.targets.find((tgt) => tgt.id === rec.targetId);
   const targetLabel = target ? translateFromStore(`provider.${target.type}.name`) : rec.targetId;
-  const statusText =
-    snapshot.lang === "ja" ? (STATUS_JA.get(rec.status) ?? rec.status) : rec.status;
+  const statusText = translateFromStore(`status.label.${rec.status}`);
   const severity: NotificationSeverity =
     rec.status === "failed"
       ? "error"
@@ -214,7 +206,7 @@ function notifyRunCompleted(rec: RunRecord): void {
 }
 
 function pushStoreActionError(error: unknown): void {
-  const fallback = snapshot.lang === "ja" ? "操作に失敗しました" : "Operation failed";
+  const fallback = translateFromStore("common.operation_failed");
   const parsed = parseKuraError(error, translateFromStore, fallback);
   const severity: NotificationSeverity =
     parsed.code && WARNING_ERROR_CODES.has(parsed.code) ? "warning" : "error";
@@ -257,6 +249,17 @@ function applyThemeToDocument(theme: ThemePreference): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = resolveEffectiveTheme(theme);
   }
+}
+
+function readStoredLanguage(): Language {
+  let lang: Language = "ja";
+  tryStorage(() => {
+    const raw = localStorage.getItem(LANG_STORAGE_KEY);
+    if (raw && isSupportedLanguage(raw)) {
+      lang = raw;
+    }
+  });
+  return lang;
 }
 
 function readStoredTheme(): ThemePreference {
@@ -427,15 +430,16 @@ const toErrorMessage = (reason: unknown): string =>
 
 function createInitialSnapshot(): KuraSnapshot {
   tryStorage(() => localStorage.removeItem(LEGACY_SWR_STORAGE_KEY));
+  const lang = readStoredLanguage();
   const theme = readStoredTheme();
   applyThemeToDocument(theme);
   return {
     initialized: false,
     revalidating: false,
-    lang: "ja",
+    lang,
     theme,
     defaultExcludePatterns: readStoredDefaultExclude(),
-    dict: embeddedCatalogs.ja,
+    dict: embeddedCatalogs[lang],
     profiles: [],
     runs: [],
     health: null,
@@ -879,7 +883,7 @@ export async function runBackupTarget(
     percent: 0,
     bytesDone: 0,
     bytesTotal: 0,
-    currentFile: snapshot.lang === "ja" ? "準備中…" : "Preparing…",
+    currentFile: translateFromStore("common.preparing"),
     speedBps: 0,
   });
 
@@ -1159,11 +1163,7 @@ export function pushNotification(
 
   const toastDescription =
     item.description ??
-    (item.detail
-      ? snapshot.lang === "ja"
-        ? "詳細は通知センターで確認できます"
-        : "See details in Notification Center"
-      : undefined);
+    (item.detail ? translateFromStore("notifications.detail_in_center") : undefined);
 
   const toastOpts = {
     id,
@@ -1273,6 +1273,7 @@ export function changeStoreLanguage(lang: Language): void {
   if (typeof document !== "undefined") {
     document.documentElement.lang = lang;
   }
+  tryStorage(() => localStorage.setItem(LANG_STORAGE_KEY, lang));
   updateSnapshot((prev) => ({ ...prev, lang, dict: embeddedCatalogs[lang] }));
   void kuraApi.system
     .getTranslations(lang)
@@ -1318,6 +1319,7 @@ export function resetKuraStoreForTest(): void {
   diagnosticsTabActive = false;
   tryStorage(() => {
     localStorage.removeItem(LEGACY_SWR_STORAGE_KEY);
+    localStorage.removeItem(LANG_STORAGE_KEY);
     localStorage.removeItem(THEME_STORAGE_KEY);
     localStorage.removeItem(DEFAULT_EXCLUDE_STORAGE_KEY);
     localStorage.removeItem(DIAGNOSTICS_READ_STORAGE_KEY);

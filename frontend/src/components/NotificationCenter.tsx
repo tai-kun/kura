@@ -4,6 +4,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/s
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/solid/toast";
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup } from "solid-js";
 import { formatDateTime } from "../lib/formatters";
+import { tLang } from "../lib/i18n";
 import {
   clearNotifications,
   dismissNotification,
@@ -51,7 +52,8 @@ function SeverityIcon(props: { severity: NotificationSeverity }) {
 }
 
 function NotificationDetailCollapsible(props: { detail: string; lang: Language }) {
-  const isJa = () => props.lang === "ja";
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | null = null;
 
@@ -86,28 +88,18 @@ function NotificationDetailCollapsible(props: { detail: string; lang: Language }
       <Collapsible class="notif-detail-collapsible">
         <div class="notif-detail-actions">
           <CollapsibleTrigger class="notif-detail-toggle">
-            {(state) =>
-              state.open
-                ? isJa()
-                  ? "詳細を隠す"
-                  : "Hide details"
-                : isJa()
-                  ? "詳細を表示"
-                  : "Show details"
-            }
+            {(state) => (state.open ? t("common.hide_details") : t("common.show_details"))}
           </CollapsibleTrigger>
           <Button
             type="button"
             class="notif-detail-copy"
-            aria-label={isJa() ? "詳細をコピー" : "Copy details"}
+            aria-label={t("common.copy_details")}
             onClick={handleCopy}
           >
             <Show when={copied()} fallback={<CopyIcon size={12} />}>
               <CheckIcon size={12} />
             </Show>
-            <span>
-              {copied() ? (isJa() ? "コピー済み" : "Copied") : isJa() ? "コピー" : "Copy"}
-            </span>
+            <span>{copied() ? t("common.copied") : t("common.copy")}</span>
           </Button>
         </div>
         <CollapsiblePanel class="notif-detail-panel">
@@ -119,7 +111,7 @@ function NotificationDetailCollapsible(props: { detail: string; lang: Language }
 }
 
 export function KuraToastRegion(props: { lang: Language }) {
-  const isJa = () => props.lang === "ja";
+  const t = (key: string) => tLang(props.lang, key);
   return (
     <ToastRegion
       toaster={kuraToaster}
@@ -127,7 +119,7 @@ export function KuraToastRegion(props: { lang: Language }) {
       align="end"
       maxVisible={4}
       class="kura-toast-region"
-      aria-label={isJa() ? "通知" : "Notifications"}
+      aria-label={t("notifications.title")}
     >
       {(item) => {
         const severity: NotificationSeverity =
@@ -146,7 +138,7 @@ export function KuraToastRegion(props: { lang: Language }) {
                 <ToastDescription class="kura-toast-desc" />
               </Show>
             </div>
-            <ToastClose class="kura-toast-close" aria-label={isJa() ? "閉じる" : "Dismiss"}>
+            <ToastClose class="kura-toast-close" aria-label={t("common.dismiss")}>
               <XIcon size={14} />
             </ToastClose>
           </Toast>
@@ -161,7 +153,8 @@ export function NotificationCenterButton(props: {
   notifications: ReadonlyArray<NotificationItem>;
 }) {
   const [open, setOpen] = createSignal(false);
-  const isJa = () => props.lang === "ja";
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
   const unread = createMemo(() => props.notifications.filter((n) => !n.read));
   const unreadCount = () => unread().length;
   const badgeTone = createMemo(() =>
@@ -192,16 +185,12 @@ export function NotificationCenterButton(props: {
         data-testid="notification-center-trigger"
         aria-label={
           unreadCount() > 0
-            ? isJa()
-              ? `通知（未読 ${unreadCount()} 件）`
-              : `Notifications (${unreadCount()} unread)`
-            : isJa()
-              ? "通知"
-              : "Notifications"
+            ? t("notifications.unread_aria", { count: unreadCount() })
+            : t("notifications.title")
         }
       >
         <BellIcon size={14} />
-        <span>{isJa() ? "通知" : "Notifications"}</span>
+        <span>{t("notifications.title")}</span>
         <Show when={unreadCount() > 0}>
           <span
             class={`notif-badge notif-badge-${badgeTone()}`}
@@ -219,14 +208,14 @@ export function NotificationCenterButton(props: {
       >
         <div class="row-between notif-popover-head">
           <PopoverTitle class="notif-popover-title">
-            {isJa() ? "通知" : "Notifications"}
+            {t("notifications.title")}
             <Show when={props.notifications.length > 0}>
               <span class="notif-popover-count">{props.notifications.length}</span>
             </Show>
           </PopoverTitle>
           <Show when={props.notifications.length > 0}>
             <Button type="button" class="notif-clear-btn" onClick={() => clearNotifications()}>
-              {isJa() ? "すべてクリア" : "Clear all"}
+              {t("notifications.clear_all")}
             </Button>
           </Show>
         </div>
@@ -236,11 +225,11 @@ export function NotificationCenterButton(props: {
           fallback={
             <div class="notif-empty">
               <BellIcon size={20} />
-              <span>{isJa() ? "通知はありません" : "No notifications"}</span>
+              <span>{t("notifications.empty")}</span>
             </div>
           }
         >
-          <ul class="notif-list" aria-label={isJa() ? "過去の通知" : "Notification history"}>
+          <ul class="notif-list" aria-label={t("notifications.history_aria")}>
             <For each={props.notifications}>
               {(n) => (
                 <li class={`notif-item notif-item-${n.severity}`}>
@@ -260,7 +249,7 @@ export function NotificationCenterButton(props: {
                   <Button
                     type="button"
                     class="notif-item-close"
-                    aria-label={isJa() ? "この通知を削除" : "Remove notification"}
+                    aria-label={t("notifications.remove_aria")}
                     onClick={() => dismissNotification(n.id)}
                   >
                     <XIcon size={12} />
@@ -272,11 +261,7 @@ export function NotificationCenterButton(props: {
         </Show>
 
         <Show when={hasLowSeverity()}>
-          <div class="notif-popover-foot">
-            {isJa()
-              ? "完了・情報通知は一定時間で自動消去されます"
-              : "Info and success notifications expire automatically."}
-          </div>
+          <div class="notif-popover-foot">{t("notifications.expire_note")}</div>
         </Show>
       </PopoverContent>
     </Popover>

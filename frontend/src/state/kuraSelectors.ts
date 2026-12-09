@@ -108,8 +108,7 @@ function translateFromSnapshot(
   return msg;
 }
 
-function localizedStatusLabel(status: EffectiveRunStatus, lang: Language, t: TranslateFn): string {
-  const isJa = lang === "ja";
+function localizedStatusLabel(status: EffectiveRunStatus, _lang: Language, t: TranslateFn): string {
   switch (status) {
     case "running":
       return t("dashboard.status.running");
@@ -122,9 +121,9 @@ function localizedStatusLabel(status: EffectiveRunStatus, lang: Language, t: Tra
     case "failed":
       return t("dashboard.status.failed");
     case "skipped":
-      return isJa ? "スキップ" : "skipped";
+      return t("status.label.skipped");
     case "canceled":
-      return isJa ? "キャンセル" : "canceled";
+      return t("status.label.canceled");
   }
 }
 
@@ -402,7 +401,7 @@ export function selectTargetView(
 export function selectFooterBackupSummary(
   profiles: ReadonlyArray<Profile>,
   activeJobs: ActiveJobsMap,
-  lang: Language,
+  _lang: Language,
   t: TranslateFn,
 ): FooterBackupSummary {
   const jobs = Object.values(activeJobs);
@@ -440,7 +439,7 @@ export function selectFooterBackupSummary(
     name: resolveName(first.profileId),
     others: jobs.length - 1,
   });
-  const bgLabel = lang === "ja" ? "バックグラウンド" : "background";
+  const bgLabel = t("common.background");
   const title = jobs
     .map((job) =>
       job.progress

@@ -1,10 +1,11 @@
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { createSignal, onCleanup } from "solid-js";
+import { tLang } from "../lib/i18n";
 import type { Language, RetentionConfig } from "../types/kura";
 
 export function RetentionPopover(props: { retention: RetentionConfig; lang: Language }) {
-  const isJa = () => props.lang === "ja";
-  const ui = (ja: string, en: string) => (isJa() ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
 
   const [open, setOpen] = createSignal(false);
   let openTimer: number | null = null;
@@ -53,10 +54,7 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
       >
         <PopoverTrigger
           class="dotted-trigger"
-          aria-label={ui(
-            `保存期間の詳細を表示 (${compactLabel()})`,
-            `Show retention details (${compactLabel()})`,
-          )}
+          aria-label={t("retention.popover.aria", { summary: compactLabel() })}
           onClick={(e) => {
             e.stopPropagation();
           }}
@@ -75,26 +73,19 @@ export function RetentionPopover(props: { retention: RetentionConfig; lang: Lang
           onMouseEnter={clearTimers}
           onMouseLeave={scheduleClose}
         >
-          <PopoverTitle>{ui("世代管理（保存期間）の内訳", "Retention breakdown")}</PopoverTitle>
+          <PopoverTitle>{t("retention.popover.title")}</PopoverTitle>
           <dl class="retention-popover-dl">
-            <dt>{ui("直近の履歴", "Latest snapshots")}</dt>
-            <dd>{ui(`${props.retention.keepLast} 件`, `${props.retention.keepLast} runs`)}</dd>
-            <dt>{ui("日次（毎日）", "Daily")}</dt>
-            <dd>{ui(`${props.retention.keepDaily} 日分`, `${props.retention.keepDaily} days`)}</dd>
-            <dt>{ui("週次（毎週）", "Weekly")}</dt>
-            <dd>
-              {ui(`${props.retention.keepWeekly} 週分`, `${props.retention.keepWeekly} weeks`)}
-            </dd>
-            <dt>{ui("月次（毎月）", "Monthly")}</dt>
-            <dd>
-              {ui(`${props.retention.keepMonthly} か月分`, `${props.retention.keepMonthly} months`)}
-            </dd>
+            <dt>{t("retention.latest")}</dt>
+            <dd>{t("retention.popover.runs_val", { count: props.retention.keepLast })}</dd>
+            <dt>{t("retention.daily")}</dt>
+            <dd>{t("retention.popover.days_val", { count: props.retention.keepDaily })}</dd>
+            <dt>{t("retention.weekly")}</dt>
+            <dd>{t("retention.popover.weeks_val", { count: props.retention.keepWeekly })}</dd>
+            <dt>{t("retention.monthly")}</dt>
+            <dd>{t("retention.popover.months_val", { count: props.retention.keepMonthly })}</dd>
           </dl>
           <p class="field-hint">
-            {ui(
-              `最低 ${Math.max(1, props.retention.minKeepGuard)} 件の最新履歴は安全ガードで常に保護されます。`,
-              `At least ${Math.max(1, props.retention.minKeepGuard)} latest snapshot is always protected.`,
-            )}
+            {t("retention.popover.guard", { count: Math.max(1, props.retention.minKeepGuard) })}
           </p>
         </PopoverContent>
       </Popover>

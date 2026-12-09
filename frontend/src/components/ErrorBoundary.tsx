@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Button } from "@ui-sdk/solid/button";
 import { Errored } from "solid-js";
+import { tLang } from "../lib/i18n";
 import { getKuraSnapshot } from "../state/kuraStore";
 
 interface ErrorBoundaryProps {
@@ -8,12 +9,8 @@ interface ErrorBoundaryProps {
   onReset?: () => void;
 }
 
-function isJapanese(): boolean {
-  return getKuraSnapshot().lang === "ja";
-}
-
-function ui(ja: string, en: string): string {
-  return isJapanese() ? ja : en;
+function t(key: string): string {
+  return tLang(getKuraSnapshot().lang, key);
 }
 
 export function ErrorBoundary(props: ErrorBoundaryProps) {
@@ -34,27 +31,20 @@ export function ErrorBoundary(props: ErrorBoundaryProps) {
         return (
           <div class="app-shell error-boundary" role="alert">
             <div class="card stack error-boundary-card">
-              <h2 style={{ margin: 0 }}>
-                {ui("画面の表示中に問題が発生しました", "Something went wrong")}
-              </h2>
+              <h2 style={{ margin: 0 }}>{t("error_boundary.title")}</h2>
               <p class="field-hint" style={{ margin: 0 }}>
-                {ui(
-                  "バックアップデータ自体は安全に保護されています。再読み込みしても解決しない場合は、以下のコマンドで Kura を使わずに復元できます。",
-                  "Your backup data remains safe. If reloading does not resolve the issue, you can restore directly without Kura using the commands below.",
-                )}
+                {t("error_boundary.body")}
               </p>
               <div class="pre-box">{message()}</div>
               <div class="stack">
-                <strong>
-                  {ui("オフライン緊急復元ガイド", "Offline Emergency Recovery Guide")}
-                </strong>
+                <strong>{t("error_boundary.guide_title")}</strong>
                 <div class="pre-box">
                   {`restic -r <repo_path> snapshots\nrestic -r <repo_path> restore latest --target ~/kura-emergency-restore`}
                 </div>
               </div>
               <div class="row">
                 <Button data-variant="solid" onClick={handleReload}>
-                  {ui("再読み込み", "Reload")}
+                  {t("error_boundary.reload")}
                 </Button>
               </div>
             </div>

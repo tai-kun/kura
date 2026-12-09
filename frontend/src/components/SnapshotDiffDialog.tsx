@@ -19,6 +19,7 @@ import type { TreeItemData } from "@ui-sdk/solid/tree";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { formatDateTime } from "../lib/formatters";
+import { tLang } from "../lib/i18n";
 import type { DiffEntry, Language, SnapshotInfo } from "../types/kura";
 import { EmptyState } from "./FormControls";
 import { CheckIcon, ChevronIcon, CopyIcon, ProfilesIcon } from "./Icons";
@@ -252,7 +253,7 @@ function VirtualizedDiffTree(props: {
   initialExpanded: Array<string>;
   lang: Language;
   kindLabel: (kind: DiffKind) => string;
-  ui: (ja: string, en: string) => string;
+  t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const [scrollerEl, setScrollerEl] = createSignal<HTMLDivElement | null>(null);
   let rafId: number | null = null;
@@ -334,7 +335,7 @@ function VirtualizedDiffTree(props: {
       <Tree
         class="restore-diff-tree"
         data-lang={props.lang}
-        aria-label={props.ui("差分ツリー", "Diff tree")}
+        aria-label={props.t("diff.tree_aria")}
         items={props.items}
         expanded={expanded()}
         onExpandedChange={setExpanded}
@@ -422,10 +423,9 @@ function VirtualizedDiffTree(props: {
                               <Show when={folderNode().counts.added > 0}>
                                 <span
                                   class="restore-diff-folder-badge is-added"
-                                  title={props.ui(
-                                    `追加: ${folderNode().counts.added}`,
-                                    `Added: ${folderNode().counts.added}`,
-                                  )}
+                                  title={props.t("diff.count.added", {
+                                    count: folderNode().counts.added,
+                                  })}
                                 >
                                   {folderNode().counts.added}
                                 </span>
@@ -433,10 +433,9 @@ function VirtualizedDiffTree(props: {
                               <Show when={folderNode().counts.modified > 0}>
                                 <span
                                   class="restore-diff-folder-badge is-modified"
-                                  title={props.ui(
-                                    `変更: ${folderNode().counts.modified}`,
-                                    `Modified: ${folderNode().counts.modified}`,
-                                  )}
+                                  title={props.t("diff.count.modified", {
+                                    count: folderNode().counts.modified,
+                                  })}
                                 >
                                   {folderNode().counts.modified}
                                 </span>
@@ -444,10 +443,9 @@ function VirtualizedDiffTree(props: {
                               <Show when={folderNode().counts.removed > 0}>
                                 <span
                                   class="restore-diff-folder-badge is-removed"
-                                  title={props.ui(
-                                    `削除: ${folderNode().counts.removed}`,
-                                    `Removed: ${folderNode().counts.removed}`,
-                                  )}
+                                  title={props.t("diff.count.removed", {
+                                    count: folderNode().counts.removed,
+                                  })}
                                 >
                                   {folderNode().counts.removed}
                                 </span>
@@ -455,10 +453,9 @@ function VirtualizedDiffTree(props: {
                               <Show when={folderNode().counts.other > 0}>
                                 <span
                                   class="restore-diff-folder-badge is-other"
-                                  title={props.ui(
-                                    `その他: ${folderNode().counts.other}`,
-                                    `Other: ${folderNode().counts.other}`,
-                                  )}
+                                  title={props.t("diff.count.other", {
+                                    count: folderNode().counts.other,
+                                  })}
                                 >
                                   {folderNode().counts.other}
                                 </span>
@@ -489,7 +486,8 @@ export function SnapshotDiffDialog(props: {
   loading: boolean;
   lang: Language;
 }) {
-  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
   const [kindFilter, setKindFilter] = createSignal<DiffFilter>("all");
   const [query, setQuery] = createSignal("");
   const [copied, setCopied] = createSignal(false);
@@ -536,13 +534,13 @@ export function SnapshotDiffDialog(props: {
   const kindLabel = (kind: DiffKind): string => {
     switch (kind) {
       case "added":
-        return ui("追加", "Added");
+        return t("diff.type.added");
       case "modified":
-        return ui("変更", "Modified");
+        return t("diff.type.modified");
       case "removed":
-        return ui("削除", "Removed");
+        return t("diff.type.removed");
       default:
-        return ui("その他", "Other");
+        return t("diff.type.other");
     }
   };
 
@@ -579,7 +577,7 @@ export function SnapshotDiffDialog(props: {
               <DialogTitle>{props.title}</DialogTitle>
               <Show when={!props.loading}>
                 <span class="badge restore-diff-total-badge">
-                  {ui(`${counts().total} 件の変更`, `${counts().total} changes`)}
+                  {t("diff.total_changes", { count: counts().total })}
                 </span>
               </Show>
             </div>
@@ -637,29 +635,29 @@ export function SnapshotDiffDialog(props: {
                   <div
                     class="restore-diff-chips"
                     role="group"
-                    aria-label={ui("変更種別フィルタ", "Filter by change type")}
+                    aria-label={t("diff.filter.type_aria")}
                   >
                     <button type="button" class="restore-diff-chip" disabled>
-                      <span>{ui("すべて", "All")}</span>
+                      <span>{t("diff.type.all")}</span>
                     </button>
                     <button type="button" class="restore-diff-chip is-added" disabled>
                       <span class="restore-diff-dot is-added" aria-hidden="true" />
-                      <span>{ui("追加", "Added")}</span>
+                      <span>{t("diff.type.added")}</span>
                     </button>
                     <button type="button" class="restore-diff-chip is-modified" disabled>
                       <span class="restore-diff-dot is-modified" aria-hidden="true" />
-                      <span>{ui("変更", "Modified")}</span>
+                      <span>{t("diff.type.modified")}</span>
                     </button>
                     <button type="button" class="restore-diff-chip is-removed" disabled>
                       <span class="restore-diff-dot is-removed" aria-hidden="true" />
-                      <span>{ui("削除", "Removed")}</span>
+                      <span>{t("diff.type.removed")}</span>
                     </button>
                   </div>
 
                   <Input
                     class="restore-diff-search"
-                    aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
-                    placeholder={ui("パスで絞り込み", "Filter by path")}
+                    aria-label={t("diff.filter.path_aria")}
+                    placeholder={t("diff.filter.path_placeholder")}
                     value=""
                     disabled
                     readonly
@@ -695,16 +693,7 @@ export function SnapshotDiffDialog(props: {
           >
             <Show
               when={counts().total > 0}
-              fallback={
-                <EmptyState
-                  icon={false}
-                  compact
-                  description={ui(
-                    "2つの履歴の間に差分はありません",
-                    "No differences between the two snapshots",
-                  )}
-                />
-              }
+              fallback={<EmptyState icon={false} compact description={t("diff.empty_no_diff")} />}
             >
               <div class="restore-diff-stat-bar" aria-hidden="true">
                 <Show when={counts().added > 0}>
@@ -737,7 +726,7 @@ export function SnapshotDiffDialog(props: {
                 <div
                   class="restore-diff-chips"
                   role="group"
-                  aria-label={ui("変更種別フィルタ", "Filter by change type")}
+                  aria-label={t("diff.filter.type_aria")}
                 >
                   <button
                     type="button"
@@ -745,7 +734,7 @@ export function SnapshotDiffDialog(props: {
                     data-active={kindFilter() === "all" || undefined}
                     onClick={() => setKindFilter("all")}
                   >
-                    <span>{ui("すべて", "All")}</span>
+                    <span>{t("diff.type.all")}</span>
                     <span class="restore-diff-chip-count">{counts().total}</span>
                   </button>
                   <button
@@ -756,7 +745,7 @@ export function SnapshotDiffDialog(props: {
                     onClick={() => setKindFilter(kindFilter() === "added" ? "all" : "added")}
                   >
                     <span class="restore-diff-dot is-added" aria-hidden="true" />
-                    <span>{ui("追加", "Added")}</span>
+                    <span>{t("diff.type.added")}</span>
                     <span class="restore-diff-chip-count">{counts().added}</span>
                   </button>
                   <button
@@ -767,7 +756,7 @@ export function SnapshotDiffDialog(props: {
                     onClick={() => setKindFilter(kindFilter() === "modified" ? "all" : "modified")}
                   >
                     <span class="restore-diff-dot is-modified" aria-hidden="true" />
-                    <span>{ui("変更", "Modified")}</span>
+                    <span>{t("diff.type.modified")}</span>
                     <span class="restore-diff-chip-count">{counts().modified}</span>
                   </button>
                   <button
@@ -778,7 +767,7 @@ export function SnapshotDiffDialog(props: {
                     onClick={() => setKindFilter(kindFilter() === "removed" ? "all" : "removed")}
                   >
                     <span class="restore-diff-dot is-removed" aria-hidden="true" />
-                    <span>{ui("削除", "Removed")}</span>
+                    <span>{t("diff.type.removed")}</span>
                     <span class="restore-diff-chip-count">{counts().removed}</span>
                   </button>
                   <Show when={counts().other > 0}>
@@ -789,7 +778,7 @@ export function SnapshotDiffDialog(props: {
                       onClick={() => setKindFilter(kindFilter() === "other" ? "all" : "other")}
                     >
                       <span class="restore-diff-dot is-other" aria-hidden="true" />
-                      <span>{ui("その他", "Other")}</span>
+                      <span>{t("diff.type.other")}</span>
                       <span class="restore-diff-chip-count">{counts().other}</span>
                     </button>
                   </Show>
@@ -797,8 +786,8 @@ export function SnapshotDiffDialog(props: {
 
                 <Input
                   class="restore-diff-search"
-                  aria-label={ui("差分をパスで絞り込み", "Filter diff by path")}
-                  placeholder={ui("パスで絞り込み", "Filter by path")}
+                  aria-label={t("diff.filter.path_aria")}
+                  placeholder={t("diff.filter.path_placeholder")}
                   value={query()}
                   onInput={(e) => setQuery(e.currentTarget.value)}
                   onChange={(e) => setQuery(e.currentTarget.value)}
@@ -809,14 +798,7 @@ export function SnapshotDiffDialog(props: {
                 when={filtered().length > 0}
                 fallback={
                   <div class="restore-diff-tree-container">
-                    <EmptyState
-                      icon={false}
-                      compact
-                      description={ui(
-                        "条件に一致する差分はありません",
-                        "No diff entries match the current filter",
-                      )}
-                    >
+                    <EmptyState icon={false} compact description={t("diff.empty_no_match")}>
                       <Button
                         class="btn-compact"
                         onClick={() => {
@@ -824,7 +806,7 @@ export function SnapshotDiffDialog(props: {
                           setQuery("");
                         }}
                       >
-                        {ui("絞り込みを解除", "Clear filter")}
+                        {t("common.clear_filter")}
                       </Button>
                     </EmptyState>
                   </div>
@@ -836,7 +818,7 @@ export function SnapshotDiffDialog(props: {
                   initialExpanded={treeData().folderIds}
                   lang={props.lang}
                   kindLabel={kindLabel}
-                  ui={ui}
+                  t={t}
                 />
               </Show>
             </Show>
@@ -851,7 +833,7 @@ export function SnapshotDiffDialog(props: {
                     <span class="skeleton-line" style={{ width: "88px", height: "14px" }} />
                     <Button type="button" class="btn-compact" disabled>
                       <CopyIcon size={13} />
-                      {ui("差分をコピー", "Copy diff")}
+                      {t("diff.copy")}
                     </Button>
                   </>
                 }
@@ -859,11 +841,11 @@ export function SnapshotDiffDialog(props: {
                 <Show when={counts().total > 0}>
                   <span class="restore-diff-footer-count">
                     {filtered().length === counts().total
-                      ? ui(`${counts().total} 件を表示中`, `Showing ${counts().total}`)
-                      : ui(
-                          `${counts().total} 件中 ${filtered().length} 件を表示`,
-                          `Showing ${filtered().length} of ${counts().total}`,
-                        )}
+                      ? t("diff.showing_all", { total: counts().total })
+                      : t("diff.showing_filtered", {
+                          total: counts().total,
+                          shown: filtered().length,
+                        })}
                   </span>
                   <Button
                     type="button"
@@ -874,12 +856,12 @@ export function SnapshotDiffDialog(props: {
                     <Show when={copied()} fallback={<CopyIcon size={13} />}>
                       <CheckIcon size={13} />
                     </Show>
-                    {copied() ? ui("コピーしました", "Copied") : ui("差分をコピー", "Copy diff")}
+                    {copied() ? t("common.copied_done") : t("diff.copy")}
                   </Button>
                 </Show>
               </Show>
             </div>
-            <DialogClose>{ui("閉じる", "Close")}</DialogClose>
+            <DialogClose>{t("common.close")}</DialogClose>
           </div>
         </div>
       </DialogContent>

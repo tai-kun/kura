@@ -106,12 +106,24 @@ func detectLocaleFromEnv() string {
 		if val == "" || strings.EqualFold(val, "C") || strings.EqualFold(val, "POSIX") {
 			continue
 		}
-		lower := strings.ToLower(val)
-		if idx := strings.IndexAny(lower, "_-."); idx > 0 {
-			lower = lower[:idx]
+		if dot := strings.IndexAny(val, ".@"); dot >= 0 {
+			val = val[:dot]
 		}
-		if lower == "ja" || lower == "en" {
-			return lower
+		lower := strings.ToLower(strings.ReplaceAll(val, "_", "-"))
+		parts := strings.Split(lower, "-")
+		switch parts[0] {
+		case "ja", "ko", "en":
+			return parts[0]
+		case "zh":
+			for _, sub := range parts[1:] {
+				switch sub {
+				case "tw", "hk", "mo", "hant":
+					return "zh-TW"
+				case "cn", "sg", "hans":
+					return "zh-CN"
+				}
+			}
+			return "zh-CN"
 		}
 	}
 	return "en"

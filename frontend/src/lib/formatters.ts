@@ -1,27 +1,16 @@
 import type { Language } from "../types/kura";
+import { intlLocale, tLang } from "./i18n";
 
-function weekdayLabel(dayKey: string, isJa: boolean): string {
+function weekdayLabel(dayKey: string, lang: Language): string {
   switch (dayKey) {
-    case "sun": {
-      return isJa ? "日曜" : "Sun";
-    }
-    case "mon": {
-      return isJa ? "月曜" : "Mon";
-    }
-    case "tue": {
-      return isJa ? "火曜" : "Tue";
-    }
-    case "wed": {
-      return isJa ? "水曜" : "Wed";
-    }
-    case "thu": {
-      return isJa ? "木曜" : "Thu";
-    }
-    case "fri": {
-      return isJa ? "金曜" : "Fri";
-    }
+    case "sun":
+    case "mon":
+    case "tue":
+    case "wed":
+    case "thu":
+    case "fri":
     case "sat": {
-      return isJa ? "土曜" : "Sat";
+      return tLang(lang, `weekday.${dayKey}`);
     }
     default: {
       return dayKey;
@@ -38,58 +27,46 @@ export function formatDateTime(iso: string | undefined, lang: Language): string 
     return iso;
   }
 
-  if (lang === "ja") {
-    return new Intl.DateTimeFormat("ja-JP", {
+  if (lang === "en") {
+    return new Intl.DateTimeFormat("en-US", {
       year: "numeric",
-      month: "long",
+      month: "short",
       day: "numeric",
-      hour: "2-digit",
+      hour: "numeric",
       minute: "2-digit",
-      hour12: false,
     }).format(date);
   }
 
-  return new Intl.DateTimeFormat("en-US", {
+  return new Intl.DateTimeFormat(intlLocale(lang), {
     year: "numeric",
-    month: "short",
+    month: "long",
     day: "numeric",
-    hour: "numeric",
+    hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   }).format(date);
 }
 
 export function formatSchedule(raw: string | undefined, lang: Language): string {
   const value = (raw ?? "").trim();
-  const isJa = lang === "ja";
 
   if (!value || value.toLowerCase() === "manual") {
-    return isJa ? "手動のみ" : "Manual only";
+    return tLang(lang, "schedule.manual");
   }
 
   const lower = value.toLowerCase();
-  if (lower === "hourly") {
-    return isJa ? "毎時" : "Hourly";
-  }
-  if (lower === "daily") {
-    return isJa ? "日次" : "Daily";
-  }
-  if (lower === "weekly") {
-    return isJa ? "週次" : "Weekly";
-  }
-  if (lower === "monthly") {
-    return isJa ? "月次" : "Monthly";
+  if (lower === "hourly" || lower === "daily" || lower === "weekly" || lower === "monthly") {
+    return tLang(lang, `schedule.${lower}`);
   }
 
   const hourlyMinuteMatch = /^\*-\*-\*\s+\*:(\d{2})(?::\d{2})?$/i.exec(value);
   if (hourlyMinuteMatch?.[1]) {
-    const minute = hourlyMinuteMatch[1];
-    return isJa ? `毎時（${minute}分）` : `Hourly (:${minute})`;
+    return tLang(lang, "schedule.hourly_at", { minute: hourlyMinuteMatch[1] });
   }
 
   const dailyMatch = /^(?:daily\s+|(?:\*-\*-\*\s+))(\d{1,2}:\d{2})(?::\d{2})?$/i.exec(value);
   if (dailyMatch?.[1]) {
-    const time = dailyMatch[1];
-    return isJa ? `日次（${time}）` : `Daily (${time})`;
+    return tLang(lang, "schedule.daily_at", { time: dailyMatch[1] });
   }
 
   const weeklyMatch =
@@ -99,15 +76,15 @@ export function formatSchedule(raw: string | undefined, lang: Language): string 
   if (weeklyMatch?.[1] && weeklyMatch[2]) {
     const dayKey = weeklyMatch[1].toLowerCase();
     const time = weeklyMatch[2];
-    const dayLabel = weekdayLabel(dayKey, isJa);
-    return isJa ? `週次（${dayLabel} ${time}）` : `Weekly (${dayLabel} ${time})`;
+    const dayLabel = weekdayLabel(dayKey, lang);
+    return tLang(lang, "schedule.weekly_at", { day: dayLabel, time });
   }
 
   const monthlyMatch = /^\*-\*-(\d{2})\s+(\d{1,2}:\d{2})(?::\d{2})?$/i.exec(value);
   if (monthlyMatch?.[1] && monthlyMatch[2]) {
     const dayNum = Number.parseInt(monthlyMatch[1], 10);
     const time = monthlyMatch[2];
-    return isJa ? `月次（${dayNum}日 ${time}）` : `Monthly (Day ${dayNum}, ${time})`;
+    return tLang(lang, "schedule.monthly_at", { day: dayNum, time });
   }
 
   return value;
