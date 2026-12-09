@@ -36,12 +36,13 @@ type rcloneJSONLogEntry struct {
 	Msg    string `json:"msg"`
 	Object string `json:"object"`
 	Stats  *struct {
-		Bytes      int64   `json:"bytes"`
-		TotalBytes int64   `json:"totalBytes"`
-		Speed      float64 `json:"speed"`
-		Transfers  int64   `json:"transfers"`
-		Checks     int64   `json:"checks"`
-		Deletes    int64   `json:"deletes"`
+		Bytes       int64   `json:"bytes"`
+		TotalBytes  int64   `json:"totalBytes"`
+		Speed       float64 `json:"speed"`
+		Transfers   int64   `json:"transfers"`
+		Checks      int64   `json:"checks"`
+		Deletes     int64   `json:"deletes"`
+		UpdatedDirs int64   `json:"updatedDirs"`
 	} `json:"stats"`
 }
 
@@ -51,6 +52,7 @@ type rcloneMirrorStatsTracker struct {
 	transfers      int64
 	checks         int64
 	deletes        int64
+	updatedDirs    int64
 	copiedNew      int64
 	copiedReplaced int64
 	copiedOther    int64
@@ -69,6 +71,7 @@ func (t *rcloneMirrorStatsTracker) consumeLine(line []byte) (domain.Progress, bo
 		t.transfers = entry.Stats.Transfers
 		t.checks = entry.Stats.Checks
 		t.deletes = entry.Stats.Deletes
+		t.updatedDirs = entry.Stats.UpdatedDirs
 
 		pct := 0.0
 		if entry.Stats.TotalBytes > 0 {
@@ -112,7 +115,8 @@ func (t *rcloneMirrorStatsTracker) summarize(detailLog string) port.MirrorSyncRe
 	}
 
 	filesChanged := filesReplaced + filesDeleted
-	filesUnmodified := max(0, t.checks-filesReplaced-filesDeleted)
+	// rclone v1.68+ counts directory modtime updates (updatedDirs) inside checks.
+	filesUnmodified := max(0, t.checks-t.updatedDirs-filesReplaced-filesDeleted)
 	filesTransferred := max(t.transfers, filesNew+filesReplaced)
 	totalBytes := max(t.totalBytes, t.bytes)
 

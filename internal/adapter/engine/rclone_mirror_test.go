@@ -43,6 +43,28 @@ func TestRcloneMirrorStatsTracker_MixedAddModifyDeleteUnmodified(t *testing.T) {
 	}
 }
 
+func TestRcloneMirrorStatsTracker_ExcludesUpdatedDirsFromUnmodified(t *testing.T) {
+	// Arrange
+	var tracker rcloneMirrorStatsTracker
+	lines := []string{
+		`{"level":"info","msg":"Copied (new)","object":"config"}`,
+		`{"level":"info","msg":"Copied (new)","object":"data/a.pack"}`,
+		`{"level":"info","msg":"Set directory modification time (using DirSetModTime)","object":"data"}`,
+		`{"level":"notice","msg":"stats","stats":{"bytes":25,"totalBytes":25,"speed":0,"transfers":2,"checks":1,"deletes":0,"updatedDirs":1}}`,
+	}
+
+	// Act
+	for _, line := range lines {
+		tracker.consumeLine([]byte(line))
+	}
+	res := tracker.summarize("")
+
+	// Assert
+	if res.FilesNew != 2 || res.FilesChanged != 0 || res.FilesDeleted != 0 || res.FilesUnmodified != 0 {
+		t.Fatalf("unexpected file breakdown with updatedDirs: %+v", res)
+	}
+}
+
 func TestRcloneMirrorStatsTracker_FallbackWhenInfoEventsAbsent(t *testing.T) {
 	// Arrange
 	var tracker rcloneMirrorStatsTracker
@@ -101,7 +123,10 @@ func TestRcloneMirror_RealSyncAndPullReportsStats(t *testing.T) {
 	mirror := NewRcloneMirror(rcloneBin)
 	remoteSpec := port.RepoSpec{
 		URI: "rclone:testremote:mirror",
-		Env: map[string]string{"RCLONE_CONFIG": rcloneCfg},
+		Env: map[string]string{
+			"RCLONE_CONFIG":  rcloneCfg,
+			"RCLONE_DISABLE": "copy",
+		},
 	}
 
 	// Act 1: initial sync transfers all 4 new files and emits progress.
