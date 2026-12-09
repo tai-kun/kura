@@ -96,7 +96,9 @@ body {
   font-size: 15px;
   line-height: 1.65;
   letter-spacing: 0;
+  overflow-wrap: anywhere;
   line-break: strict;
+  text-autospace: normal;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "palt" 1;
@@ -121,6 +123,7 @@ a:hover {
 
 code {
   font-family: var(--font-mono);
+  text-autospace: no-autospace;
   font-size: 0.875em;
   background: var(--surface-raised);
   padding: 2px 6px;
@@ -129,6 +132,8 @@ code {
 }
 
 pre {
+  font-family: var(--font-mono);
+  text-autospace: no-autospace;
   margin: 0;
   padding: 16px 20px;
   background: var(--bg-code);
@@ -146,10 +151,11 @@ pre code {
   padding: 0;
   color: inherit;
   font-size: inherit;
-  overflow-wrap: normal;
   white-space: pre;
 }
 
+kbd,
+samp,
 .kbd {
   display: inline-flex;
   align-items: center;
@@ -158,6 +164,7 @@ pre code {
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   font-family: var(--font-mono);
+  text-autospace: no-autospace;
   font-size: 11px;
   line-height: 1.2;
   color: var(--text-secondary);
@@ -406,6 +413,7 @@ pre code {
 .hero-meta {
   margin: 0 0 16px;
   font-family: var(--font-mono);
+  text-autospace: no-autospace;
   font-size: 12px;
   line-height: 1.4;
   color: var(--text-muted);
@@ -615,6 +623,7 @@ pre code {
   display: inline-block;
   margin-bottom: 12px;
   font-family: var(--font-mono);
+  text-autospace: no-autospace;
   font-size: 13px;
   font-weight: 500;
   color: var(--accent-text);
@@ -840,6 +849,7 @@ pre code {
 .note-item summary::after {
   content: "+";
   font-family: var(--font-mono);
+  text-autospace: no-autospace;
   font-size: 18px;
   font-weight: 400;
   color: var(--text-muted);
