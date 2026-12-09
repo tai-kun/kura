@@ -22,6 +22,7 @@
   "dashboard.cancel": "Cancel",
   "dashboard.last_run": "Last Run",
   "dashboard.next_run": "Next Run",
+  "dashboard.estimated_upload": "Est. Upload",
   "dashboard.never": "Never",
   "dashboard.unmounted": "Unmounted",
   "dashboard.no_profiles": "No backup profiles configured yet.",

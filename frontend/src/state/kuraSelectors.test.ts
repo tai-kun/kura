@@ -7,6 +7,7 @@ import {
   selectActiveJobs,
   selectDashboardSummary,
   selectFooterBackupSummary,
+  selectGDriveUploadEstimate,
   selectNormalizedRuns,
   selectTargetView,
 } from "./kuraSelectors";
@@ -409,5 +410,183 @@ describe("kuraSelectors run normalization & active job unification", () => {
     expect(fastView.activeJob?.kind).toBe("external_active");
     expect(fastView.activeJob?.canCancel).toBe(false);
     expect(fastView.lastCompletedRun?.id).toBe("run-ok");
+  });
+});
+
+describe("selectGDriveUploadEstimate", () => {
+  it("sums bytesAdded from local backups completed after the last successful Google Drive sync", () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const gdriveTarget = profile.targets.find((t) => t.type === "gdrive");
+    if (!gdriveTarget) {
+      throw new Error("Expected gdrive target");
+    }
+    const runs = selectNormalizedRuns(
+      [
+        makeRun({
+          id: "local-before",
+          targetId: "local",
+          operation: "backup",
+          status: "success",
+          startedAt: "2026-12-07T08:00:00.000Z",
+          finishedAt: "2026-12-07T08:05:00.000Z",
+          bytesAdded: 50_000,
+        }),
+        makeRun({
+          id: "sync-ok",
+          targetId: "gdrive",
+          operation: "sync",
+          status: "success",
+          startedAt: "2026-12-07T09:00:00.000Z",
+          finishedAt: "2026-12-07T09:05:00.000Z",
+          bytesAdded: 50_000,
+        }),
+        makeRun({
+          id: "local-after-1",
+          targetId: "local",
+          operation: "backup",
+          status: "success",
+          startedAt: "2026-12-07T10:00:00.000Z",
+          finishedAt: "2026-12-07T10:02:00.000Z",
+          bytesAdded: 12_000,
+        }),
+        makeRun({
+          id: "sync-failed",
+          targetId: "gdrive",
+          operation: "sync",
+          status: "failed",
+          startedAt: "2026-12-07T10:30:00.000Z",
+          finishedAt: "2026-12-07T10:31:00.000Z",
+          bytesAdded: 0,
+        }),
+        makeRun({
+          id: "pull-ok",
+          targetId: "gdrive",
+          operation: "pull",
+          status: "success",
+          startedAt: "2026-12-07T10:40:00.000Z",
+          finishedAt: "2026-12-07T10:41:00.000Z",
+          bytesAdded: 62_000,
+        }),
+        makeRun({
+          id: "local-after-2",
+          targetId: "local",
+          operation: "backup",
+          status: "warning",
+          startedAt: "2026-12-07T11:00:00.000Z",
+          finishedAt: "2026-12-07T11:02:00.000Z",
+          bytesAdded: 8000,
+        }),
+        makeRun({
+          id: "local-failed",
+          targetId: "local",
+          operation: "backup",
+          status: "failed",
+          startedAt: "2026-12-07T11:10:00.000Z",
+          finishedAt: "2026-12-07T11:11:00.000Z",
+          bytesAdded: 99_000,
+        }),
+      ],
+      {},
+      BASE_NOW_MS,
+    );
+
+    // Act
+    const est = selectGDriveUploadEstimate(profile, gdriveTarget, runs);
+
+    // Assert
+    expect(est).toEqual({
+      estimatedBytes: 20_000,
+      pendingBackupCount: 2,
+      hasPreviousSync: true,
+    });
+  });
+
+  it("sums all completed local backups when no Google Drive sync has succeeded yet", () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const gdriveTarget = profile.targets.find((t) => t.type === "gdrive");
+    if (!gdriveTarget) {
+      throw new Error("Expected gdrive target");
+    }
+    const runs = selectNormalizedRuns(
+      [
+        makeRun({
+          id: "local-1",
+          targetId: "local",
+          operation: "backup",
+          status: "success",
+          startedAt: "2026-12-07T08:00:00.000Z",
+          finishedAt: "2026-12-07T08:05:00.000Z",
+          bytesAdded: 1024,
+        }),
+        makeRun({
+          id: "local-2",
+          targetId: "local",
+          operation: "backup",
+          status: "success",
+          startedAt: "2026-12-07T09:00:00.000Z",
+          finishedAt: "2026-12-07T09:05:00.000Z",
+          bytesAdded: 2048,
+        }),
+      ],
+      {},
+      BASE_NOW_MS,
+    );
+
+    // Act
+    const est = selectGDriveUploadEstimate(profile, gdriveTarget, runs);
+
+    // Assert
+    expect(est).toEqual({
+      estimatedBytes: 3072,
+      pendingBackupCount: 2,
+      hasPreviousSync: false,
+    });
+  });
+
+  it("returns 0 bytes when up to date and null for local or restore-only targets", () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const localTarget = profile.targets.find((t) => t.type === "local");
+    const gdriveTarget = profile.targets.find((t) => t.type === "gdrive");
+    if (!localTarget || !gdriveTarget) {
+      throw new Error("Expected local and gdrive targets");
+    }
+    const runs = selectNormalizedRuns(
+      [
+        makeRun({
+          id: "local-1",
+          targetId: "local",
+          operation: "backup",
+          status: "success",
+          startedAt: "2026-12-07T08:00:00.000Z",
+          finishedAt: "2026-12-07T08:05:00.000Z",
+          bytesAdded: 4096,
+        }),
+        makeRun({
+          id: "sync-1",
+          targetId: "gdrive",
+          operation: "sync",
+          status: "success",
+          startedAt: "2026-12-07T09:00:00.000Z",
+          finishedAt: "2026-12-07T09:05:00.000Z",
+          bytesAdded: 4096,
+        }),
+      ],
+      {},
+      BASE_NOW_MS,
+    );
+
+    // Act & Assert
+    expect(selectGDriveUploadEstimate(profile, gdriveTarget, runs)).toEqual({
+      estimatedBytes: 0,
+      pendingBackupCount: 0,
+      hasPreviousSync: true,
+    });
+    expect(selectGDriveUploadEstimate(profile, localTarget, runs)).toBeNull();
+    expect(
+      selectGDriveUploadEstimate(profile, { ...gdriveTarget, mode: "restore_only" }, runs),
+    ).toBeNull();
   });
 });

@@ -22,6 +22,7 @@
   "dashboard.cancel": "キャンセル",
   "dashboard.last_run": "前回",
   "dashboard.next_run": "次回予定",
+  "dashboard.estimated_upload": "アップロード予測",
   "dashboard.never": "まだ実行されていません",
   "dashboard.unmounted": "ドライブ未接続",
   "dashboard.no_profiles": "まだバックアップ設定がありません",
