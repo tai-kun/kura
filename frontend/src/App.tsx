@@ -79,6 +79,7 @@ import {
   selectBackupViewState,
   selectDashboardSummary,
   selectFooterBackupSummary,
+  selectGDriveUploadEstimate,
   selectTargetView,
 } from "./state/kuraSelectors";
 import {
@@ -1165,6 +1166,13 @@ function AppWorkspace() {
                                 );
                                 const lastRunForMeta = () =>
                                   view().lastCompletedRun ?? view().latestRun;
+                                const uploadEstimate = createMemo(() =>
+                                  selectGDriveUploadEstimate(
+                                    profile,
+                                    tgt,
+                                    backupViewState().normalizedRuns,
+                                  ),
+                                );
                                 return (
                                   <div class="target-row">
                                     <div class="target-row-header">
@@ -1226,6 +1234,31 @@ function AppWorkspace() {
                                         {t("dashboard.next_run")}:{" "}
                                         {formatSchedule(tgt.schedule, store().lang)}
                                       </span>
+                                      <Show when={uploadEstimate()}>
+                                        {(est) => (
+                                          <span
+                                            title={
+                                              est().hasPreviousSync
+                                                ? ui(
+                                                    `前回の同期以降のローカルバックアップ増分（${est().pendingBackupCount}件）から算出した目安です`,
+                                                    `Estimated from ${est().pendingBackupCount} local backup(s) since the last sync`,
+                                                  )
+                                                : ui(
+                                                    `これまでのローカルバックアップ増分（${est().pendingBackupCount}件）から算出した目安です`,
+                                                    `Estimated from ${est().pendingBackupCount} completed local backup(s)`,
+                                                  )
+                                            }
+                                          >
+                                            {t("dashboard.estimated_upload")}:{" "}
+                                            {est().estimatedBytes > 0
+                                              ? ui(
+                                                  `約 ${formatBytes(est().estimatedBytes)}`,
+                                                  `~${formatBytes(est().estimatedBytes)}`,
+                                                )
+                                              : formatBytes(0)}
+                                          </span>
+                                        )}
+                                      </Show>
                                     </div>
                                     <Show when={view().activeJob}>
                                       {(job) => (

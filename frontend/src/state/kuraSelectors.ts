@@ -74,6 +74,12 @@ export interface DashboardSummary {
   latestRun: NormalizedRunRecord | null;
 }
 
+export interface GDriveUploadEstimate {
+  estimatedBytes: number;
+  pendingBackupCount: number;
+  hasPreviousSync: boolean;
+}
+
 export interface TargetViewSnapshotInput {
   lang: Language;
   dict: Record<string, string>;
@@ -471,5 +477,69 @@ export function selectDashboardSummary(
     maxBytesProcessed,
     failedCount,
     latestRun: normalizedRuns[0] ?? null,
+  };
+}
+
+/**
+ * Estimates the data volume to be uploaded on the next Google Drive mirror sync
+ * by summing `bytesAdded` of completed local backup runs since the last successful sync.
+ */
+export function selectGDriveUploadEstimate(
+  profile: Profile,
+  target: TargetConfig,
+  normalizedRuns: ReadonlyArray<NormalizedRunRecord>,
+): GDriveUploadEstimate | null {
+  if (target.type !== "gdrive" || target.mode === "restore_only") {
+    return null;
+  }
+
+  const localTarget =
+    profile.targets.find((t) => t.primary && t.type === "local") ??
+    profile.targets.find((t) => t.type === "local");
+  if (!localTarget) {
+    return null;
+  }
+
+  let lastSyncMs: number | null = null;
+  for (const run of normalizedRuns) {
+    if (run.profileId !== profile.id || run.targetId !== target.id) {
+      continue;
+    }
+    if (run.operation !== "sync" && run.operation !== "backup") {
+      continue;
+    }
+    if (run.effectiveStatus !== "success" && run.effectiveStatus !== "warning") {
+      continue;
+    }
+    const ts = Date.parse(run.finishedAt ?? run.startedAt);
+    if (!Number.isNaN(ts) && (lastSyncMs === null || ts > lastSyncMs)) {
+      lastSyncMs = ts;
+    }
+  }
+
+  let estimatedBytes = 0;
+  let pendingBackupCount = 0;
+  for (const run of normalizedRuns) {
+    if (run.profileId !== profile.id || run.targetId !== localTarget.id) {
+      continue;
+    }
+    if (run.operation !== "backup") {
+      continue;
+    }
+    if (run.effectiveStatus !== "success" && run.effectiveStatus !== "warning") {
+      continue;
+    }
+    const ts = Date.parse(run.finishedAt ?? run.startedAt);
+    if (lastSyncMs !== null && (Number.isNaN(ts) || ts <= lastSyncMs)) {
+      continue;
+    }
+    estimatedBytes += Math.max(0, run.bytesAdded || 0);
+    pendingBackupCount += 1;
+  }
+
+  return {
+    estimatedBytes,
+    pendingBackupCount,
+    hasPreviousSync: lastSyncMs !== null,
   };
 }

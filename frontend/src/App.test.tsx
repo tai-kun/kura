@@ -1765,4 +1765,53 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
 
     expect(pullSpy).toHaveBeenCalledWith("work", "gdrive", "~/Backups/work");
   });
+
+  it("displays estimated upload size on Home Google Drive row based on local increments since last sync", async () => {
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const gdrive = prof.targets.find((t) => t.type === "gdrive");
+    if (gdrive) {
+      gdrive.enabled = true;
+    }
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "local-after",
+        profileId: "work",
+        targetId: "local",
+        operation: "backup",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-09T03:00:00.000Z",
+        finishedAt: "2026-12-09T03:02:00.000Z",
+        filesNew: 3,
+        filesChanged: 1,
+        filesUnmodified: 10,
+        bytesAdded: 15 * 1024 * 1024,
+        bytesProcessed: 50 * 1024 * 1024,
+        skippedCount: 0,
+      },
+      {
+        id: "sync-prev",
+        profileId: "work",
+        targetId: "gdrive",
+        operation: "sync",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-09T02:00:00.000Z",
+        finishedAt: "2026-12-09T02:05:00.000Z",
+        filesNew: 5,
+        filesChanged: 0,
+        filesUnmodified: 0,
+        bytesAdded: 40 * 1024 * 1024,
+        bytesProcessed: 40 * 1024 * 1024,
+        skippedCount: 0,
+      },
+    ]);
+
+    await renderApp();
+
+    const estimateEl = screen.getByText(/アップロード予測:\s*約\s*15\.0 MiB/);
+    expect(estimateEl).toBeTruthy();
+    expect(estimateEl.getAttribute("title")).toContain("前回の同期以降のローカルバックアップ増分");
+  });
 });
