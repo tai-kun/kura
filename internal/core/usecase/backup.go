@@ -458,14 +458,25 @@ func (u *BackupUseCase) runMirrorSync(
 		return u.finishRun(ctx, cfg, rec, status, err)
 	}
 
-	rec.FilesNew = syncRes.FilesTransferred
-	rec.BytesAdded = syncRes.BytesTransferred
-	rec.BytesProcessed = syncRes.BytesTransferred
+	applyMirrorSyncResult(&rec, syncRes)
 	rec.DetailLog = domain.RedactSecrets(syncRes.DetailLog)
 	if dropped := droppedProgress.Load(); dropped > 0 {
 		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
 	}
 	return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
+}
+
+//declscope:shared // shared mirror sync stats mapping across backup and restore workflows
+func applyMirrorSyncResult(rec *domain.RunRecord, res port.MirrorSyncResult) {
+	filesNew := res.FilesNew
+	if filesNew == 0 && res.FilesChanged == 0 && res.FilesTransferred > 0 {
+		filesNew = res.FilesTransferred
+	}
+	rec.FilesNew = filesNew
+	rec.FilesChanged = res.FilesChanged
+	rec.FilesUnmodified = res.FilesUnmodified
+	rec.BytesAdded = res.BytesTransferred
+	rec.BytesProcessed = max(res.TotalBytes, res.BytesTransferred)
 }
 
 // CancelRun cancels a running backup or maintenance job by runID.

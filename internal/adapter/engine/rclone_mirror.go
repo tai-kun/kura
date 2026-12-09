@@ -32,14 +32,100 @@ func NewRcloneMirror(rclonePath string) *RcloneMirror {
 }
 
 type rcloneJSONLogEntry struct {
-	Level string `json:"level"`
-	Msg   string `json:"msg"`
-	Stats *struct {
+	Level  string `json:"level"`
+	Msg    string `json:"msg"`
+	Object string `json:"object"`
+	Stats  *struct {
 		Bytes      int64   `json:"bytes"`
 		TotalBytes int64   `json:"totalBytes"`
 		Speed      float64 `json:"speed"`
 		Transfers  int64   `json:"transfers"`
+		Checks     int64   `json:"checks"`
+		Deletes    int64   `json:"deletes"`
 	} `json:"stats"`
+}
+
+type rcloneMirrorStatsTracker struct {
+	bytes          int64
+	totalBytes     int64
+	transfers      int64
+	checks         int64
+	deletes        int64
+	copiedNew      int64
+	copiedReplaced int64
+	copiedOther    int64
+	deletedEvents  int64
+}
+
+func (t *rcloneMirrorStatsTracker) consumeLine(line []byte) (domain.Progress, bool) {
+	var entry rcloneJSONLogEntry
+	if err := json.Unmarshal(line, &entry); err != nil {
+		return domain.Progress{}, false
+	}
+
+	if entry.Stats != nil {
+		t.bytes = entry.Stats.Bytes
+		t.totalBytes = entry.Stats.TotalBytes
+		t.transfers = entry.Stats.Transfers
+		t.checks = entry.Stats.Checks
+		t.deletes = entry.Stats.Deletes
+
+		pct := 0.0
+		if entry.Stats.TotalBytes > 0 {
+			pct = float64(entry.Stats.Bytes) / float64(entry.Stats.TotalBytes) * 100.0
+			if pct > 100 {
+				pct = 100
+			}
+		}
+		return domain.Progress{
+			Percent:    pct,
+			BytesDone:  entry.Stats.Bytes,
+			BytesTotal: entry.Stats.TotalBytes,
+			SpeedBps:   int64(entry.Stats.Speed),
+		}, true
+	}
+
+	if entry.Object == "" {
+		return domain.Progress{}, false
+	}
+
+	switch {
+	case entry.Msg == "Copied (new)":
+		t.copiedNew++
+	case entry.Msg == "Copied (replaced existing)":
+		t.copiedReplaced++
+	case strings.HasPrefix(entry.Msg, "Copied ("):
+		t.copiedOther++
+	case entry.Msg == "Deleted":
+		t.deletedEvents++
+	}
+	return domain.Progress{}, false
+}
+
+func (t *rcloneMirrorStatsTracker) summarize(detailLog string) port.MirrorSyncResult {
+	filesDeleted := max(t.deletes, t.deletedEvents)
+	filesNew := t.copiedNew + t.copiedOther
+	filesReplaced := t.copiedReplaced
+
+	if accounted := filesNew + filesReplaced; accounted < t.transfers {
+		filesNew += t.transfers - accounted
+	}
+
+	filesChanged := filesReplaced + filesDeleted
+	filesUnmodified := max(0, t.checks-filesReplaced-filesDeleted)
+	filesTransferred := max(t.transfers, filesNew+filesReplaced)
+	totalBytes := max(t.totalBytes, t.bytes)
+
+	return port.MirrorSyncResult{
+		FilesTransferred: filesTransferred,
+		FilesNew:         filesNew,
+		FilesChanged:     filesChanged,
+		FilesDeleted:     filesDeleted,
+		FilesUnmodified:  filesUnmodified,
+		BytesTransferred: t.bytes,
+		TotalBytes:       totalBytes,
+		DetailLog:        detailLog,
+	}
 }
 
 // SyncToRemote mirrors the local restic repository to the remote rclone destination via `rclone sync`.
@@ -69,6 +155,8 @@ func (m *RcloneMirror) SyncToRemote(
 		maxDelete = defaultMirrorMaxDelete
 	}
 
+	// rclone defaults to NOTICE log level; set --log-level INFO for per-file events
+	// and --stats-log-level NOTICE so final stats JSON is always emitted.
 	args := []string{
 		"sync",
 		localRepo,
@@ -81,8 +169,9 @@ func (m *RcloneMirror) SyncToRemote(
 		"--checkers", "8",
 		"--max-delete", fmt.Sprintf("%d", maxDelete),
 		"--use-json-log",
+		"--log-level", "INFO",
 		"--stats", "1s",
-		"--stats-log-level", "INFO",
+		"--stats-log-level", "NOTICE",
 	}
 	if req.UploadLimitKiB > 0 {
 		args = append(args, "--bwlimit", fmt.Sprintf("%dk", req.UploadLimitKiB))
@@ -124,8 +213,9 @@ func (m *RcloneMirror) PullFromRemote(
 		"--transfers", "4",
 		"--checkers", "8",
 		"--use-json-log",
+		"--log-level", "INFO",
 		"--stats", "1s",
-		"--stats-log-level", "INFO",
+		"--stats-log-level", "NOTICE",
 	}
 	if req.UploadLimitKiB > 0 {
 		args = append(args, "--bwlimit", fmt.Sprintf("%dk", req.UploadLimitKiB))
@@ -170,10 +260,7 @@ func (m *RcloneMirror) runRclone(
 	}
 
 	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
-	var lastStats struct {
-		bytes     int64
-		transfers int64
-	}
+	var tracker rcloneMirrorStatsTracker
 	var statsMu sync.Mutex
 
 	scanDone := make(chan struct{})
@@ -183,27 +270,11 @@ func (m *RcloneMirror) runRclone(
 		for {
 			line, readErr := reader.ReadBytes('\n')
 			if len(line) > 0 {
-				var entry rcloneJSONLogEntry
-				if jsonErr := json.Unmarshal(line, &entry); jsonErr == nil && entry.Stats != nil {
-					statsMu.Lock()
-					lastStats.bytes = entry.Stats.Bytes
-					lastStats.transfers = entry.Stats.Transfers
-					statsMu.Unlock()
-					if onProgress != nil {
-						pct := 0.0
-						if entry.Stats.TotalBytes > 0 {
-							pct = float64(entry.Stats.Bytes) / float64(entry.Stats.TotalBytes) * 100.0
-							if pct > 100 {
-								pct = 100
-							}
-						}
-						onProgress(domain.Progress{
-							Percent:    pct,
-							BytesDone:  entry.Stats.Bytes,
-							BytesTotal: entry.Stats.TotalBytes,
-							SpeedBps:   int64(entry.Stats.Speed),
-						})
-					}
+				statsMu.Lock()
+				progress, hasProgress := tracker.consumeLine(line)
+				statsMu.Unlock()
+				if hasProgress && onProgress != nil {
+					onProgress(progress)
 				}
 			}
 			if readErr != nil {
@@ -223,11 +294,7 @@ func (m *RcloneMirror) runRclone(
 	}
 
 	statsMu.Lock()
-	res := port.MirrorSyncResult{
-		FilesTransferred: lastStats.transfers,
-		BytesTransferred: lastStats.bytes,
-		DetailLog:        stderrStr,
-	}
+	res := tracker.summarize(stderrStr)
 	statsMu.Unlock()
 	return res, nil
 }
