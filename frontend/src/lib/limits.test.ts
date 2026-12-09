@@ -36,7 +36,6 @@ describe("INPUT_LIMITS, parseConfigLines & validation", () => {
       hugeComments,
       INPUT_LIMITS.pathsTextMaxLen,
       "対象のフォルダー",
-      "Target folders",
       "ja",
     );
 
@@ -59,7 +58,6 @@ describe("INPUT_LIMITS, parseConfigLines & validation", () => {
         INPUT_LIMITS.selectionPathsMaxCount,
         INPUT_LIMITS.pathMaxLen,
         "対象のフォルダー",
-        "Target folders",
         "ja",
       ),
     ).toBeNull();
@@ -70,7 +68,6 @@ describe("INPUT_LIMITS, parseConfigLines & validation", () => {
       INPUT_LIMITS.selectionPathsMaxCount,
       INPUT_LIMITS.pathMaxLen,
       "対象のフォルダー",
-      "Target folders",
       "ja",
     );
     expect(err).toContain("200");
@@ -86,7 +83,6 @@ describe("INPUT_LIMITS, parseConfigLines & validation", () => {
       INPUT_LIMITS.excludePatternsMaxCount,
       INPUT_LIMITS.patternMaxLen,
       "除外パターン",
-      "Exclusion patterns",
       "ja",
     );
 

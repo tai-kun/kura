@@ -1,4 +1,5 @@
 import type { Language, RecoveryConfig, UploadLimitUnit } from "../types/kura";
+import { intlLocale, tLang } from "./i18n";
 
 export const INPUT_LIMITS = {
   profileNameMaxLen: 120,
@@ -103,14 +104,16 @@ export function parseConfigLines(rawText: string): Array<string> {
 export function validateTextareaRawSize(
   rawText: string,
   maxChars: number,
-  fieldLabelJa: string,
-  fieldLabelEn: string,
+  fieldLabel: string,
   lang: Language,
 ): string | null {
   if (rawText.length > maxChars) {
-    return lang === "ja"
-      ? `${fieldLabelJa}の入力全体（コメント含む）は最大 ${maxChars.toLocaleString("ja-JP")} 文字までです（現在 ${rawText.length.toLocaleString("ja-JP")} 文字）。`
-      : `Total ${fieldLabelEn} text (including comments) cannot exceed ${maxChars.toLocaleString("en-US")} characters (currently ${rawText.length.toLocaleString("en-US")}).`;
+    const locale = intlLocale(lang);
+    return tLang(lang, "validation.textarea_max_chars", {
+      field: fieldLabel,
+      max: maxChars.toLocaleString(locale),
+      current: rawText.length.toLocaleString(locale),
+    });
   }
   return null;
 }
@@ -119,21 +122,22 @@ export function validateLineItems(
   items: ReadonlyArray<string>,
   maxCount: number,
   maxItemLen: number,
-  fieldLabelJa: string,
-  fieldLabelEn: string,
+  fieldLabel: string,
   lang: Language,
 ): string | null {
-  const isJa = lang === "ja";
   if (items.length > maxCount) {
-    return isJa
-      ? `${fieldLabelJa}は最大 ${maxCount} 件まで指定できます（現在 ${items.length} 件）。`
-      : `${fieldLabelEn} cannot exceed ${maxCount} entries (currently ${items.length}).`;
+    return tLang(lang, "validation.items_max_count", {
+      field: fieldLabel,
+      max: maxCount,
+      current: items.length,
+    });
   }
   const tooLong = items.find((item) => item.length > maxItemLen);
   if (tooLong) {
-    return isJa
-      ? `${fieldLabelJa}の各行は ${maxItemLen} 文字以内で入力してください。`
-      : `Each entry in ${fieldLabelEn} must not exceed ${maxItemLen} characters.`;
+    return tLang(lang, "validation.item_max_len", {
+      field: fieldLabel,
+      max: maxItemLen,
+    });
   }
   return null;
 }

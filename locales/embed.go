@@ -2,5 +2,5 @@ package locales
 
 import "embed"
 
-//go:embed ja.json en.json
+//go:embed *.json
 var FS embed.FS

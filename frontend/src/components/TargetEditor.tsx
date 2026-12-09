@@ -1,3 +1,4 @@
+import { intlLocale, tLang } from "../lib/i18n";
 import { Button } from "@ui-sdk/solid/button";
 import { Input } from "@ui-sdk/solid/input";
 import { Show, createMemo, createSignal } from "solid-js";
@@ -76,7 +77,7 @@ export function getTargetValidationError(
   primary: TargetConfig | undefined,
   lang: Language,
 ): string | null {
-  const ui = (ja: string, en: string) => (lang === "ja" ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) => tLang(lang, key, params);
   const effectiveSelection =
     !target.primary && (target.inheritSelection ?? true) && primary
       ? primary.selection
@@ -89,24 +90,18 @@ export function getTargetValidationError(
   if (target.type === "local") {
     const repoPath = stringOption(target.options, "repo_path").trim();
     if (!repoPath) {
-      return ui("保存先フォルダーパスを入力してください。", "Destination folder path is required.");
+      return t("target.validation.repo_path_required");
     }
     const conflict = effectiveSelection.paths.find((src) => isSameOrSubpath(src, repoPath));
     if (conflict) {
-      return ui(
-        `バックアップ対象のフォルダー（${conflict}）自身やその配下は保存先に指定できません。`,
-        `Destination cannot be the same as or inside source folder (${conflict}).`,
-      );
+      return t("target.validation.repo_conflict", { path: conflict });
     }
   } else if (target.type === "gdrive") {
     if (!stringOption(target.options, "rclone_remote").trim()) {
-      return ui("rclone リモート名を入力してください。", "rclone remote name is required.");
+      return t("target.validation.rclone_remote_required");
     }
     if (!stringOption(target.options, "repo_subpath").trim()) {
-      return ui(
-        "Google ドライブ上の保存先フォルダーを入力してください。",
-        "Google Drive folder path is required.",
-      );
+      return t("target.validation.gdrive_path_required");
     }
   }
 
@@ -115,24 +110,21 @@ export function getTargetValidationError(
       effectiveSelection.paths,
       INPUT_LIMITS.selectionPathsMaxCount,
       INPUT_LIMITS.pathMaxLen,
-      "対象のフォルダー",
-      "Target folders",
+      t("target.field.folders"),
       lang,
     ) ??
     validateLineItems(
       effectiveSelection.exclude,
       INPUT_LIMITS.excludePatternsMaxCount,
       INPUT_LIMITS.patternMaxLen,
-      "除外パターン",
-      "Exclusion patterns",
+      t("target.field.exclusions"),
       lang,
     ) ??
     validateLineItems(
       effectiveSelection.include,
       INPUT_LIMITS.includePatternsMaxCount,
       INPUT_LIMITS.patternMaxLen,
-      "強制対象パターン",
-      "Force-include patterns",
+      t("target.field.force_include"),
       lang,
     );
   if (lineErr) {
@@ -145,10 +137,7 @@ export function getTargetValidationError(
     effectiveRetention.keepWeekly +
     effectiveRetention.keepMonthly;
   if (target.enabled && target.mode === "read_write" && totalRetention < 1) {
-    return ui(
-      "安全のため、世代管理のいずれかに 1 以上の値を指定してください。",
-      "At least one retention count must be 1 or greater.",
-    );
+    return t("target.validation.retention_min_one");
   }
   return null;
 }
@@ -167,7 +156,8 @@ export function TargetEditor(props: {
   const isMirror = () => props.target.type === "gdrive";
   const inheritSelection = () => !props.target.primary && (props.target.inheritSelection ?? true);
   const inheritRetention = () => !props.target.primary && (props.target.inheritRetention ?? true);
-  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
 
   const syncedPaths = createMemo<SyncedTextState>(
     () => ({
@@ -227,10 +217,9 @@ export function TargetEditor(props: {
     const ld = limitDisplay();
     const show = (ld.unit === "kbps" || ld.unit === "Mbps") && ld.value > 0;
     return show
-      ? ui(
-          `実効上限: 約 ${effectiveLimitKiB().toLocaleString("ja-JP")} KiB/s`,
-          `Effective limit: approx. ${effectiveLimitKiB().toLocaleString("en-US")} KiB/s`,
-        )
+      ? t("target.field.effective_limit", {
+          kib: effectiveLimitKiB().toLocaleString(intlLocale(props.lang)),
+        })
       : undefined;
   });
 
@@ -239,22 +228,19 @@ export function TargetEditor(props: {
       validateTextareaRawSize(
         pathsText(),
         INPUT_LIMITS.pathsTextMaxLen,
-        "対象のフォルダー",
-        "Target folders",
+        t("target.field.folders"),
         props.lang,
       ) ??
       validateTextareaRawSize(
         excludeText(),
         INPUT_LIMITS.patternsTextMaxLen,
-        "除外パターン",
-        "Exclusion patterns",
+        t("target.field.exclusions"),
         props.lang,
       ) ??
       validateTextareaRawSize(
         includeText(),
         INPUT_LIMITS.patternsTextMaxLen,
-        "強制対象パターン",
-        "Force-include patterns",
+        t("target.field.force_include"),
         props.lang,
       ) ??
       getTargetValidationError(props.target, props.primary, props.lang),
@@ -284,7 +270,7 @@ export function TargetEditor(props: {
   return (
     <div class="stack target-editor-panel">
       <div class="stack target-editor-section">
-        <strong class="target-editor-heading">{ui("保存先の設定", "Destination")}</strong>
+        <strong class="target-editor-heading">{t("target.section.destination")}</strong>
         <DestinationFields
           lang={props.lang}
           type={props.target.type}
@@ -300,42 +286,31 @@ export function TargetEditor(props: {
 
       <Show when={!isMirror()}>
         <div class="stack target-editor-section">
-          <strong class="target-editor-heading">
-            {ui("対象のフォルダーと除外設定", "Target folders & exclusions")}
-          </strong>
+          <strong class="target-editor-heading">{t("target.section.selection")}</strong>
           <Show
             when={inheritSelection()}
             fallback={
               <div class="stack">
                 <LineListField
-                  label={ui(
-                    "対象のフォルダー（1行に1つ・glob 不可・# 始まりはコメント）",
-                    "Target folders (one per line, exact paths)",
-                  )}
-                  ariaLabel={`${props.target.id} ${ui("対象のフォルダー", "Target folders")}`}
+                  label={t("target.field.folders_multiline")}
+                  ariaLabel={`${props.target.id} ${t("target.field.folders")}`}
                   maxLength={INPUT_LIMITS.pathsTextMaxLen}
                   value={pathsText()}
                   onChange={(v) => {
                     setPathsText(v);
                     updateSelection({ paths: parseConfigLines(v) });
                   }}
-                  placeholder={ui("例：~/Documents", "e.g. ~/Documents")}
+                  placeholder={t("target.field.folders_placeholder")}
                   count={props.target.selection.paths.length}
                   maxCount={INPUT_LIMITS.selectionPathsMaxCount}
                 />
                 <LineListField
-                  label={ui(
-                    "除外パターン（1行に1つ・glob 対応・# 始まりはコメント）",
-                    "Exclusion patterns (one per line, glob)",
-                  )}
-                  ariaLabel={`${props.target.id} ${ui("除外パターン", "Exclusion patterns")}`}
+                  label={t("target.field.exclusions_multiline")}
+                  ariaLabel={`${props.target.id} ${t("target.field.exclusions")}`}
                   help={{
-                    buttonLabel: ui("除外パターンのヘルプ", "Help for exclusions"),
-                    title: ui("glob パターンでの除外", "Glob exclusion patterns"),
-                    body: ui(
-                      "「*」は任意の文字列（/ を除く）、「**」は階層をまたぐ任意のフォルダーを表します。",
-                      "'*' matches characters within a path segment; '**' matches across nested folders.",
-                    ),
+                    buttonLabel: t("target.field.exclusions_help_btn"),
+                    title: t("target.field.exclusions_help_title"),
+                    body: t("target.field.exclusions_help_body"),
                     example: "**/node_modules/**\n**/*.tmp",
                   }}
                   maxLength={INPUT_LIMITS.patternsTextMaxLen}
@@ -345,7 +320,7 @@ export function TargetEditor(props: {
                     setExcludeText(v);
                     updateSelection({ exclude: parseConfigLines(v) });
                   }}
-                  placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
+                  placeholder={t("target.field.exclusions_placeholder")}
                   count={props.target.selection.exclude.length}
                   maxCount={INPUT_LIMITS.excludePatternsMaxCount}
                   action={
@@ -364,8 +339,8 @@ export function TargetEditor(props: {
                           }}
                         >
                           {savedDefault()
-                            ? ui("既定値として保存しました", "Saved as default")
-                            : ui("既定値として保存", "Save as default")}
+                            ? t("target.field.saved_as_default")
+                            : t("target.field.save_as_default")}
                         </Button>
                       )}
                     </Show>
@@ -375,27 +350,24 @@ export function TargetEditor(props: {
                   checked={props.target.selection.respectGitignore}
                   onChange={(c) => updateSelection({ respectGitignore: c })}
                 >
-                  <span>{ui(".gitignore のルールに従う", "Follow .gitignore rules")}</span>
+                  <span>{t("target.field.gitignore")}</span>
                 </CheckRow>
               </div>
             }
           >
             <p class="field-hint" style={{ "margin-top": 0 }}>
-              {ui(
-                "基本の保存先と同期中です。上の「基本と同じフォルダーを対象にする」スイッチをオフにすると、この保存先だけの対象フォルダーや除外ルールを設定できます。",
-                "Synced with primary destination. Turn off the inherit switch above to customize folders and exclusions for this destination.",
-              )}
+              {t("target.field.inherited_selection_note")}
             </p>
             <dl class="detail-grid">
-              <dt>{ui("対象のフォルダー", "Target folders")}</dt>
-              <dd>{effectiveSelection().paths.join(", ") || ui("指定なし", "None")}</dd>
-              <dt>{ui("除外パターン", "Exclusions")}</dt>
-              <dd>{effectiveSelection().exclude.join(", ") || ui("指定なし", "None")}</dd>
+              <dt>{t("target.field.folders")}</dt>
+              <dd>{effectiveSelection().paths.join(", ") || t("common.none")}</dd>
+              <dt>{t("target.field.exclusions")}</dt>
+              <dd>{effectiveSelection().exclude.join(", ") || t("common.none")}</dd>
               <dt>.gitignore</dt>
               <dd>
                 {effectiveSelection().respectGitignore
-                  ? ui("ルールに従う", "Follow rules")
-                  : ui("従わない", "Ignore")}
+                  ? t("target.field.gitignore_follow")
+                  : t("target.field.gitignore_ignore")}
               </dd>
             </dl>
           </Show>
@@ -404,9 +376,7 @@ export function TargetEditor(props: {
 
       <div class="stack target-editor-section">
         <strong class="target-editor-heading">
-          {isMirror()
-            ? ui("同期タイミング", "Sync schedule")
-            : ui("実行タイミングと世代管理", "Schedule & retention")}
+          {isMirror() ? t("target.section.sync_schedule") : t("target.section.schedule_retention")}
         </strong>
         <ScheduleFields
           lang={props.lang}
@@ -420,8 +390,8 @@ export function TargetEditor(props: {
             });
           }}
           onCustomChange={(schedule) => props.onChange({ ...props.target, schedule })}
-          selectAriaLabel={`${props.target.id} ${ui("バックアップのタイミング", "Backup schedule")}`}
-          label={ui("バックアップのタイミング", "Backup schedule")}
+          selectAriaLabel={`${props.target.id} ${t("target.field.schedule")}`}
+          label={t("target.field.schedule")}
         />
         <Show when={!isMirror()}>
           <Show
@@ -440,12 +410,14 @@ export function TargetEditor(props: {
             }
           >
             <dl class="detail-grid">
-              <dt>{ui("世代管理", "Retention")}</dt>
+              <dt>{t("target.field.retention")}</dt>
               <dd>
-                {ui(
-                  `直近 ${effectiveRetention().keepLast} / 日次 ${effectiveRetention().keepDaily} / 週次 ${effectiveRetention().keepWeekly} / 月次 ${effectiveRetention().keepMonthly}（基本の保存先と同期中）`,
-                  `latest ${effectiveRetention().keepLast} / daily ${effectiveRetention().keepDaily} / weekly ${effectiveRetention().keepWeekly} / monthly ${effectiveRetention().keepMonthly} (synced with primary)`,
-                )}
+                {t("retention.summary_inherited", {
+                  last: effectiveRetention().keepLast,
+                  daily: effectiveRetention().keepDaily,
+                  weekly: effectiveRetention().keepWeekly,
+                  monthly: effectiveRetention().keepMonthly,
+                })}
               </dd>
             </dl>
           </Show>
@@ -454,7 +426,7 @@ export function TargetEditor(props: {
 
       <div class="stack target-editor-section">
         <DisclosureSection
-          label={ui("高度な設定", "Advanced settings")}
+          label={t("target.field.advanced")}
           badge={
             <Show when={advancedCount() > 0}>
               <span class="badge">{advancedCount()}</span>
@@ -463,30 +435,24 @@ export function TargetEditor(props: {
         >
           <div class="stack" style={{ "margin-top": "12px" }}>
             <Show when={props.target.type === "local"}>
-              <LabeledField label={ui("接続確認パス（任意）", "Mount check path (optional)")}>
+              <LabeledField label={t("target.field.mount_point_optional")}>
                 <Input
                   maxlength={INPUT_LIMITS.pathMaxLen}
                   value={mountPoint()}
                   onInput={(e) => updateOption("mount_point", e.currentTarget.value)}
                   onChange={(e) => updateOption("mount_point", e.currentTarget.value)}
-                  placeholder={ui("例：/mnt/backup（不要なら空欄）", "e.g. /mnt/backup (optional)")}
+                  placeholder={t("target.field.mount_point_placeholder")}
                 />
               </LabeledField>
             </Show>
             <Show when={!isMirror() && !inheritSelection()}>
               <LineListField
-                label={ui(
-                  "強制対象パターン（任意・1行に1つ）",
-                  "Force-include patterns (optional, one per line)",
-                )}
-                ariaLabel={`${props.target.id} ${ui("強制対象パターン", "Force-include patterns")}`}
+                label={t("target.field.force_include_multiline")}
+                ariaLabel={`${props.target.id} ${t("target.field.force_include")}`}
                 help={{
-                  buttonLabel: ui("強制対象パターンのヘルプ", "Help for force-include"),
-                  title: ui("強制対象パターンとは", "Force-include patterns"),
-                  body: ui(
-                    "除外ルールや .gitignore より優先して必ずバックアップしたいファイルを指定します。",
-                    "Files matching these patterns are always backed up even if excluded by exclude patterns or .gitignore.",
-                  ),
+                  buttonLabel: t("target.field.force_include_help_btn"),
+                  title: t("target.field.force_include_help_title"),
+                  body: t("target.field.force_include_help_body"),
                   example: "**/.env\n**/.env.local",
                 }}
                 maxLength={INPUT_LIMITS.patternsTextMaxLen}
@@ -495,19 +461,16 @@ export function TargetEditor(props: {
                   setIncludeText(v);
                   updateSelection({ include: parseConfigLines(v) });
                 }}
-                placeholder={ui("例：**/.env", "e.g. **/.env")}
+                placeholder={t("target.field.force_include_placeholder")}
               />
             </Show>
-            <LabeledField
-              label={ui("書き込み速度上限（0 で無制限）", "Write speed limit (0 = unlimited)")}
-              hint={speedLimitHint()}
-            >
+            <LabeledField label={t("target.field.speed_limit_label")} hint={speedLimitHint()}>
               <div class="row-compact speed-limit-row">
                 <Input
                   type="number"
                   min={0}
                   max={10_000_000}
-                  aria-label={ui("書き込み速度上限", "Write speed limit")}
+                  aria-label={t("target.field.speed_limit_aria")}
                   value={String(limitDisplay().value)}
                   onInput={(e) =>
                     updateUploadLimit(
@@ -523,7 +486,7 @@ export function TargetEditor(props: {
                   }
                 />
                 <SelectBox
-                  ariaLabel={ui("書き込み速度の単位", "Write speed limit unit")}
+                  ariaLabel={t("target.field.speed_limit_unit_aria")}
                   class="speed-limit-unit-select"
                   value={limitDisplay().unit}
                   options={UPLOAD_LIMIT_UNIT_OPTIONS}
@@ -552,19 +515,16 @@ export function TargetEditor(props: {
           <div class="row-between target-editor-footer">
             <span class="field-hint" style={{ margin: 0 }}>
               {validationError()
-                ? ui(
-                    "上のエラーを修正してから保存してください。",
-                    "Fix the error above before saving.",
-                  )
+                ? t("target.footer.fix_error")
                 : isDirty()
-                  ? ui("未保存の変更があります。", "You have unsaved changes.")
-                  : ui("変更すると保存できます。", "Edit fields above to save.")}
+                  ? t("target.footer.dirty")
+                  : t("target.footer.clean")}
             </span>
             <div class="row-compact">
               <Show when={props.onReset}>
                 {(onReset) => (
                   <Button type="button" disabled={!isDirty()} onClick={onReset()}>
-                    {ui("変更を破棄", "Discard")}
+                    {t("target.footer.discard")}
                   </Button>
                 )}
               </Show>
@@ -574,7 +534,7 @@ export function TargetEditor(props: {
                 disabled={!isDirty() || Boolean(validationError())}
                 onClick={onSave()}
               >
-                {ui("この保存先の設定を保存", "Save destination settings")}
+                {t("target.footer.save")}
               </Button>
             </div>
           </div>

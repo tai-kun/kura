@@ -1,5 +1,4 @@
-import enCatalog from "../../../locales/en.json";
-import jaCatalog from "../../../locales/ja.json";
+import { embeddedCatalogs } from "../lib/i18n";
 import { DEFAULT_GDRIVE_UPLOAD_LIMIT, convertUploadLimitToKiB } from "../lib/limits";
 import type {
   ActiveMount,
@@ -364,10 +363,7 @@ export function onEvent<T>(eventName: string, handler: (payload: T) => void): ()
   });
 }
 
-export const embeddedCatalogs: Record<Language, Record<string, string>> = {
-  en: enCatalog,
-  ja: jaCatalog,
-};
+export { embeddedCatalogs };
 
 export const DEFAULT_PRESET_FOLDERS: Array<PresetFolder> = [
   { id: "docs", path: "~/Documents" },

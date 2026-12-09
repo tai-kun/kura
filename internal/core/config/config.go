@@ -362,9 +362,9 @@ func ValidateConfig(cfg domain.AppConfig, registry port.DestinationRegistry) err
 	}
 
 	switch cfg.General.Language {
-	case "", "auto", "ja", "en":
+	case "", "auto", "ja", "ko", "zh-TW", "zh-CN", "en":
 	default:
-		return domain.InvalidField("general.language", "must be auto, ja, or en")
+		return domain.InvalidField("general.language", "must be auto, ja, ko, zh-TW, zh-CN, or en")
 	}
 
 	if cfg.Updates.CheckIntervalHours < 0 {

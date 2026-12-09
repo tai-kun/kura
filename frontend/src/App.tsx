@@ -28,15 +28,10 @@ import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resiza
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import { For, Loading, Match, Show, Switch, createMemo, createSignal, onCleanup } from "solid-js";
 
-import {
-  createSecondaryTarget,
-  embeddedCatalogs,
-  kuraApi,
-  openExternalUrl,
-  parseKuraError,
-} from "./api/kura";
+import { createSecondaryTarget, kuraApi, openExternalUrl, parseKuraError } from "./api/kura";
 import type { ParsedKuraError } from "./api/kura";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { getLanguageOptions, isSupportedLanguage, translate } from "./lib/i18n";
 import { FieldHelp } from "./components/FieldHelp";
 import {
   CheckRow,
@@ -117,23 +112,6 @@ import type {
   SnapshotInfo,
   UpdateStatus,
 } from "./types/kura";
-
-const STATUS_JA = new Map<string, string>([
-  ["success", "成功"],
-  ["warning", "警告"],
-  ["failed", "失敗"],
-  ["skipped", "スキップ"],
-  ["canceled", "キャンセル"],
-  ["running", "実行中"],
-]);
-const OP_JA = new Map<string, string>([
-  ["backup", "バックアップ"],
-  ["sync", "同期"],
-  ["pull", "クラウド取得"],
-  ["prune", "古い履歴の整理"],
-  ["check", "整合性チェック"],
-  ["restore", "復元"],
-]);
 
 const WARNING_ERROR_CODES = new Set([
   "error.lock.too_fresh",
@@ -403,24 +381,15 @@ function AppWorkspace() {
     setDiagnosticsTabActive(false);
   });
 
-  const isJa = () => store().lang === "ja";
-  const ui = (ja: string, en: string) => (isJa() ? ja : en);
   const patchRestore = (patch: Partial<RestoreState>) => setRestore((p) => ({ ...p, ...patch }));
   const patchDiag = (patch: Partial<ReturnType<typeof diag>>) =>
     setDiag((p) => ({ ...p, ...patch }));
 
-  const t = (key: string, params?: Record<string, string | number>) => {
-    let msg = store().dict[key] ?? embeddedCatalogs.en[key] ?? key;
-    if (params) {
-      for (const [k, v] of Object.entries(params)) {
-        msg = msg.replaceAll(`{${k}}`, String(v));
-      }
-    }
-    return msg;
-  };
+  const t = (key: string, params?: Record<string, string | number>) =>
+    translate(store().dict, key, params);
 
   const formatActionError = (err: unknown): ParsedKuraError =>
-    parseKuraError(err, t, ui("操作に失敗しました", "Operation failed"));
+    parseKuraError(err, t, t("common.operation_failed"));
 
   const pushActionError = (err: unknown): void => {
     const parsed = formatActionError(err);
@@ -572,8 +541,16 @@ function AppWorkspace() {
     return r.files.filter((f) => matchesFileFilter(f.path, r.filterMode, r.filter));
   });
 
-  const statusLabel = (st: string) => (isJa() ? (STATUS_JA.get(st) ?? st) : st);
-  const opLabel = (op: string) => (isJa() ? (OP_JA.get(op) ?? op) : op);
+  const statusLabel = (st: string) => {
+    const key = `status.label.${st}`;
+    const label = t(key);
+    return label === key ? st : label;
+  };
+  const opLabel = (op: string) => {
+    const key = `op.label.${op}`;
+    const label = t(key);
+    return label === key ? op : label;
+  };
 
   const handleSaveProfileOptimistic = (
     profile: Profile,
@@ -776,7 +753,7 @@ function AppWorkspace() {
           r.overwrite,
           idempotencyKey,
         );
-        pushNotification(ui(`${out} へ復元しました`, `Restored to ${out}`), "success");
+        pushNotification(t("restore.restored_to", { path: out }), "success");
       });
     } finally {
       idempotencyKeys.delete(slot);
@@ -787,17 +764,17 @@ function AppWorkspace() {
   const serviceErrorLabel = (key: ServiceKey): string => {
     switch (key) {
       case "profiles":
-        return ui("バックアップ設定", "Profiles");
+        return t("nav.profiles");
       case "runs":
-        return ui("実行履歴", "Run history");
+        return t("diagnostics.tab.history");
       case "health":
-        return ui("動作環境", "Environment health");
+        return t("service.error.health");
       case "presets":
-        return ui("定番フォルダー", "Preset folders");
+        return t("service.error.presets");
       case "mounts":
-        return ui("マウント一覧", "Active mounts");
+        return t("service.error.mounts");
       case "update":
-        return ui("更新確認", "Update status");
+        return t("service.error.update");
     }
   };
 
@@ -864,30 +841,9 @@ function AppWorkspace() {
   const onboardingSteps = createMemo(
     () =>
       [
-        [
-          "STEP 1",
-          ui("対象のフォルダーを選ぶ", "Pick folders to back up"),
-          ui(
-            "ドキュメントや写真など、大切なフォルダーをチェックで選びます。",
-            "Select Documents, Pictures, or any custom folder you want to protect.",
-          ),
-        ],
-        [
-          "STEP 2",
-          ui("保存先とパスワードを決める", "Choose destination & password"),
-          ui(
-            "パソコン内の別フォルダーや外付けドライブ、クラウドなどを指定し、暗号化パスワードを設定します。",
-            "Pick an external drive or cloud storage and set your encryption password.",
-          ),
-        ],
-        [
-          "STEP 3",
-          ui("あとは自動でおまかせ", "Automatic encrypted backups"),
-          ui(
-            "ホームからワンクリックで実行でき、過去の履歴からいつでも復元できます。",
-            "Run anytime from Home and restore individual files whenever needed.",
-          ),
-        ],
+        ["STEP 1", t("dashboard.onboarding.step1_title"), t("dashboard.onboarding.step1_desc")],
+        ["STEP 2", t("dashboard.onboarding.step2_title"), t("dashboard.onboarding.step2_desc")],
+        ["STEP 3", t("dashboard.onboarding.step3_title"), t("dashboard.onboarding.step3_desc")],
       ] as const,
   );
 
@@ -898,22 +854,22 @@ function AppWorkspace() {
       [
         t("nav.profiles"),
         String(optimisticProfiles().length),
-        `${summary.totalTargets} ${ui("保存先", "destinations")}`,
+        `${summary.totalTargets} ${t("dashboard.kpi.destinations_unit")}`,
         true,
         false,
       ],
       [
-        ui("保護データ量", "Protected data"),
+        t("dashboard.kpi.protected_data"),
         formatBytes(summary.maxBytesProcessed),
-        `+${formatBytes(summary.latestRun?.bytesAdded ?? 0)} ${ui("直近増分", "latest delta")}`,
+        `+${formatBytes(summary.latestRun?.bytesAdded ?? 0)} ${t("dashboard.kpi.latest_delta")}`,
         false,
         false,
       ],
       [
-        ui("直近の実行", "Latest run"),
+        t("dashboard.kpi.latest_run"),
         summary.latestRun
           ? summary.latestRun.effectiveStatus === "success"
-            ? ui("正常", "Healthy")
+            ? t("status.healthy")
             : summary.latestRun.effectiveStatus === "stale_running"
               ? t("dashboard.status.interrupted")
               : statusLabel(summary.latestRun.effectiveStatus)
@@ -923,8 +879,8 @@ function AppWorkspace() {
         false,
       ],
       [
-        ui("耐量子 TLS", "Post-quantum TLS"),
-        s.health?.rclone.pqTlsReady ? ui("対応", "Ready") : "—",
+        t("dashboard.kpi.pq_tls"),
+        s.health?.rclone.pqTlsReady ? t("dashboard.kpi.pq_tls_ready") : "—",
         s.health?.rclone.goVersion || "rclone",
         false,
         true,
@@ -933,9 +889,9 @@ function AppWorkspace() {
   });
 
   const restoreGuideSteps = createMemo(() => [
-    ui("設定と保存先を選ぶ", "Choose plan & destination"),
-    ui("「過去の履歴を読み込む」を押す", "Click Load Snapshots"),
-    ui("復元したいファイルを選んで実行", "Select files and restore"),
+    t("restore.guide.step1"),
+    t("restore.guide.step2"),
+    t("restore.guide.step3"),
   ]);
 
   const envRows = createMemo<Array<readonly [string, () => JSX.Element]>>(() => {
@@ -944,12 +900,12 @@ function AppWorkspace() {
       return [];
     }
     return [
-      ["restic", () => (h.restic.available ? h.restic.version : ui("未検出", "Missing"))],
+      ["restic", () => (h.restic.available ? h.restic.version : t("diagnostics.env.missing"))],
       [
         "rclone / PQ-TLS",
         () =>
           !h.rclone.available ? (
-            ui("未検出", "Missing")
+            t("diagnostics.env.missing")
           ) : h.rclone.pqTlsReady ? (
             t("diagnostics.pq_tls_ready", { go_version: h.rclone.goVersion || "unknown" })
           ) : (
@@ -961,22 +917,10 @@ function AppWorkspace() {
               </span>
               <FieldHelp
                 tone="error"
-                buttonLabel={ui(
-                  "耐量子暗号通信（PQ-TLS）への対応方法",
-                  "How to enable post-quantum TLS (PQ-TLS)",
-                )}
-                title={ui(
-                  "耐量子暗号通信（PQ-TLS）に対応するには",
-                  "How to enable post-quantum TLS (PQ-TLS)",
-                )}
-                body={ui(
-                  "表示されている Go バージョンは、Kura 本体ではなく OS 上の外部コマンド「rclone」をビルドした Go のバージョンです。Go 1.24 以降でビルドされた最新の rclone へ更新すると耐量子ハイブリッド鍵交換（ML-KEM）が有効になります（apt 版などは古い Go でビルドされていることがあります）。",
-                  "The Go version shown here is the toolchain used to build the external rclone binary (not Kura itself). Update rclone to a release built with Go 1.24 or newer to enable post-quantum hybrid key exchange (ML-KEM).",
-                )}
-                example={ui(
-                  "公式版を導入: curl https://rclone.org/install.sh | sudo bash\n公式版を更新: sudo rclone selfupdate",
-                  "Install official rclone: curl https://rclone.org/install.sh | sudo bash\nUpdate official rclone: sudo rclone selfupdate",
-                )}
+                buttonLabel={t("diagnostics.pq_tls.help_btn")}
+                title={t("diagnostics.pq_tls.help_title")}
+                body={t("diagnostics.pq_tls.help_body")}
+                example={t("diagnostics.pq_tls.help_example")}
               />
             </span>
           ),
@@ -987,12 +931,12 @@ function AppWorkspace() {
           h.fuse.supported
             ? h.fuse.available
               ? h.fuse.binary
-              : ui("未インストール", "Not installed")
-            : ui("非対応", "Unsupported"),
+              : t("diagnostics.env.not_installed")
+            : t("diagnostics.env.unsupported"),
       ],
       [
-        ui("自動実行（スケジューラー）", "Scheduler"),
-        () => (h.schedulerOk ? h.schedulerNote : ui("利用不可", "Unavailable")),
+        t("diagnostics.env.scheduler"),
+        () => (h.schedulerOk ? h.schedulerNote : t("diagnostics.env.unavailable")),
       ],
     ];
   });
@@ -1059,14 +1003,15 @@ function AppWorkspace() {
         </div>
         <div class="row-compact" style={{ "flex-shrink": 0 }}>
           <SelectBox
-            ariaLabel={ui("テーマ", "Theme")}
-            title={
-              store().theme === "light"
-                ? ui("テーマ: ライト", "Theme: Light")
-                : store().theme === "dark"
-                  ? ui("テーマ: ダーク", "Theme: Dark")
-                  : ui("テーマ: システム（既定）", "Theme: System (Default)")
-            }
+            ariaLabel={t("theme.label")}
+            title={t("theme.title", {
+              theme:
+                store().theme === "light"
+                  ? t("theme.light")
+                  : store().theme === "dark"
+                    ? t("theme.dark")
+                    : t("theme.system"),
+            })}
             contentAlign="end"
             triggerIcon={
               <Switch fallback={<MonitorIcon size={16} />}>
@@ -1080,9 +1025,9 @@ function AppWorkspace() {
             }
             value={store().theme}
             options={[
-              ["system", ui("システム（既定）", "System (Default)")],
-              ["light", ui("ライト", "Light")],
-              ["dark", ui("ダーク", "Dark")],
+              ["system", t("theme.system")],
+              ["light", t("theme.light")],
+              ["dark", t("theme.dark")],
             ]}
             onChange={(v) => {
               if (v === "system" || v === "light" || v === "dark") {
@@ -1091,17 +1036,14 @@ function AppWorkspace() {
             }}
           />
           <SelectBox
-            ariaLabel={ui("言語", "Language")}
-            title={store().lang === "ja" ? "言語: 日本語" : "Language: English"}
+            ariaLabel={t("lang.label")}
+            title={t("lang.title", { name: t(`lang.name.${store().lang}`) })}
             contentAlign="end"
             triggerIcon={<GlobeIcon size={16} />}
             value={store().lang}
-            options={[
-              ["ja", "日本語"],
-              ["en", "English"],
-            ]}
+            options={getLanguageOptions()}
             onChange={(v) => {
-              if (v === "ja" || v === "en") {
+              if (isSupportedLanguage(v)) {
                 changeStoreLanguage(v);
               }
             }}
@@ -1114,17 +1056,14 @@ function AppWorkspace() {
           <Show when={activeServiceErrors().length > 0 && !profilesLoadBlocked()}>
             <div class="card row-between banner banner-error" role="alert">
               <span class="banner-text">
-                {ui(
-                  `一部データの取得に失敗しました（${activeServiceErrors()
+                {t("service.error.partial_banner", {
+                  services: activeServiceErrors()
                     .map(([k]) => serviceErrorLabel(k))
-                    .join("・")}）。取得済みの情報を表示しています。`,
-                  `Failed to refresh: ${activeServiceErrors()
-                    .map(([k]) => serviceErrorLabel(k))
-                    .join(", ")}. Showing last known data.`,
-                )}
+                    .join(t("common.list_separator")),
+                })}
               </span>
               <Button disabled={store().revalidating} onClick={() => void refreshKuraData()}>
-                {store().revalidating ? ui("再試行中…", "Retrying…") : ui("再試行", "Retry")}
+                {store().revalidating ? t("common.retrying") : t("common.retry")}
               </Button>
             </div>
           </Show>
@@ -1213,8 +1152,8 @@ function AppWorkspace() {
                                         </Show>
                                         {tgt.type === "gdrive"
                                           ? view().isRunning
-                                            ? ui("同期中…", "Syncing…")
-                                            : ui("今すぐ同期", "Sync now")
+                                            ? t("dashboard.syncing")
+                                            : t("dashboard.sync_now")
                                           : view().isRunning
                                             ? t("dashboard.running")
                                             : t("dashboard.run_now")}
@@ -1239,22 +1178,22 @@ function AppWorkspace() {
                                           <span
                                             title={
                                               est().hasPreviousSync
-                                                ? ui(
-                                                    `前回の同期以降のローカルバックアップ増分（${est().pendingBackupCount}件）から算出した目安です`,
-                                                    `Estimated from ${est().pendingBackupCount} local backup(s) since the last sync`,
+                                                ? t(
+                                                    "dashboard.estimated_upload_tooltip_since_sync",
+                                                    {
+                                                      count: est().pendingBackupCount,
+                                                    },
                                                   )
-                                                : ui(
-                                                    `これまでのローカルバックアップ増分（${est().pendingBackupCount}件）から算出した目安です`,
-                                                    `Estimated from ${est().pendingBackupCount} completed local backup(s)`,
-                                                  )
+                                                : t("dashboard.estimated_upload_tooltip_all", {
+                                                    count: est().pendingBackupCount,
+                                                  })
                                             }
                                           >
                                             {t("dashboard.estimated_upload")}:{" "}
                                             {est().estimatedBytes > 0
-                                              ? ui(
-                                                  `約 ${formatBytes(est().estimatedBytes)}`,
-                                                  `~${formatBytes(est().estimatedBytes)}`,
-                                                )
+                                              ? t("dashboard.approx_bytes", {
+                                                  bytes: formatBytes(est().estimatedBytes),
+                                                })
                                               : formatBytes(0)}
                                           </span>
                                         )}
@@ -1268,10 +1207,9 @@ function AppWorkspace() {
                                             fallback={
                                               <>
                                                 <SdkProgress
-                                                  aria-label={ui(
-                                                    `${profile.name} のバックアップ進捗`,
-                                                    `Backup progress for ${profile.name}`,
-                                                  )}
+                                                  aria-label={t("dashboard.progress_aria", {
+                                                    name: profile.name,
+                                                  })}
                                                 >
                                                   <ProgressTrack>
                                                     <ProgressIndicator />
@@ -1304,10 +1242,9 @@ function AppWorkspace() {
                                               <>
                                                 <SdkProgress
                                                   value={Math.min(100, Math.round(prog().percent))}
-                                                  aria-label={ui(
-                                                    `${profile.name} のバックアップ進捗`,
-                                                    `Backup progress for ${profile.name}`,
-                                                  )}
+                                                  aria-label={t("dashboard.progress_aria", {
+                                                    name: profile.name,
+                                                  })}
                                                 >
                                                   <ProgressTrack>
                                                     <ProgressIndicator />
@@ -1345,7 +1282,7 @@ function AppWorkspace() {
                                                         }
                                                       >
                                                         {view().isCanceling
-                                                          ? ui("キャンセル中…", "Canceling…")
+                                                          ? t("dashboard.canceling")
                                                           : t("dashboard.cancel")}
                                                       </Button>
                                                     }
@@ -1381,10 +1318,7 @@ function AppWorkspace() {
                   <EmptyState
                     card
                     role="alert"
-                    title={ui(
-                      "バックアップ設定を読み込めませんでした",
-                      "Unable to load backup profiles",
-                    )}
+                    title={t("dashboard.load_profiles_error")}
                     description={store().serviceErrors.profiles}
                   >
                     <Button
@@ -1392,7 +1326,7 @@ function AppWorkspace() {
                       disabled={store().revalidating}
                       onClick={() => void refreshKuraData()}
                     >
-                      {store().revalidating ? ui("再試行中…", "Retrying…") : ui("再試行", "Retry")}
+                      {store().revalidating ? t("common.retrying") : t("common.retry")}
                     </Button>
                   </EmptyState>
                 </Match>
@@ -1526,7 +1460,7 @@ function AppWorkspace() {
                   }}
                 >
                   <RestoreIcon />
-                  {busy().snapshots ? ui("読み込み中…", "Loading…") : t("restore.select_snapshot")}
+                  {busy().snapshots ? t("common.loading") : t("restore.select_snapshot")}
                 </Button>
                 <div class="row-compact restore-mount-btn">
                   <Show when={restoreGDriveTarget()}>
@@ -1542,9 +1476,7 @@ function AppWorkspace() {
                         setPullOpen(true);
                       }}
                     >
-                      {busy().pull
-                        ? ui("取得中…", "Fetching…")
-                        : ui("Google ドライブから取得", "Fetch from Google Drive")}
+                      {busy().pull ? t("restore.fetching") : t("restore.fetch_gdrive")}
                     </Button>
                   </Show>
                   <Show when={store().health?.fuse.supported}>
@@ -1566,7 +1498,7 @@ function AppWorkspace() {
                         });
                       }}
                     >
-                      {busy().mount ? ui("マウント中…", "Mounting…") : t("restore.mount")}
+                      {busy().mount ? t("restore.mounting") : t("restore.mount")}
                     </Button>
                   </Show>
                 </div>
@@ -1599,11 +1531,11 @@ function AppWorkspace() {
                               <thead>
                                 <tr>
                                   <th class="snapshot-check-col">
-                                    <span class="sr-only">{ui("比較選択", "Compare")}</span>
+                                    <span class="sr-only">{t("restore.col.compare")}</span>
                                   </th>
-                                  <th>{ui("履歴ID", "ID")}</th>
-                                  <th>{ui("日時", "Time")}</th>
-                                  <th>{ui("容量", "Size")}</th>
+                                  <th>{t("restore.col.id")}</th>
+                                  <th>{t("restore.col.time")}</th>
+                                  <th>{t("restore.col.size")}</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -1650,10 +1582,9 @@ function AppWorkspace() {
                                         >
                                           <Checkbox
                                             class="compare-checkbox"
-                                            aria-label={ui(
-                                              `比較対象として選択: ${s.shortId}`,
-                                              `Select for comparison: ${s.shortId}`,
-                                            )}
+                                            aria-label={t("restore.compare.select_aria", {
+                                              id: s.shortId,
+                                            })}
                                             checked={isCompared()}
                                             disabled={compareDisabled()}
                                             onCheckedChange={(nextChecked) => {
@@ -1704,13 +1635,12 @@ function AppWorkspace() {
                             <div
                               class="restore-compare-footer"
                               role="region"
-                              aria-label={ui("履歴比較", "Snapshot comparison")}
+                              aria-label={t("restore.compare.region_aria")}
                             >
                               <span class="restore-compare-count">
-                                {ui(
-                                  `2件中${restore().compareIds.length}件選択`,
-                                  `${restore().compareIds.length} of 2 selected`,
-                                )}
+                                {t("restore.compare.selected_count", {
+                                  count: restore().compareIds.length,
+                                })}
                               </span>
                               <Button
                                 data-variant="solid"
@@ -1752,8 +1682,8 @@ function AppWorkspace() {
                                 }}
                               >
                                 {busy().diff
-                                  ? ui("比較中…", "Comparing…")
-                                  : ui("差分を表示する", "Show diff")}
+                                  ? t("restore.compare.comparing")
+                                  : t("restore.compare.show_diff")}
                               </Button>
                             </div>
                           </Show>
@@ -1762,10 +1692,7 @@ function AppWorkspace() {
 
                       <ResizableHandle
                         class="restore-resize-handle"
-                        aria-label={ui(
-                          "バックアップ一覧とファイル一覧の幅を調整",
-                          "Resize snapshot list and file list panes",
-                        )}
+                        aria-label={t("restore.resize_panes_aria")}
                       >
                         <span class="restore-resize-grip" aria-hidden="true" />
                       </ResizableHandle>
@@ -1781,13 +1708,13 @@ function AppWorkspace() {
                         >
                           <div class="restore-filter-bar">
                             <SelectBox
-                              ariaLabel={ui("絞り込み方法", "Filter mode")}
+                              ariaLabel={t("restore.filter.mode_aria")}
                               value={restore().filterMode}
                               disabled={Boolean(busy().files && restore().files.length === 0)}
                               options={[
-                                ["name", ui("ファイル名", "File name")],
-                                ["ext", ui("拡張子", "Extension")],
-                                ["glob", ui("globパターン", "Glob pattern")],
+                                ["name", t("restore.filter.mode_name")],
+                                ["ext", t("restore.filter.mode_ext")],
+                                ["glob", t("restore.filter.mode_glob")],
                               ]}
                               onChange={(mode) => {
                                 if (mode === "name" || mode === "ext" || mode === "glob") {
@@ -1799,21 +1726,18 @@ function AppWorkspace() {
                               class="restore-filter-input"
                               aria-label={
                                 restore().filterMode === "ext"
-                                  ? ui("拡張子で絞り込み", "Filter by extension")
+                                  ? t("restore.filter.by_ext")
                                   : restore().filterMode === "glob"
-                                    ? ui("globパターンで絞り込み", "Filter by glob pattern")
-                                    : ui("ファイル名で絞り込み", "Filter by file name")
+                                    ? t("restore.filter.by_glob")
+                                    : t("restore.filter.by_name")
                               }
                               maxlength={INPUT_LIMITS.patternMaxLen}
                               placeholder={
                                 restore().filterMode === "ext"
-                                  ? ui("例：pdf, jpg, md", "e.g. pdf, jpg, md")
+                                  ? t("restore.filter.placeholder_ext")
                                   : restore().filterMode === "glob"
-                                    ? ui(
-                                        "例：**/*.md, ~/Documents/*.pdf",
-                                        "e.g. **/*.md, ~/Documents/*.pdf",
-                                      )
-                                    : ui("ファイル名で絞り込み", "Filter by file name")
+                                    ? t("restore.filter.placeholder_glob")
+                                    : t("restore.filter.by_name")
                               }
                               disabled={Boolean(busy().files && restore().files.length === 0)}
                               value={restore().filter}
@@ -1877,14 +1801,11 @@ function AppWorkspace() {
                                 <EmptyState
                                   icon={false}
                                   compact
-                                  description={ui(
-                                    "表示するファイルがありません",
-                                    "No files to display",
-                                  )}
+                                  description={t("restore.empty_files")}
                                 >
                                   <Show when={restore().filter.trim()}>
                                     <Button onClick={() => patchRestore({ filter: "" })}>
-                                      {ui("絞り込みを解除", "Clear filter")}
+                                      {t("common.clear_filter")}
                                     </Button>
                                   </Show>
                                 </EmptyState>
@@ -1894,20 +1815,11 @@ function AppWorkspace() {
 
                           <div class="restore-controls">
                             <LabeledField
-                              label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
+                              label={t("restore.dest_label")}
                               help={{
-                                buttonLabel: ui(
-                                  "復元先フォルダーのヘルプ",
-                                  "Help for restore folder",
-                                ),
-                                title: ui(
-                                  "安全な別フォルダーへの復元",
-                                  "Restoring to a separate folder",
-                                ),
-                                body: ui(
-                                  "現在のファイルを壊さないよう、まずは別のフォルダーへ取り出して中身を確認するのがおすすめです。",
-                                  "Restoring to a separate folder lets you inspect recovered files safely without touching current files.",
-                                ),
+                                buttonLabel: t("restore.dest_help_btn"),
+                                title: t("restore.dest_help_title"),
+                                body: t("restore.dest_help_body"),
                                 example: "~/kura-restore",
                               }}
                             >
@@ -1916,12 +1828,12 @@ function AppWorkspace() {
                                 value={restore().destDir}
                                 onInput={(e) => patchRestore({ destDir: e.currentTarget.value })}
                                 onChange={(e) => patchRestore({ destDir: e.currentTarget.value })}
-                                placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
+                                placeholder={t("restore.dest_placeholder")}
                               />
                             </LabeledField>
 
                             <DisclosureSection
-                              label={ui("高度な復元オプション", "Advanced restore options")}
+                              label={t("restore.advanced_options")}
                               badge={
                                 <Show when={restore().overwrite}>
                                   <span class="badge warn">ON</span>
@@ -1936,15 +1848,9 @@ function AppWorkspace() {
                                   <span>{t("restore.overwrite")}</span>
                                 </CheckRow>
                                 <FieldHelp
-                                  buttonLabel={ui(
-                                    "上書き復元のヘルプ",
-                                    "Help for overwrite restore",
-                                  )}
-                                  title={ui("元の場所へ上書き復元とは", "Overwrite original files")}
-                                  body={ui(
-                                    "チェックを入れると、復元先フォルダーではなく元の場所に直接戻します。実行前に確認画面が出ます。",
-                                    "When checked, files are restored directly to their original paths after a confirmation prompt.",
-                                  )}
+                                  buttonLabel={t("restore.overwrite_help_btn")}
+                                  title={t("restore.overwrite_help_title")}
+                                  body={t("restore.overwrite_help_body")}
                                 />
                               </div>
                             </DisclosureSection>
@@ -1972,7 +1878,7 @@ function AppWorkspace() {
                                 }
                               >
                                 {busy().restore
-                                  ? ui("復元中…", "Restoring…")
+                                  ? t("restore.restoring")
                                   : restore().overwrite
                                     ? t("restore.overwrite")
                                     : t("restore.to_folder")}
@@ -2003,11 +1909,11 @@ function AppWorkspace() {
                               <thead>
                                 <tr>
                                   <th class="snapshot-check-col">
-                                    <span class="sr-only">{ui("比較選択", "Compare")}</span>
+                                    <span class="sr-only">{t("restore.col.compare")}</span>
                                   </th>
-                                  <th>{ui("履歴ID", "ID")}</th>
-                                  <th>{ui("日時", "Time")}</th>
-                                  <th>{ui("容量", "Size")}</th>
+                                  <th>{t("restore.col.id")}</th>
+                                  <th>{t("restore.col.time")}</th>
+                                  <th>{t("restore.col.size")}</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -2036,10 +1942,7 @@ function AppWorkspace() {
                       </ResizablePanel>
                       <ResizableHandle
                         class="restore-resize-handle"
-                        aria-label={ui(
-                          "バックアップ一覧とファイル一覧の幅を調整",
-                          "Resize snapshot list and file list panes",
-                        )}
+                        aria-label={t("restore.resize_panes_aria")}
                       >
                         <span class="restore-resize-grip" aria-hidden="true" />
                       </ResizableHandle>
@@ -2052,20 +1955,20 @@ function AppWorkspace() {
                         <div class="restore-pane restore-files-pane">
                           <div class="restore-filter-bar">
                             <SelectBox
-                              ariaLabel={ui("絞り込み方法", "Filter mode")}
+                              ariaLabel={t("restore.filter.mode_aria")}
                               value={restore().filterMode}
                               disabled
                               options={[
-                                ["name", ui("ファイル名", "File name")],
-                                ["ext", ui("拡張子", "Extension")],
-                                ["glob", ui("globパターン", "Glob pattern")],
+                                ["name", t("restore.filter.mode_name")],
+                                ["ext", t("restore.filter.mode_ext")],
+                                ["glob", t("restore.filter.mode_glob")],
                               ]}
                               onChange={() => undefined}
                             />
                             <Input
                               class="restore-filter-input"
-                              aria-label={ui("ファイル名で絞り込み", "Filter by file name")}
-                              placeholder={ui("ファイル名で絞り込み", "Filter by file name")}
+                              aria-label={t("restore.filter.by_name")}
+                              placeholder={t("restore.filter.by_name")}
                               value=""
                               disabled
                               readonly
@@ -2075,14 +1978,12 @@ function AppWorkspace() {
                             <RestoreFilesSkeleton />
                           </div>
                           <div class="restore-controls">
-                            <LabeledField
-                              label={ui("復元先フォルダーのパスを入力", "Destination folder path")}
-                            >
+                            <LabeledField label={t("restore.dest_label")}>
                               <Input
                                 disabled
                                 readonly
                                 value={restore().destDir}
-                                placeholder={ui("例：~/kura-restore", "e.g. ~/kura-restore")}
+                                placeholder={t("restore.dest_placeholder")}
                               />
                             </LabeledField>
                             <div class="restore-action-row">
@@ -2097,11 +1998,8 @@ function AppWorkspace() {
                   </Match>
                   <Match when={restore().snapshots.length === 0}>
                     <EmptyState
-                      title={ui("まだ履歴を読み込んでいません", "No backup history loaded yet")}
-                      description={ui(
-                        "上のプルダウンで設定と保存先を選び、「過去の履歴を読み込む」ボタンを押してください。",
-                        "Choose your backup plan and destination above, then click Load Snapshots.",
-                      )}
+                      title={t("restore.empty_title")}
+                      description={t("restore.empty_desc")}
                     />
                   </Match>
                 </Switch>
@@ -2121,25 +2019,15 @@ function AppWorkspace() {
               <Dialog open={pullOpen()} onOpenChange={setPullOpen}>
                 <DialogBackdrop />
                 <DialogContent>
-                  <DialogTitle>
-                    {ui("Google ドライブからバックアップを取得", "Fetch backup from Google Drive")}
-                  </DialogTitle>
-                  <DialogDescription>
-                    {ui(
-                      "Google ドライブ上の暗号化バックアップをローカルフォルダーへダウンロードします。完了後、この画面からそのまま履歴の確認と復元を行えます。",
-                      "Downloads the encrypted repository from Google Drive to a local folder so you can browse snapshots and restore safely.",
-                    )}
-                  </DialogDescription>
-                  <LabeledField label={ui("保存先ローカルフォルダー", "Destination local folder")}>
+                  <DialogTitle>{t("restore.pull_dialog.title")}</DialogTitle>
+                  <DialogDescription>{t("restore.pull_dialog.desc")}</DialogDescription>
+                  <LabeledField label={t("restore.pull_dialog.dest_label")}>
                     <Input
                       maxlength={INPUT_LIMITS.pathMaxLen}
                       value={pullDestDir()}
                       onInput={(e) => setPullDestDir(e.currentTarget.value)}
                       onChange={(e) => setPullDestDir(e.currentTarget.value)}
-                      placeholder={ui(
-                        "例：~/Backups/kura/work-docs",
-                        "e.g. ~/Backups/kura/work-docs",
-                      )}
+                      placeholder={t("restore.pull_dialog.dest_placeholder")}
                     />
                   </LabeledField>
                   <div
@@ -2167,17 +2055,11 @@ function AppWorkspace() {
                           await kuraApi.restore.pullFromMirror(pid, target.id, dest);
                           snapshotCache.clear();
                           setPullOpen(false);
-                          pushNotification(
-                            ui(
-                              "Google ドライブからローカルへの取得が完了しました",
-                              "Fetched repository from Google Drive to local storage",
-                            ),
-                            "success",
-                          );
+                          pushNotification(t("restore.pull_dialog.success"), "success");
                         });
                       }}
                     >
-                      {busy().pull ? ui("取得中…", "Fetching…") : ui("取得を開始", "Start fetch")}
+                      {busy().pull ? t("restore.fetching") : t("restore.pull_dialog.start")}
                     </Button>
                   </div>
                 </DialogContent>
@@ -2200,9 +2082,7 @@ function AppWorkspace() {
                 </div>
                 <hr class="sidebar-divider" />
                 <div class="sidebar-section">
-                  <div class="sidebar-section-title">
-                    {ui("バックアップ設定の一覧", "Backup plans")}
-                  </div>
+                  <div class="sidebar-section-title">{t("profiles.list_title")}</div>
                   <Show
                     when={optimisticProfiles().length > 0}
                     fallback={
@@ -2256,9 +2136,7 @@ function AppWorkspace() {
                           <div class="row-compact">
                             <h3 style={{ margin: 0 }}>{prof().name}</h3>
                             <Show when={hasUnsavedChanges()}>
-                              <span class="badge warn">
-                                {ui("未保存の編集あり", "Unsaved edits")}
-                              </span>
+                              <span class="badge warn">{t("profiles.unsaved_edits")}</span>
                             </Show>
                           </div>
                           <div class="row-compact">
@@ -2268,10 +2146,9 @@ function AppWorkspace() {
                                 const current = prof();
                                 setConfirmSpec({
                                   title: t("profiles.delete"),
-                                  description: ui(
-                                    `設定「${current.name}」を削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
-                                    `Delete backup plan "${current.name}"? Existing backup data at the destination will not be erased.`,
-                                  ),
+                                  description: t("profiles.delete_confirm_desc", {
+                                    name: current.name,
+                                  }),
                                   confirmLabel: t("profiles.delete"),
                                   onConfirm: () => handleDeleteProfileOptimistic(current.id),
                                 });
@@ -2332,18 +2209,14 @@ function AppWorkspace() {
                                                     const label = t(`provider.${tgt().type}.name`);
                                                     const currentProf = prof();
                                                     setConfirmSpec({
-                                                      title: ui(
-                                                        "予備の保存先を削除",
-                                                        "Remove destination",
+                                                      title: t("profiles.remove_target_title"),
+                                                      description: t(
+                                                        "profiles.remove_target_desc",
+                                                        {
+                                                          label,
+                                                        },
                                                       ),
-                                                      description: ui(
-                                                        `保存先「${label}」をこの設定から削除しますか？（保存先にあるバックアップデータ自体は消去されません）`,
-                                                        `Remove destination "${label}" from this plan? Existing backup data will not be erased.`,
-                                                      ),
-                                                      confirmLabel: ui(
-                                                        "この保存先を削除",
-                                                        "Remove",
-                                                      ),
+                                                      confirmLabel: t("profiles.remove_target_btn"),
                                                       onConfirm: () => {
                                                         const persisted =
                                                           store().profiles.find(
@@ -2364,7 +2237,7 @@ function AppWorkspace() {
                                                     });
                                                   }}
                                                 >
-                                                  {ui("この保存先を削除", "Remove")}
+                                                  {t("profiles.remove_target_btn")}
                                                 </Button>
                                               </Show>
                                               <Show when={!isMirrorTarget()}>
@@ -2382,7 +2255,7 @@ function AppWorkspace() {
                                                   }
                                                 >
                                                   {busy().scan
-                                                    ? ui("確認中…", "Scanning…")
+                                                    ? t("common.checking")
                                                     : t("profiles.dry_run_scan")}
                                                 </Button>
                                                 <Button
@@ -2399,7 +2272,7 @@ function AppWorkspace() {
                                                   }
                                                 >
                                                   {busy().forget
-                                                    ? ui("確認中…", "Checking…")
+                                                    ? t("common.checking")
                                                     : t("profiles.dry_run_forget")}
                                                 </Button>
                                               </Show>
@@ -2409,14 +2282,8 @@ function AppWorkspace() {
                                           <Show when={!tgt().primary}>
                                             <div class="setting-list">
                                               <SettingSwitchRow
-                                                title={ui(
-                                                  "この予備の保存先を有効にする",
-                                                  "Enable this destination",
-                                                )}
-                                                description={ui(
-                                                  "オンにすると即時反映され、自動バックアップの対象に含まれます。",
-                                                  "Takes effect immediately and includes this destination in scheduled backups.",
-                                                )}
+                                                title={t("profiles.enable_target_title")}
+                                                description={t("profiles.enable_target_desc")}
                                                 checked={tgt().enabled}
                                                 onCheckedChange={(checked) =>
                                                   handleToggleTargetOptimistic(
@@ -2432,10 +2299,7 @@ function AppWorkspace() {
                                               <Show when={!isMirrorTarget()}>
                                                 <SettingSwitchRow
                                                   title={t("profiles.inherit_selection")}
-                                                  description={ui(
-                                                    "オフにすると、この保存先だけの対象フォルダーや除外ルールを個別に編集できます。",
-                                                    "Turn off to edit separate folders and exclusions for this destination.",
-                                                  )}
+                                                  description={t("profiles.inherit_selection_desc")}
                                                   checked={tgt().inheritSelection ?? true}
                                                   onCheckedChange={(checked) =>
                                                     handleToggleTargetOptimistic(
@@ -2459,10 +2323,7 @@ function AppWorkspace() {
                                                 />
                                                 <SettingSwitchRow
                                                   title={t("profiles.inherit_retention")}
-                                                  description={ui(
-                                                    "オフにすると、この保存先だけの世代数（日次・週次・月次）を個別に設定できます。",
-                                                    "Turn off to configure separate daily, weekly, and monthly counts.",
-                                                  )}
+                                                  description={t("profiles.inherit_retention_desc")}
                                                   checked={tgt().inheritRetention ?? true}
                                                   onCheckedChange={(checked) =>
                                                     handleToggleTargetOptimistic(
@@ -2488,14 +2349,14 @@ function AppWorkspace() {
                                               <CollapsibleTrigger class="disclosure-trigger">
                                                 <ChevronRightIcon />
                                                 <span>
-                                                  {ui("詳細設定を編集", "Edit settings")} ·{" "}
-                                                  {ui("自動実行", "Schedule")}:{" "}
+                                                  {t("profiles.edit_settings")} ·{" "}
+                                                  {t("profiles.schedule_label")}:{" "}
                                                   {formatSchedule(tgt().schedule, store().lang)}
                                                 </span>
                                               </CollapsibleTrigger>
                                               <Show when={!isMirrorTarget()}>
                                                 <span class="disclosure-retention">
-                                                  {ui("保存期間", "Retention")}:{" "}
+                                                  {t("profiles.retention_label")}:{" "}
                                                   <RetentionPopover
                                                     retention={effectiveRetention()}
                                                     lang={store().lang}
@@ -2572,16 +2433,12 @@ function AppWorkspace() {
                               <div class="row-compact">
                                 <Show when={!hasLocal()}>
                                   <Button onClick={() => addTarget("local")}>
-                                    <PlusIcon />{" "}
-                                    {ui(
-                                      "パソコン・外付けドライブを追加",
-                                      "Add Local / External Drive",
-                                    )}
+                                    <PlusIcon /> {t("profiles.add_local")}
                                   </Button>
                                 </Show>
                                 <Show when={!hasGDrive()}>
                                   <Button onClick={() => addTarget("gdrive")}>
-                                    <PlusIcon /> {ui("Google ドライブを追加", "Add Google Drive")}
+                                    <PlusIcon /> {t("profiles.add_gdrive")}
                                   </Button>
                                 </Show>
                               </div>
@@ -2590,20 +2447,25 @@ function AppWorkspace() {
                             <Show when={dryRunScan()}>
                               {(scan) => (
                                 <div class="card-nested pre-box">
-                                  {ui(
-                                    `対象: ${scan().includedFiles.length}件 (${formatBytes(scan().totalBytes)}) | 除外: ${scan().excludedCount}件 | スキップ: ${scan().skippedPaths.length}件`,
-                                    `Included: ${scan().includedFiles.length} (${formatBytes(scan().totalBytes)}) | Excluded: ${scan().excludedCount} | Skipped: ${scan().skippedPaths.length}`,
-                                  )}
+                                  {t("profiles.dry_run_scan_summary", {
+                                    included: scan().includedFiles.length,
+                                    bytes: formatBytes(scan().totalBytes),
+                                    excluded: scan().excludedCount,
+                                    skipped: scan().skippedPaths.length,
+                                  })}
                                 </div>
                               )}
                             </Show>
                             <Show when={dryRunForget()}>
                               {(forget) => (
                                 <div class="card-nested pre-box">
-                                  {ui(
-                                    `保持: ${forget().keptSnapshots.length}件 | 削除予定: ${forget().removedSnapshots.length}件 | 安全ガード: ${forget().guardTriggered ? "発動" : "待機"}`,
-                                    `Keep: ${forget().keptSnapshots.length} | Remove: ${forget().removedSnapshots.length} | Guard: ${String(forget().guardTriggered)}`,
-                                  )}
+                                  {t("profiles.dry_run_forget_summary", {
+                                    kept: forget().keptSnapshots.length,
+                                    removed: forget().removedSnapshots.length,
+                                    guard: forget().guardTriggered
+                                      ? t("profiles.guard_triggered")
+                                      : t("profiles.guard_idle"),
+                                  })}
                                 </div>
                               )}
                             </Show>
@@ -2708,10 +2570,7 @@ function AppWorkspace() {
                       </Match>
                       <Match when={store().serviceErrors.health}>
                         <p class="field-hint" style={{ margin: 0 }}>
-                          {ui(
-                            "動作環境情報を取得できませんでした。上の「再試行」から再取得してください。",
-                            "Unable to load environment health. Use Retry above to try again.",
-                          )}
+                          {t("diagnostics.env.load_failed")}
                         </p>
                       </Match>
                     </Switch>
@@ -2721,22 +2580,19 @@ function AppWorkspace() {
                     <div class="row-compact field-label-row">
                       <h3 style={{ margin: 0 }}>{t("diagnostics.export_zip")}</h3>
                       <FieldHelp
-                        buttonLabel={ui("不具合報告用データのヘルプ", "Help for diagnostic export")}
-                        title={ui("不具合報告用データとは", "What is included in diagnostic ZIP?")}
-                        body={ui(
-                          "動作環境や実行ログを 1 つの ZIP にまとめます。暗号化パスワードは一切含まれません。",
-                          "Bundles environment info and logs into a single ZIP without any passwords.",
-                        )}
+                        buttonLabel={t("diagnostics.export.help_btn")}
+                        title={t("diagnostics.export.help_title")}
+                        body={t("diagnostics.export.help_body")}
                         example="~/kura-diag.zip"
                       />
                     </div>
-                    <LabeledField label={ui("保存先のファイルパス", "Output ZIP path")}>
+                    <LabeledField label={t("diagnostics.export.out_label")}>
                       <Input
                         maxlength={INPUT_LIMITS.pathMaxLen}
                         value={diag().outPath}
                         onInput={(e) => patchDiag({ outPath: e.currentTarget.value })}
                         onChange={(e) => patchDiag({ outPath: e.currentTarget.value })}
-                        placeholder={ui("例：~/kura-diag.zip", "e.g. ~/kura-diag.zip")}
+                        placeholder={t("diagnostics.export.out_placeholder")}
                       />
                     </LabeledField>
                     <CheckRow
@@ -2758,13 +2614,15 @@ function AppWorkspace() {
                             const out = diag().outPath.trim();
                             await kuraApi.system.exportDiagnosticZip(out, diag().anonymizePaths);
                             pushNotification(
-                              ui(`${out} へ保存しました`, `Exported ${out}`),
+                              t("diagnostics.export.saved", { path: out }),
                               "success",
                             );
                           })
                         }
                       >
-                        {busy().diag ? ui("保存中…", "Exporting…") : t("diagnostics.export_zip")}
+                        {busy().diag
+                          ? t("diagnostics.export.exporting")
+                          : t("diagnostics.export_zip")}
                       </Button>
                       <Show when={selectedProfile()}>
                         {(sel) => (
@@ -2782,7 +2640,7 @@ function AppWorkspace() {
                             }
                           >
                             {busy().recovery
-                              ? ui("生成中…", "Loading…")
+                              ? t("diagnostics.recovery.generating")
                               : t("diagnostics.recovery_sheet")}
                           </Button>
                         )}
@@ -2813,14 +2671,14 @@ function AppWorkspace() {
               size={14}
             />
             {store().health === null && store().revalidating
-              ? ui("確認中…", "Checking…")
+              ? t("common.checking")
               : store().health?.healthy
                 ? t("status.healthy")
                 : t("status.attention")}
           </span>
           <Show when={store().revalidating}>
             <span style={{ color: "var(--accent)" }} aria-live="polite">
-              {ui("同期中…", "Syncing…")}
+              {t("dashboard.syncing")}
             </span>
           </Show>
         </div>
@@ -2879,11 +2737,10 @@ function AppWorkspace() {
                       {(progress) => (
                         <div class="muted" data-testid="update-progress">
                           {progress().stage === "installing"
-                            ? ui("インストールして再起動中...", "Installing and restarting...")
-                            : ui(
-                                `ダウンロード中... ${Math.round(progress().percent)}%`,
-                                `Downloading... ${Math.round(progress().percent)}%`,
-                              )}
+                            ? t("update.installing")
+                            : t("update.downloading", {
+                                percent: Math.round(progress().percent),
+                              })}
                         </div>
                       )}
                     </Show>
@@ -2905,15 +2762,13 @@ function AppWorkspace() {
                               })
                             }
                           >
-                            {busy().upgrade
-                              ? ui("更新中...", "Updating...")
-                              : t("update.upgrade_now")}
+                            {busy().upgrade ? t("update.updating") : t("update.upgrade_now")}
                           </Button>
                         }
                       >
                         {(url) => (
                           <Button data-variant="solid" onClick={() => void openExternalUrl(url())}>
-                            {ui("リリースページを開く", "Open Release Page")}
+                            {t("update.open_release")}
                           </Button>
                         )}
                       </Show>
@@ -2960,7 +2815,7 @@ function AppWorkspace() {
             href="https://github.com/tai-kun/kura"
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={ui("GitHub リポジトリを開く", "Open GitHub repository")}
+            aria-label={t("common.open_github")}
             onClick={(e) => {
               e.preventDefault();
               void openExternalUrl("https://github.com/tai-kun/kura");

@@ -12,6 +12,7 @@ import { Input } from "@ui-sdk/solid/input";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { createDefaultProfile } from "../api/kura";
 import { formatSchedule } from "../lib/formatters";
+import { intlLocale, tLang } from "../lib/i18n";
 import {
   BUILTIN_DEFAULT_EXCLUDE_PATTERNS,
   DEFAULT_GDRIVE_UPLOAD_LIMIT,
@@ -42,11 +43,11 @@ import { CheckIcon } from "./Icons";
 export { resetClipboardClearTimerForTest };
 
 const PRESET_FOLDERS = [
-  { id: "docs", ja: "ドキュメント", en: "Documents", path: "~/Documents" },
-  { id: "pics", ja: "写真", en: "Pictures", path: "~/Pictures" },
-  { id: "desk", ja: "デスクトップ", en: "Desktop", path: "~/Desktop" },
-  { id: "dl", ja: "ダウンロード", en: "Downloads", path: "~/Downloads" },
-  { id: "proj", ja: "開発プロジェクト", en: "Projects", path: "~/Projects" },
+  { id: "docs", labelKey: "wizard.preset.docs", path: "~/Documents" },
+  { id: "pics", labelKey: "wizard.preset.pics", path: "~/Pictures" },
+  { id: "desk", labelKey: "wizard.preset.desk", path: "~/Desktop" },
+  { id: "dl", labelKey: "wizard.preset.dl", path: "~/Downloads" },
+  { id: "proj", labelKey: "wizard.preset.proj", path: "~/Projects" },
 ] as const;
 
 const MIN_PASSWORD_LENGTH = 12;
@@ -162,8 +163,8 @@ export function FirstRunWizardDialog(props: {
   onSaveDefaultExclude?: (patterns: ReadonlyArray<string>) => void;
   onComplete: (profile: Profile, password: string) => void;
 }) {
-  const isJa = () => props.lang === "ja";
-  const ui = (ja: string, en: string) => (isJa() ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
 
   const presetFolders = createMemo(() => {
     const detectedById = new Map((props.presetFolders ?? []).map((f) => [f.id, f.path]));
@@ -177,9 +178,7 @@ export function FirstRunWizardDialog(props: {
   );
 
   const [step, setStep] = createSignal(0);
-  const [name, setName] = createSignal<string>(() =>
-    isJa() ? "大切なファイル" : "Personal Backup",
-  );
+  const [name, setName] = createSignal<string>(() => t("wizard.first_run.default_name"));
   const [selectedPresets, setSelectedPresets] = createSignal<Array<string>>(() => [
     defaultDocsPath(),
   ]);
@@ -268,16 +267,14 @@ export function FirstRunWizardDialog(props: {
       validateTextareaRawSize(
         customPathsText(),
         INPUT_LIMITS.pathsTextMaxLen,
-        "対象のフォルダー",
-        "Target folders",
+        t("target.field.folders"),
         props.lang,
       ) ??
       validateLineItems(
         allPaths(),
         INPUT_LIMITS.selectionPathsMaxCount,
         INPUT_LIMITS.pathMaxLen,
-        "対象のフォルダー",
-        "Target folders",
+        t("target.field.folders"),
         props.lang,
       ),
   );
@@ -286,16 +283,14 @@ export function FirstRunWizardDialog(props: {
       validateTextareaRawSize(
         excludeText(),
         INPUT_LIMITS.patternsTextMaxLen,
-        "除外パターン",
-        "Exclusion patterns",
+        t("target.field.exclusions"),
         props.lang,
       ) ??
       validateLineItems(
         excludePatterns(),
         INPUT_LIMITS.excludePatternsMaxCount,
         INPUT_LIMITS.patternMaxLen,
-        "除外パターン",
-        "Exclusion patterns",
+        t("target.field.exclusions"),
         props.lang,
       ),
   );
@@ -315,70 +310,62 @@ export function FirstRunWizardDialog(props: {
   });
 
   const priorityRules = createMemo(() => [
-    ui(
-      "強制対象パターン（include）：.env / .env.local などの重要ファイルは、除外設定より優先して保存されます。",
-      "Forced include patterns: critical files like .env / .env.local override exclusions.",
-    ),
-    ui(
-      "除外パターン（exclude）：上で入力した glob パターンに一致するファイル・フォルダーを除外します。",
-      "Exclude patterns: files or folders matching the glob patterns above are skipped.",
-    ),
-    ui(
-      ".gitignore ルール：オンのとき、各フォルダーの .gitignore に一致する項目を除外します。",
-      ".gitignore rules: when enabled, items matched by .gitignore are skipped.",
-    ),
-    ui(
-      "それ以外のファイル：対象のフォルダー内にある残りのファイルはすべてバックアップされます。",
-      "Remaining files: all other files inside your selected folders are backed up.",
-    ),
+    t("wizard.first_run.priority_1"),
+    t("wizard.first_run.priority_2"),
+    t("wizard.first_run.priority_3"),
+    t("wizard.first_run.priority_4"),
   ]);
 
   const reviewRows = createMemo<ReadonlyArray<readonly [string, string, boolean?]>>(() => {
     const r = retention();
     const destType = destinationType();
     return [
-      [ui("設定の名前", "Plan name"), name()],
-      [ui("対象のフォルダー", "Target folders"), allPaths().join("\n"), true],
+      [t("wizard.review.plan_name"), name()],
+      [t("target.field.folders"), allPaths().join("\n"), true],
       [
-        ui("除外パターン", "Exclusions"),
-        excludePatterns().length > 0 ? excludePatterns().join("\n") : ui("指定なし", "None"),
+        t("target.field.exclusions"),
+        excludePatterns().length > 0 ? excludePatterns().join("\n") : t("common.none"),
         excludePatterns().length > 0,
       ],
       [
         ".gitignore",
-        respectGitignore() ? ui("ルールに従う", "Follow rules") : ui("従わない", "Ignore"),
+        respectGitignore()
+          ? t("target.field.gitignore_follow")
+          : t("target.field.gitignore_ignore"),
       ],
-      [ui("保存先の種類", "Destination type"), props.t(`provider.${destType}.name`)],
+      [t("wizard.connect.storage_type_aria"), props.t(`provider.${destType}.name`)],
       [
-        ui("保存先フォルダー", "Destination"),
+        t("wizard.review.dest_folder"),
         destType === "local" ? repoPath() : `${rcloneRemote()}:${repoSubpath()}`,
         true,
       ],
       ...(destType === "local"
         ? ([
             [
-              ui("接続確認パス", "Mount check path"),
-              mountPoint() || ui("指定なし", "None"),
+              t("wizard.review.mount_point"),
+              mountPoint() || t("common.none"),
               Boolean(mountPoint()),
             ],
           ] as const)
         : ([
             [
-              ui("書き込み速度上限", "Write speed limit"),
-              `${DEFAULT_GDRIVE_UPLOAD_LIMIT.value} ${DEFAULT_GDRIVE_UPLOAD_LIMIT.unit} (${ui(
-                `約 ${DEFAULT_GDRIVE_UPLOAD_LIMIT.kib.toLocaleString("ja-JP")} KiB/s`,
-                `approx. ${DEFAULT_GDRIVE_UPLOAD_LIMIT.kib.toLocaleString("en-US")} KiB/s`,
+              t("target.field.speed_limit_aria"),
+              `${DEFAULT_GDRIVE_UPLOAD_LIMIT.value} ${DEFAULT_GDRIVE_UPLOAD_LIMIT.unit} (${t(
+                "wizard.review.approx_kib",
+                { kib: DEFAULT_GDRIVE_UPLOAD_LIMIT.kib.toLocaleString(intlLocale(props.lang)) },
               )})`,
               true,
             ],
           ] as const)),
-      [ui("実行タイミング", "Schedule"), formatSchedule(effectiveSchedule(), props.lang)],
+      [t("wizard.review.schedule"), formatSchedule(effectiveSchedule(), props.lang)],
       [
-        ui("世代管理", "Retention"),
-        ui(
-          `直近 ${r.keepLast} / 日次 ${r.keepDaily} / 週次 ${r.keepWeekly} / 月次 ${r.keepMonthly}`,
-          `latest ${r.keepLast} / daily ${r.keepDaily} / weekly ${r.keepWeekly} / monthly ${r.keepMonthly}`,
-        ),
+        t("target.field.retention"),
+        t("retention.summary_inline", {
+          last: r.keepLast,
+          daily: r.keepDaily,
+          weekly: r.keepWeekly,
+          monthly: r.keepMonthly,
+        }),
         true,
       ],
     ];
@@ -399,24 +386,21 @@ export function FirstRunWizardDialog(props: {
         props.onOpenChange(open);
       }}
       title={props.t("wizard.first_run.title")}
-      description={ui(
-        "左から右へ順番に進めるだけで、暗号化バックアップの準備が完了します。",
-        "Move left to right through each step to set up your encrypted backup.",
-      )}
+      description={t("wizard.first_run.desc")}
       steps={[
-        ui("名前", "Name"),
-        ui("対象のフォルダー", "Folders"),
-        ui("保存先", "Destination"),
-        ui("実行・世代", "Schedule"),
-        ui("パスワード", "Password"),
-        ui("確認", "Review"),
+        t("wizard.first_run.step_name"),
+        t("target.field.folders"),
+        t("dashboard.kpi.destinations_unit"),
+        t("wizard.first_run.step_schedule"),
+        t("wizard.connect.step_password"),
+        t("wizard.first_run.step_review"),
       ]}
       step={step()}
       onSelectStep={setStep}
       cancelLabel={props.t("dashboard.cancel")}
-      backLabel={ui("← 戻る", "← Back")}
-      nextLabel={ui("次へ →", "Next →")}
-      finishLabel={ui("この内容で設定を作成", "Create backup plan")}
+      backLabel={t("common.back")}
+      nextLabel={t("common.next")}
+      finishLabel={t("wizard.first_run.finish")}
       canNext={canProceed()}
       canFinish={
         confirmed() &&
@@ -466,19 +450,13 @@ export function FirstRunWizardDialog(props: {
     >
       <Show when={step() === 0}>
         <LabeledField
-          label={ui("設定の名前を入力", "Backup plan name")}
-          hint={ui("あとからいつでも変更できます。", "You can rename this later at any time.")}
+          label={t("wizard.connect.name_label")}
+          hint={t("wizard.first_run.name_hint")}
           help={{
-            buttonLabel: ui("設定の名前のヘルプ", "Help for backup plan name"),
-            title: ui("設定の名前とは", "What is a backup plan name?"),
-            body: ui(
-              "ホーム画面や履歴一覧で分かりやすく見分けるための名前です。「仕事用ドキュメント」「写真と動画」のように用途ごとに分けて管理できます。",
-              "A friendly label shown on your Home screen and history list so you can separate work documents, photos, or projects.",
-            ),
-            example: ui(
-              "例：仕事用ドキュメント / 写真ライブラリ",
-              "e.g. Work Docs / Photo Library",
-            ),
+            buttonLabel: t("wizard.connect.name_help_btn"),
+            title: t("wizard.first_run.name_help_title"),
+            body: t("wizard.first_run.name_help_body"),
+            example: t("wizard.first_run.name_help_example"),
           }}
         >
           <Input
@@ -486,7 +464,7 @@ export function FirstRunWizardDialog(props: {
             onInput={(e) => setName(e.currentTarget.value)}
             onChange={(e) => setName(e.currentTarget.value)}
             maxlength={INPUT_LIMITS.profileNameMaxLen}
-            placeholder={ui("例：仕事用ドキュメント", "e.g. Work Documents")}
+            placeholder={t("wizard.first_run.name_placeholder")}
           />
         </LabeledField>
       </Show>
@@ -494,16 +472,11 @@ export function FirstRunWizardDialog(props: {
       <Show when={step() === 1}>
         <div class="stack">
           <span class="row-compact field-label-row">
-            <strong style={{ "font-size": "13px" }}>
-              {ui("よく使われるフォルダーから選択", "Select common folders")}
-            </strong>
+            <strong style={{ "font-size": "13px" }}>{t("wizard.first_run.common_folders")}</strong>
             <FieldHelp
-              buttonLabel={ui("対象のフォルダーのヘルプ", "Help for target folders")}
-              title={ui("対象のフォルダーの選び方", "Choosing folders to back up")}
-              body={ui(
-                "チェックを入れたフォルダーの中身が自動的に暗号化されて保存されます。まずは定番フォルダーから選び、足りない場所だけ下の欄に追記できます。",
-                "Every checked folder is encrypted and backed up automatically. Pick common folders here, then optionally add custom paths below.",
-              )}
+              buttonLabel={t("wizard.first_run.folders_help_btn")}
+              title={t("wizard.first_run.folders_help_title")}
+              body={t("wizard.first_run.folders_help_body")}
               example={defaultDocsPath()}
             />
           </span>
@@ -520,7 +493,7 @@ export function FirstRunWizardDialog(props: {
                   }
                 >
                   <span class="stack folder-choice-text">
-                    <strong>{isJa() ? folder.ja : folder.en}</strong>
+                    <strong>{t(folder.labelKey)}</strong>
                     <span title={folder.path}>{folder.path}</span>
                   </span>
                 </CheckRow>
@@ -530,51 +503,33 @@ export function FirstRunWizardDialog(props: {
         </div>
 
         <LineListField
-          label={ui(
-            "その他のフォルダーパスを入力（任意・1行に1つ）",
-            "Additional folder paths (optional, one per line)",
-          )}
+          label={t("wizard.first_run.extra_paths_label")}
           help={{
-            buttonLabel: ui("その他のフォルダーパスのヘルプ", "Help for custom paths"),
-            title: ui("その他のフォルダーを追加する", "Adding custom folders"),
-            body: ui(
-              "上の選択肢にないフォルダーも対象にしたい場合は、実際のフルパスを 1 行に 1 つずつ入力してください。ここでは * などの glob パターンは使えません。空のままでも次へ進めます。",
-              "Enter one exact absolute folder path per line for any extra folders not listed above. Glob patterns (*) cannot be used here.",
-            ),
+            buttonLabel: t("wizard.first_run.extra_paths_help_btn"),
+            title: t("wizard.first_run.extra_paths_help_title"),
+            body: t("wizard.first_run.extra_paths_help_body"),
             example: "~/Work\n~/Notes",
           }}
-          hint={ui(
-            "※ 実パスをそのまま入力（glob パターン不可・# 始まりはコメント）。",
-            "Enter exact folder paths only (no glob patterns; # lines are comments).",
-          )}
+          hint={t("wizard.first_run.extra_paths_hint")}
           error={pathsLimitError()}
           rows={2}
           maxLength={INPUT_LIMITS.pathsTextMaxLen}
           value={customPathsText()}
           onChange={setCustomPathsText}
-          placeholder={ui("例：~/Work", "e.g. ~/Work")}
+          placeholder={t("wizard.first_run.extra_paths_placeholder")}
           count={allPaths().length}
           maxCount={INPUT_LIMITS.selectionPathsMaxCount}
         />
 
         <LineListField
-          label={ui(
-            "除外パターンを入力（任意・1行に1つ・glob パターン対応）",
-            "Exclusion patterns (optional, one per line, glob supported)",
-          )}
+          label={t("wizard.first_run.exclusions_label")}
           help={{
-            buttonLabel: ui("除外パターンのヘルプ", "Help for exclusion patterns"),
-            title: ui("glob パターンとは？（除外の書き方）", "What are glob patterns?"),
-            body: ui(
-              "ファイル名やフォルダー名の共通ルールをまとめて指定できる記号記法です。「*」は任意の文字列（/ を除く）、「**」は階層をまたぐ任意のフォルダーを表します。",
-              "Wildcard rules to skip unwanted files. '*' matches any characters in a name, and '**' matches across nested folders.",
-            ),
+            buttonLabel: t("target.field.exclusions_help_btn"),
+            title: t("wizard.first_run.exclusions_help_title"),
+            body: t("wizard.first_run.exclusions_help_body"),
             example: "*.tmp\n**/node_modules/**\n**/*.log",
           }}
-          hint={ui(
-            "※ * や ** などの glob パターン対応（# 始まりはコメント）。",
-            "Glob patterns (* and **) are supported here.",
-          )}
+          hint={t("wizard.first_run.exclusions_hint")}
           error={excludeLimitError()}
           maxLength={INPUT_LIMITS.patternsTextMaxLen}
           value={excludeText()}
@@ -582,7 +537,7 @@ export function FirstRunWizardDialog(props: {
             setExcludeText(v);
             setSavedDefaultExclude(false);
           }}
-          placeholder={ui("例：**/node_modules/**", "e.g. **/node_modules/**")}
+          placeholder={t("target.field.exclusions_placeholder")}
           count={excludePatterns().length}
           maxCount={INPUT_LIMITS.excludePatternsMaxCount}
           action={
@@ -598,8 +553,8 @@ export function FirstRunWizardDialog(props: {
                   }}
                 >
                   {savedDefaultExclude()
-                    ? ui("既定値として保存しました", "Saved as default")
-                    : ui("既定値として保存", "Save as default")}
+                    ? t("target.field.saved_as_default")
+                    : t("target.field.save_as_default")}
                 </Button>
               )}
             </Show>
@@ -608,29 +563,19 @@ export function FirstRunWizardDialog(props: {
 
         <div class="row-compact">
           <CheckRow checked={respectGitignore()} onChange={setRespectGitignore}>
-            <span>{ui(".gitignore のルールに従う", "Follow .gitignore rules")}</span>
+            <span>{t("target.field.gitignore")}</span>
           </CheckRow>
           <FieldHelp
-            buttonLabel={ui(".gitignore のヘルプ", "Help for .gitignore")}
-            title={ui(".gitignore とは？", "What is .gitignore?")}
-            body={ui(
-              "開発プロジェクト内のビルド成果物やキャッシュなど .gitignore に書かれた不要ファイルを自動で除外します。",
-              "Skips build outputs and caches listed in project .gitignore files automatically.",
-            )}
-            example={ui("例：dist/ や .cache/ を自動除外", "e.g. skips dist/ or .cache/")}
+            buttonLabel={t("wizard.first_run.gitignore_help_btn")}
+            title={t("wizard.first_run.gitignore_help_title")}
+            body={t("wizard.first_run.gitignore_help_body")}
+            example={t("wizard.first_run.gitignore_help_example")}
           />
         </div>
 
-        <DisclosureSection
-          label={ui("対象の判定優先順位について", "How inclusion & exclusion priority works")}
-        >
+        <DisclosureSection label={t("wizard.first_run.priority_title")}>
           <div class="card-nested priority-box">
-            <p style={{ margin: "0 0 6px" }}>
-              {ui(
-                "複数のルールが重なったときは、上から順に強いルールが優先されます。",
-                "When multiple rules match the same file, higher-priority rules win:",
-              )}
-            </p>
+            <p style={{ margin: "0 0 6px" }}>{t("wizard.first_run.priority_intro")}</p>
             <ol class="priority-list">
               <For each={priorityRules()}>{(rule) => <li>{rule}</li>}</For>
             </ol>
@@ -640,18 +585,15 @@ export function FirstRunWizardDialog(props: {
 
       <Show when={step() === 2}>
         <LabeledField
-          label={ui("保存先の種類を選択", "Select destination type")}
+          label={t("wizard.connect.storage_type_label")}
           help={{
-            buttonLabel: ui("保存先の種類のヘルプ", "Help for destination type"),
-            title: ui("保存先の種類について", "Choosing where to store backups"),
-            body: ui(
-              "パソコン内や外付けドライブだけでなく、Google ドライブのみへ直接バックアップすることもできます。",
-              "Back up to a local/external folder or directly to Google Drive. You can add another destination later.",
-            ),
+            buttonLabel: t("wizard.connect.storage_type_help_btn"),
+            title: t("wizard.first_run.dest_type_help_title"),
+            body: t("wizard.first_run.dest_type_help_body"),
           }}
         >
           <SelectBox
-            ariaLabel={ui("保存先の種類", "Destination type")}
+            ariaLabel={t("wizard.connect.storage_type_aria")}
             value={destinationType()}
             options={providerOptions()}
             onChange={(v) => {
@@ -674,10 +616,7 @@ export function FirstRunWizardDialog(props: {
           onRepoSubpathChange={setRepoSubpath}
           conflictError={
             conflictingSource()
-              ? ui(
-                  `バックアップ対象のフォルダー（${conflictingSource()}）自身やその配下は保存先に指定できません。別の場所を指定してください。`,
-                  `Destination cannot be the same as or inside a source folder (${conflictingSource()}). Choose a separate location.`,
-                )
+              ? t("wizard.first_run.dest_conflict", { path: conflictingSource() ?? "" })
               : null
           }
           showHelp
@@ -694,47 +633,28 @@ export function FirstRunWizardDialog(props: {
             setScheduleExpr(buildScheduleExpression(nextPreset));
           }}
           onCustomChange={setScheduleExpr}
-          selectAriaLabel={ui("バックアップのタイミング", "Backup schedule")}
-          label={ui("バックアップのタイミングを選択", "Backup schedule")}
+          selectAriaLabel={t("target.field.schedule")}
+          label={t("wizard.first_run.schedule_label")}
           recommendedLabel
           help={{
-            buttonLabel: ui("バックアップタイミングのヘルプ", "Help for backup schedule"),
-            title: ui("自動バックアップのタイミング", "Automatic backup schedule"),
-            body: ui(
-              "OS 標準のスケジューラーで自動実行します。電源が切れていた場合も次回起動時に補完実行されます。",
-              "Runs automatically via your OS scheduler and catches up on next boot if missed.",
-            ),
-            example: ui("おすすめ：毎時 または 毎日", "Recommended: Hourly or Daily"),
+            buttonLabel: t("wizard.first_run.schedule_help_btn"),
+            title: t("wizard.first_run.schedule_help_title"),
+            body: t("wizard.first_run.schedule_help_body"),
+            example: t("wizard.first_run.schedule_help_example"),
           }}
-          customError={
-            hasScheduleError()
-              ? ui(
-                  "カスタムスケジュールを入力してください。",
-                  "Please enter a custom schedule expression.",
-                )
-              : null
-          }
-          customHint={ui(
-            "例：毎日 3:00 は「*-*-* 03:00:00」、毎週日曜 2:30 は「Sun *-*-* 02:30:00」",
-            "Example: '*-*-* 03:00:00' for 3:00 AM daily, or 'Sun *-*-* 02:30:00' for Sundays.",
-          )}
+          customError={hasScheduleError() ? t("wizard.first_run.schedule_custom_error") : null}
+          customHint={t("wizard.first_run.schedule_custom_hint")}
         />
         <div class="stack">
           <span class="row-compact field-label-row">
             <strong style={{ "font-size": "13px" }}>
-              {ui("世代管理（過去の履歴を残す数）", "Retention policy (snapshots to keep)")}
+              {t("wizard.first_run.retention_heading")}
             </strong>
             <FieldHelp
-              buttonLabel={ui("世代管理のヘルプ", "Help for retention policy")}
-              title={ui("世代管理とは？", "How retention works")}
-              body={ui(
-                "「直近」「日次」「週次」「月次」ごとに残す履歴の数を決め、古い履歴を自動整理します。",
-                "Sets how many recent, daily, weekly, and monthly snapshots to retain.",
-              )}
-              example={ui(
-                "既定：直近 5 件・日次 14 日・週次 8 週・月次 12 か月",
-                "Default: 5 latest, 14 daily, 8 weekly, 12 monthly",
-              )}
+              buttonLabel={t("wizard.first_run.retention_help_btn")}
+              title={t("wizard.first_run.retention_help_title")}
+              body={t("wizard.first_run.retention_help_body")}
+              example={t("wizard.first_run.retention_help_example")}
             />
           </span>
           <RetentionFields
@@ -744,20 +664,10 @@ export function FirstRunWizardDialog(props: {
           />
           <Show
             when={hasRetentionError()}
-            fallback={
-              <p class="field-hint">
-                {ui(
-                  "※ 安全ガードにより、最低 1 件の最新履歴は削除されずに必ず保持されます。",
-                  "Safety guard always preserves at least 1 latest snapshot.",
-                )}
-              </p>
-            }
+            fallback={<p class="field-hint">{t("wizard.first_run.retention_guard_note")}</p>}
           >
             <p class="field-error" role="alert">
-              {ui(
-                "安全のため、いずれかの項目に 1 以上の世代数を指定してください。",
-                "At least one retention count must be 1 or greater.",
-              )}
+              {t("target.validation.retention_min_one")}
             </p>
           </Show>
         </div>
@@ -766,32 +676,19 @@ export function FirstRunWizardDialog(props: {
       <Show when={step() === 4}>
         <PasswordField
           lang={props.lang}
-          label={ui("暗号化パスワードを入力（12文字以上）", "Encryption password (12+ characters)")}
+          label={t("wizard.first_run.password_label")}
           help={{
-            buttonLabel: ui("暗号化パスワードのヘルプ", "Help for encryption password"),
-            title: ui("暗号化パスワードの役割", "Why this password matters"),
-            body: ui(
-              "すべてのバックアップはこのパスワードで暗号化されます。忘れると復元できなくなるため必ず控えを残してください。",
-              "All backups are encrypted with this password. Lost passwords cannot be recovered.",
-            ),
+            buttonLabel: t("wizard.connect.password_help_btn"),
+            title: t("wizard.first_run.password_help_title"),
+            body: t("wizard.first_run.password_help_body"),
           }}
           value={password()}
           onChange={setPassword}
           showPassword={showPassword()}
           onToggleShow={() => setShowPassword((prev) => !prev)}
           autoComplete="new-password"
-          placeholder={ui(
-            "例：強力なパスフレーズや複数行の暗号鍵を入力・貼り付け",
-            "e.g. a strong passphrase or multiline key (12+ characters)",
-          )}
-          error={
-            passwordTooShort()
-              ? ui(
-                  "安全のため、暗号化パスワードは 12 文字以上で入力してください。",
-                  "Encryption password must be at least 12 characters.",
-                )
-              : null
-          }
+          placeholder={t("wizard.first_run.password_placeholder")}
+          error={passwordTooShort() ? t("wizard.first_run.password_too_short") : null}
           withGenerator
         />
         <CheckRow checked={confirmed()} onChange={setConfirmed}>
@@ -822,12 +719,10 @@ export function ConnectExistingDialog(props: {
   t: (k: string) => string;
   onComplete: (id: string, name: string, target: Profile["targets"][0], password: string) => void;
 }) {
-  const isJa = () => props.lang === "ja";
-  const ui = (ja: string, en: string) => (isJa() ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
   const [step, setStep] = createSignal(0);
-  const [name, setName] = createSignal<string>(() =>
-    isJa() ? "引き継ぎバックアップ" : "Migrated Backup",
-  );
+  const [name, setName] = createSignal<string>(() => t("wizard.connect.default_name"));
   const [provider, setProvider] = createSignal<"local" | "gdrive">("local");
   const [repoLocation, setRepoLocation] = createSignal("~/Backups/kura/old");
   const [password, setPassword] = createSignal("");
@@ -866,17 +761,18 @@ export function ConnectExistingDialog(props: {
         props.onOpenChange(open);
       }}
       title={props.t("wizard.connect.title")}
-      description={ui(
-        "別のパソコンや以前使っていた保存先を読み込んで、復元やバックアップ再開ができます。",
-        "Load an existing backup folder or Google Drive destination to restore or continue backups.",
-      )}
-      steps={[ui("保存先", "Location"), ui("パスワード", "Password"), ui("使い方", "Mode")]}
+      description={t("wizard.connect.desc")}
+      steps={[
+        t("dashboard.kpi.destinations_unit"),
+        t("wizard.connect.step_password"),
+        t("wizard.connect.mode_aria"),
+      ]}
       step={step()}
       onSelectStep={setStep}
       cancelLabel={props.t("dashboard.cancel")}
-      backLabel={ui("← 戻る", "← Back")}
-      nextLabel={ui("次へ →", "Next →")}
-      finishLabel={ui("このバックアップを読み込む", "Load this backup")}
+      backLabel={t("common.back")}
+      nextLabel={t("common.next")}
+      finishLabel={t("wizard.connect.finish")}
       canNext={
         (step() === 0 && Boolean(name().trim() && repoLocation().trim())) ||
         (step() === 1 && Boolean(password()))
@@ -918,36 +814,30 @@ export function ConnectExistingDialog(props: {
     >
       <Show when={step() === 0}>
         <LabeledField
-          label={ui("設定の名前を入力", "Display name")}
+          label={t("wizard.connect.name_label")}
           help={{
-            buttonLabel: ui("設定の名前のヘルプ", "Help for display name"),
-            title: ui("表示名", "Display name"),
-            body: ui(
-              "ホーム画面で識別するための名前です。保存先の中身には影響しません。",
-              "Label shown inside Kura to identify this connected backup.",
-            ),
+            buttonLabel: t("wizard.connect.name_help_btn"),
+            title: t("wizard.connect.name_help_title"),
+            body: t("wizard.connect.name_help_body"),
           }}
         >
           <Input
             value={name()}
             onInput={(e) => setName(e.currentTarget.value)}
             onChange={(e) => setName(e.currentTarget.value)}
-            placeholder={ui("例：引き継ぎバックアップ", "e.g. Migrated Backup")}
+            placeholder={t("wizard.connect.name_placeholder")}
           />
         </LabeledField>
         <LabeledField
-          label={ui("保存先の種類を選択", "Select storage type")}
+          label={t("wizard.connect.storage_type_label")}
           help={{
-            buttonLabel: ui("保存先の種類のヘルプ", "Help for storage type"),
-            title: ui("保存先の種類", "Storage type"),
-            body: ui(
-              "パソコン内・外付けドライブか Google ドライブかを選びます。",
-              "Choose local/external drive or Google Drive depending on where your backup lives.",
-            ),
+            buttonLabel: t("wizard.connect.storage_type_help_btn"),
+            title: t("wizard.connect.storage_type_aria"),
+            body: t("wizard.connect.storage_type_help_body"),
           }}
         >
           <SelectBox
-            ariaLabel={ui("保存先の種類", "Storage type")}
+            ariaLabel={t("wizard.connect.storage_type_aria")}
             value={provider()}
             options={[
               ["local", props.t("provider.local.name")],
@@ -963,16 +853,13 @@ export function ConnectExistingDialog(props: {
         <LabeledField
           label={
             provider() === "local"
-              ? ui("保存先フォルダーのパスを入力", "Enter folder path")
-              : ui("Google ドライブ上のフォルダー名を入力", "Enter Google Drive folder")
+              ? t("wizard.connect.local_path_label")
+              : t("wizard.connect.gdrive_path_label")
           }
           help={{
-            buttonLabel: ui("保存先の場所のヘルプ", "Help for location"),
-            title: ui("保存先の場所", "Backup location"),
-            body: ui(
-              "すでにバックアップデータが保存されているフォルダーの場所を入力してください。",
-              "Enter the exact path or folder containing your existing backup.",
-            ),
+            buttonLabel: t("wizard.connect.location_help_btn"),
+            title: t("wizard.connect.location_help_title"),
+            body: t("wizard.connect.location_help_body"),
             example: provider() === "local" ? "~/Backups/kura/old" : "KuraBackups/work",
           }}
         >
@@ -982,8 +869,8 @@ export function ConnectExistingDialog(props: {
             onChange={(e) => setRepoLocation(e.currentTarget.value)}
             placeholder={
               provider() === "local"
-                ? ui("例：~/Backups/kura/old", "e.g. ~/Backups/kura/old")
-                : ui("例：KuraBackups/work", "e.g. KuraBackups/work")
+                ? t("wizard.connect.local_placeholder")
+                : t("wizard.connect.gdrive_placeholder")
             }
           />
         </LabeledField>
@@ -994,22 +881,16 @@ export function ConnectExistingDialog(props: {
           lang={props.lang}
           label={props.t("wizard.connect.step2")}
           help={{
-            buttonLabel: ui("暗号化パスワードのヘルプ", "Help for password"),
-            title: ui("既存の暗号化パスワード", "Existing encryption password"),
-            body: ui(
-              "この保存先を最初に作成したときに設定した暗号化パスワードを入力します。",
-              "Enter the encryption password that was set when this backup was originally created.",
-            ),
+            buttonLabel: t("wizard.connect.password_help_btn"),
+            title: t("wizard.connect.password_help_title"),
+            body: t("wizard.connect.password_help_body"),
           }}
           value={password()}
           onChange={setPassword}
           showPassword={showPassword()}
           onToggleShow={() => setShowPassword((prev) => !prev)}
           autoComplete="current-password"
-          placeholder={ui(
-            "既存の暗号化パスワードを入力",
-            "Enter your existing encryption password",
-          )}
+          placeholder={t("wizard.connect.password_placeholder")}
         />
       </Show>
 
@@ -1017,16 +898,13 @@ export function ConnectExistingDialog(props: {
         <LabeledField
           label={props.t("wizard.connect.step3")}
           help={{
-            buttonLabel: ui("使い方のヘルプ", "Help for mode"),
-            title: ui("復元専用と書き込み許可の違い", "Restore-only vs Restore & Backup"),
-            body: ui(
-              "迷ったら安全な「復元専用（読み取りのみ）」がおすすめです。過去のファイルを取り出すだけなら、誤ってデータを上書きする心配がありません。",
-              "Choose Restore-only if you only want to browse and recover files safely without writing new backups.",
-            ),
+            buttonLabel: t("wizard.connect.mode_help_btn"),
+            title: t("wizard.connect.mode_help_title"),
+            body: t("wizard.connect.mode_help_body"),
           }}
         >
           <SelectBox
-            ariaLabel={ui("使い方", "Mode")}
+            ariaLabel={t("wizard.connect.mode_aria")}
             value={mode()}
             options={[
               ["restore_only", props.t("profiles.mode.restore_only")],

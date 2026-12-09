@@ -26,6 +26,7 @@ import { Textarea } from "@ui-sdk/solid/textarea";
 import { For, Show, createMemo, createSignal, omit, onCleanup } from "solid-js";
 import { embeddedCatalogs, kuraApi, parseKuraError } from "../api/kura";
 import type { ParsedKuraError } from "../api/kura";
+import { intlLocale, tLang } from "../lib/i18n";
 import { INPUT_LIMITS } from "../lib/limits";
 import { DEFAULT_PASSWORD_GEN_OPTIONS, generateStrongPassword } from "../lib/passwordGenerator";
 import type { PasswordGenOptions } from "../lib/passwordGenerator";
@@ -518,15 +519,16 @@ export function RetentionFields(props: {
   lang: Language;
   onChange: (key: "keepLast" | "keepDaily" | "keepWeekly" | "keepMonthly", value: number) => void;
 }) {
-  const rows = createMemo(() => {
-    const isJa = props.lang === "ja";
-    return [
-      ["keepLast", isJa ? "直近の履歴" : "Latest snapshots", isJa ? "件" : "runs"],
-      ["keepDaily", isJa ? "日次（毎日）" : "Daily", isJa ? "日分" : "days"],
-      ["keepWeekly", isJa ? "週次（毎週）" : "Weekly", isJa ? "週分" : "weeks"],
-      ["keepMonthly", isJa ? "月次（毎月）" : "Monthly", isJa ? "か月分" : "months"],
-    ] as const;
-  });
+  const t = (key: string) => tLang(props.lang, key);
+  const rows = createMemo(
+    () =>
+      [
+        ["keepLast", t("retention.latest"), t("retention.unit.runs")],
+        ["keepDaily", t("retention.daily"), t("retention.unit.days")],
+        ["keepWeekly", t("retention.weekly"), t("retention.unit.weeks")],
+        ["keepMonthly", t("retention.monthly"), t("retention.unit.months")],
+      ] as const,
+  );
 
   return (
     <div class="retention-grid">
@@ -566,7 +568,7 @@ export function ScheduleFields(props: {
   customHint?: string;
   recommendedLabel?: boolean;
 }) {
-  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const t = (key: string) => tLang(props.lang, key);
   const parsed = createMemo(() => parseScheduleExpression(props.customSchedule));
   const matchesPreset = () => parsed().preset === props.preset;
   const currentMinute = () => (matchesPreset() ? parsed().minute : "00");
@@ -574,34 +576,26 @@ export function ScheduleFields(props: {
   const currentWeekday = (): ScheduleWeekday => (matchesPreset() ? parsed().weekday : "Mon");
 
   const options = createMemo<ReadonlyArray<readonly [SchedulePreset, string]>>(() => [
-    [
-      "hourly",
-      props.recommendedLabel
-        ? ui("毎時（おすすめ）", "Hourly (recommended)")
-        : ui("毎時", "Hourly"),
-    ],
-    ["daily", ui("毎日", "Daily")],
-    ["weekly", ui("毎週", "Weekly")],
-    ["manual", ui("手動のみ", "Manual only")],
-    ["custom", ui("カスタム", "Custom")],
+    ["hourly", props.recommendedLabel ? t("schedule.hourly_recommended") : t("schedule.hourly")],
+    ["daily", t("schedule.daily_preset")],
+    ["weekly", t("schedule.weekly_preset")],
+    ["manual", t("schedule.manual")],
+    ["custom", t("schedule.custom")],
   ]);
 
   const weekdayOptions = createMemo<ReadonlyArray<readonly [ScheduleWeekday, string]>>(() => [
-    ["Sun", ui("日曜", "Sun")],
-    ["Mon", ui("月曜", "Mon")],
-    ["Tue", ui("火曜", "Tue")],
-    ["Wed", ui("水曜", "Wed")],
-    ["Thu", ui("木曜", "Thu")],
-    ["Fri", ui("金曜", "Fri")],
-    ["Sat", ui("土曜", "Sat")],
+    ["Sun", t("weekday.sun")],
+    ["Mon", t("weekday.mon")],
+    ["Tue", t("weekday.tue")],
+    ["Wed", t("weekday.wed")],
+    ["Thu", t("weekday.thu")],
+    ["Fri", t("weekday.fri")],
+    ["Sat", t("weekday.sat")],
   ]);
 
   const presetHint = () =>
-    props.preset === "daily" || props.preset === "weekly" || props.preset === "hourly"
-      ? ui(
-          "スリープ中に予定時刻を過ぎた場合は次回起動時に補完実行されます。",
-          "Missed runs while asleep will catch up on next wake.",
-        )
+    props.preset === "hourly" || props.preset === "daily" || props.preset === "weekly"
+      ? t("schedule.wakeup_hint")
       : undefined;
 
   return (
@@ -628,7 +622,7 @@ export function ScheduleFields(props: {
           <Show when={props.preset === "hourly"}>
             <div class="row-compact schedule-time-group">
               <SelectBox
-                ariaLabel={ui("実行する分", "Minute")}
+                ariaLabel={t("schedule.select_minute")}
                 class="schedule-time-select"
                 value={currentMinute()}
                 options={MINUTES_60}
@@ -636,13 +630,13 @@ export function ScheduleFields(props: {
                   props.onCustomChange(buildScheduleExpression("hourly", { minute }))
                 }
               />
-              <span class="schedule-time-unit">{ui("分", "min")}</span>
+              <span class="schedule-time-unit">{t("schedule.unit_minute")}</span>
             </div>
           </Show>
           <Show when={props.preset === "daily"}>
             <div class="row-compact schedule-time-group">
               <SelectBox
-                ariaLabel={ui("実行する時", "Hour")}
+                ariaLabel={t("schedule.select_hour")}
                 class="schedule-time-select"
                 value={currentHour()}
                 options={HOURS_24}
@@ -656,7 +650,7 @@ export function ScheduleFields(props: {
                 :
               </span>
               <SelectBox
-                ariaLabel={ui("実行する分", "Minute")}
+                ariaLabel={t("schedule.select_minute")}
                 class="schedule-time-select"
                 value={currentMinute()}
                 options={MINUTES_60}
@@ -671,7 +665,7 @@ export function ScheduleFields(props: {
           <Show when={props.preset === "weekly"}>
             <div class="row-compact schedule-time-group">
               <SelectBox
-                ariaLabel={ui("実行する曜日", "Day of week")}
+                ariaLabel={t("schedule.select_weekday")}
                 class="schedule-weekday-select"
                 value={currentWeekday()}
                 options={weekdayOptions()}
@@ -689,7 +683,7 @@ export function ScheduleFields(props: {
                 }}
               />
               <SelectBox
-                ariaLabel={ui("実行する時", "Hour")}
+                ariaLabel={t("schedule.select_hour")}
                 class="schedule-time-select"
                 value={currentHour()}
                 options={HOURS_24}
@@ -707,7 +701,7 @@ export function ScheduleFields(props: {
                 :
               </span>
               <SelectBox
-                ariaLabel={ui("実行する分", "Minute")}
+                ariaLabel={t("schedule.select_minute")}
                 class="schedule-time-select"
                 value={currentMinute()}
                 options={MINUTES_60}
@@ -727,7 +721,7 @@ export function ScheduleFields(props: {
       </LabeledField>
       <Show when={props.preset === "custom"}>
         <LabeledField
-          label={ui("カスタムスケジュール（OnCalendar 書式）", "Custom schedule (OnCalendar)")}
+          label={t("schedule.custom_label")}
           error={props.customError}
           hint={props.customHint}
         >
@@ -737,7 +731,7 @@ export function ScheduleFields(props: {
             value={props.customSchedule}
             onInput={(e) => props.onCustomChange(e.currentTarget.value)}
             onChange={(e) => props.onCustomChange(e.currentTarget.value)}
-            placeholder={ui("例：*-*-* 03:00:00", "e.g. *-*-* 03:00:00")}
+            placeholder={t("schedule.custom_placeholder")}
           />
         </LabeledField>
       </Show>
@@ -746,7 +740,7 @@ export function ScheduleFields(props: {
 }
 
 function OAuthErrorDetailCollapsible(props: { detail: string; lang: Language }) {
-  const isJa = () => props.lang === "ja";
+  const t = (key: string) => tLang(props.lang, key);
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | null = null;
 
@@ -781,28 +775,18 @@ function OAuthErrorDetailCollapsible(props: { detail: string; lang: Language }) 
       <Collapsible class="notif-detail-collapsible">
         <div class="notif-detail-actions">
           <CollapsibleTrigger class="notif-detail-toggle">
-            {(state) =>
-              state.open
-                ? isJa()
-                  ? "詳細を隠す"
-                  : "Hide details"
-                : isJa()
-                  ? "詳細を表示"
-                  : "Show details"
-            }
+            {(state) => (state.open ? t("common.hide_details") : t("common.show_details"))}
           </CollapsibleTrigger>
           <Button
             type="button"
             class="notif-detail-copy"
-            aria-label={isJa() ? "詳細をコピー" : "Copy details"}
+            aria-label={t("common.copy_details")}
             onClick={handleCopy}
           >
             <Show when={copied()} fallback={<CopyIcon size={12} />}>
               <CheckIcon size={12} />
             </Show>
-            <span>
-              {copied() ? (isJa() ? "コピー済み" : "Copied") : isJa() ? "コピー" : "Copy"}
-            </span>
+            <span>{copied() ? t("common.copied") : t("common.copy")}</span>
           </Button>
         </div>
         <CollapsiblePanel class="notif-detail-panel">
@@ -814,7 +798,8 @@ function OAuthErrorDetailCollapsible(props: { detail: string; lang: Language }) 
 }
 
 function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
-  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    tLang(props.lang, key, params);
   const store = useKuraStore();
   const [connecting, setConnecting] = createSignal(false);
   const [oauthError, setOauthError] = createSignal<ParsedKuraError | null>(null);
@@ -848,13 +833,7 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
       setClientSecret("");
       setOauthDone(true);
     } catch (error: unknown) {
-      setOauthError(
-        parseKuraError(
-          error,
-          translate,
-          ui("Google ドライブとの連携に失敗しました。", "Failed to connect Google Drive."),
-        ),
-      );
+      setOauthError(parseKuraError(error, translate, t("dest.gdrive.oauth_failed")));
     } finally {
       setConnecting(false);
     }
@@ -867,11 +846,8 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
           <StatusIndicator state={indicatorState()} />
           <strong style={{ "font-size": "13px" }}>
             {isConnected()
-              ? ui(
-                  `Google ドライブ連携済み（${effectiveRemote()}）`,
-                  `Google Drive connected (${effectiveRemote()})`,
-                )
-              : ui("Google ドライブ未連携", "Google Drive not connected")}
+              ? t("dest.gdrive.connected", { remote: effectiveRemote() })
+              : t("dest.gdrive.not_connected")}
           </strong>
         </span>
         <Button
@@ -881,29 +857,18 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
           onClick={() => void handleConnect()}
         >
           {connecting()
-            ? ui("ブラウザで認証を待機中…", "Waiting for browser sign-in…")
+            ? t("dest.gdrive.waiting_auth")
             : isConnected()
-              ? ui("再認証する", "Re-authorize")
-              : ui("Google ドライブと連携する", "Connect Google Drive")}
+              ? t("dest.gdrive.reauthorize")
+              : t("dest.gdrive.connect")}
         </Button>
       </div>
       <p class="field-hint" style={{ margin: 0 }}>
-        {isConnected()
-          ? ui(
-              "専用設定ファイル（rclone.conf）に認証情報が保存されています。別のアカウントへ切り替える場合は再認証してください。",
-              "Credentials are stored in the isolated rclone.conf. Re-authorize to switch accounts.",
-            )
-          : ui(
-              "ボタンを押すとブラウザが開き、Google アカウントの認証後に専用設定ファイル（rclone.conf）へ自動保存されます。",
-              "Click to open your browser, sign in to Google, and save credentials to the isolated rclone.conf automatically.",
-            )}
+        {isConnected() ? t("dest.gdrive.connected_hint") : t("dest.gdrive.not_connected_hint")}
       </p>
       <Show when={oauthDone()}>
         <p class="field-hint" role="status" style={{ margin: 0, color: "var(--ok)" }}>
-          {ui(
-            `Google ドライブ（${effectiveRemote()}）との連携が完了しました。`,
-            `Google Drive (${effectiveRemote()}) is now connected.`,
-          )}
+          {t("dest.gdrive.connected_success", { remote: effectiveRemote() })}
         </p>
       </Show>
       <Show when={oauthError()}>
@@ -918,27 +883,25 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
           </div>
         )}
       </Show>
-      <DisclosureSection
-        label={ui("カスタム OAuth クライアント設定（任意）", "Custom OAuth credentials (optional)")}
-      >
+      <DisclosureSection label={t("dest.gdrive.custom_oauth")}>
         <div class="grid-2" style={{ "margin-top": "8px" }}>
-          <LabeledField label={ui("OAuth クライアント ID", "OAuth Client ID")}>
+          <LabeledField label={t("dest.gdrive.client_id")}>
             <Input
               value={clientId()}
               onInput={(e) => setClientId(e.currentTarget.value)}
               onChange={(e) => setClientId(e.currentTarget.value)}
-              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              placeholder={t("dest.gdrive.blank_for_default")}
               autocomplete="off"
               spellcheck={false}
             />
           </LabeledField>
-          <LabeledField label={ui("OAuth クライアントシークレット", "OAuth Client Secret")}>
+          <LabeledField label={t("dest.gdrive.client_secret")}>
             <Input
               type="password"
               value={clientSecret()}
               onInput={(e) => setClientSecret(e.currentTarget.value)}
               onChange={(e) => setClientSecret(e.currentTarget.value)}
-              placeholder={ui("空欄の場合は既定を使用", "Leave blank for default")}
+              placeholder={t("dest.gdrive.blank_for_default")}
               autocomplete="off"
               spellcheck={false}
             />
@@ -964,24 +927,19 @@ export function DestinationFields(props: {
   layout?: "stack" | "grid";
   showHelp?: boolean;
 }) {
-  const ui = (ja: string, en: string) => (props.lang === "ja" ? ja : en);
+  const t = (key: string) => tLang(props.lang, key);
   const h = (spec: HelpSpec) => (props.showHelp ? spec : undefined);
 
   const gdriveInputs = () => (
     <>
       <LabeledField
         label={
-          props.showHelp
-            ? ui("Google ドライブ上の保存先フォルダーを入力", "Google Drive folder path")
-            : ui("Google ドライブ上の保存先フォルダー", "Google Drive folder path")
+          props.showHelp ? t("dest.gdrive.folder_label_wizard") : t("dest.gdrive.folder_label")
         }
         help={h({
-          buttonLabel: ui("Google ドライブ保存先のヘルプ", "Help for Google Drive path"),
-          title: ui("Google ドライブ上の保存先", "Google Drive backup folder"),
-          body: ui(
-            "Google ドライブ内に作成されるバックアップ専用フォルダーのパスです。データはすべて暗号化してアップロードされます。",
-            "The folder path inside your Google Drive where encrypted backup data will be stored.",
-          ),
+          buttonLabel: t("dest.gdrive.folder_help_btn"),
+          title: t("dest.gdrive.folder_help_title"),
+          body: t("dest.gdrive.folder_help_body"),
           example: "KuraBackups/personal",
         })}
       >
@@ -990,26 +948,16 @@ export function DestinationFields(props: {
           value={props.repoSubpath}
           onInput={(e) => props.onRepoSubpathChange(e.currentTarget.value)}
           onChange={(e) => props.onRepoSubpathChange(e.currentTarget.value)}
-          placeholder={ui("例：KuraBackups/personal", "e.g. KuraBackups/personal")}
+          placeholder={t("dest.gdrive.folder_placeholder")}
         />
       </LabeledField>
       <LabeledField
-        label={ui("rclone リモート名", "rclone remote name")}
-        hint={
-          props.showHelp
-            ? ui(
-                "ローカルには保存せず、Google ドライブのみへバックアップする設定として作成されます。",
-                "This plan will back up directly to Google Drive without requiring a local copy.",
-              )
-            : undefined
-        }
+        label={t("dest.gdrive.remote_label")}
+        hint={props.showHelp ? t("dest.gdrive.remote_wizard_hint") : undefined}
         help={{
-          buttonLabel: ui("rclone リモート名のヘルプ", "Help for rclone remote"),
-          title: ui("rclone リモート名とは", "What is an rclone remote name?"),
-          body: ui(
-            "Kura が Google ドライブへ接続する際に使う認証設定の名前（専用 rclone.conf 内のセクション名）です。通常は既定の「kura-gdrive」のままで問題ありません。複数の Google アカウントを使い分けたい場合のみ別名（例：kura-gdrive-work）を付けて、下の連携ボタンから認証してください。",
-            "The name of the Google Drive credential section stored in Kura's isolated rclone.conf. Keep the default 'kura-gdrive' unless you want to separate multiple Google accounts (e.g. 'kura-gdrive-work'), then authorize it below.",
-          ),
+          buttonLabel: t("dest.gdrive.remote_help_btn"),
+          title: t("dest.gdrive.remote_help_title"),
+          body: t("dest.gdrive.remote_help_body"),
           example: "kura-gdrive",
         }}
       >
@@ -1018,7 +966,7 @@ export function DestinationFields(props: {
           value={props.rcloneRemote}
           onInput={(e) => props.onRcloneRemoteChange(e.currentTarget.value)}
           onChange={(e) => props.onRcloneRemoteChange(e.currentTarget.value)}
-          placeholder={ui("例：kura-gdrive", "e.g. kura-gdrive")}
+          placeholder={t("dest.gdrive.remote_placeholder")}
         />
       </LabeledField>
     </>
@@ -1037,29 +985,15 @@ export function DestinationFields(props: {
       }
     >
       <LabeledField
-        label={
-          props.showHelp
-            ? ui("バックアップの保存先フォルダーパスを入力", "Backup destination folder path")
-            : ui("保存先フォルダーパス", "Destination folder path")
-        }
+        label={props.showHelp ? t("dest.local.folder_label_wizard") : t("dest.local.folder_label")}
         help={h({
-          buttonLabel: ui("保存先フォルダーのヘルプ", "Help for destination folder"),
-          title: ui("保存先フォルダーとは", "Where backups are stored"),
-          body: ui(
-            "暗号化されたバックアップデータを保存するフォルダーです。バックアップ対象のフォルダー自身やその配下は指定できません。",
-            "Any folder for encrypted backup data. It cannot be the same as or inside a source folder.",
-          ),
+          buttonLabel: t("dest.local.folder_help_btn"),
+          title: t("dest.local.folder_help_title"),
+          body: t("dest.local.folder_help_body"),
           example: "~/Backups/kura/personal",
         })}
         error={props.conflictError}
-        hint={
-          props.showHelp
-            ? ui(
-                "パソコン内の別フォルダー、外付けドライブ、NAS など任意の場所を指定できます。",
-                "Can be another folder on this computer, an external drive, or a NAS.",
-              )
-            : undefined
-        }
+        hint={props.showHelp ? t("dest.local.folder_wizard_hint") : undefined}
       >
         <Input
           aria-invalid={props.conflictError ? "true" : undefined}
@@ -1067,22 +1001,16 @@ export function DestinationFields(props: {
           value={props.repoPath}
           onInput={(e) => props.onRepoPathChange(e.currentTarget.value)}
           onChange={(e) => props.onRepoPathChange(e.currentTarget.value)}
-          placeholder={ui("例：~/Backups/kura/personal", "e.g. ~/Backups/kura/personal")}
+          placeholder={t("dest.local.folder_placeholder")}
         />
       </LabeledField>
       <Show when={props.onMountPointChange}>
         <LabeledField
-          label={ui(
-            "接続確認パス（外付けドライブや NAS を使う場合のみ・任意）",
-            "Mount check path (optional, for removable drives or NAS)",
-          )}
+          label={t("dest.local.mount_label")}
           help={h({
-            buttonLabel: ui("接続確認パスのヘルプ", "Help for mount check path"),
-            title: ui("接続確認パスとは", "Preventing writes when unmounted"),
-            body: ui(
-              "外付けドライブや NAS の接続先パス（例：/mnt/backup）を入れておくと未接続時に安全にスキップします。",
-              "If set and unmounted, backups safely skip. Leave blank for always-connected local folders.",
-            ),
+            buttonLabel: t("dest.local.mount_help_btn"),
+            title: t("dest.local.mount_help_title"),
+            body: t("dest.local.mount_help_body"),
             example: "/mnt/backup",
           })}
         >
@@ -1091,7 +1019,7 @@ export function DestinationFields(props: {
             value={props.mountPoint ?? ""}
             onInput={(e) => props.onMountPointChange?.(e.currentTarget.value)}
             onChange={(e) => props.onMountPointChange?.(e.currentTarget.value)}
-            placeholder={ui("例：/mnt/backup（不要なら空欄）", "e.g. /mnt/backup (optional)")}
+            placeholder={t("target.field.mount_point_placeholder")}
           />
         </LabeledField>
       </Show>
@@ -1112,14 +1040,13 @@ export function PasswordField(props: {
   error?: string | null;
   withGenerator?: boolean;
 }) {
-  const isJa = () => props.lang === "ja";
-  const ui = (ja: string, en: string) => (isJa() ? ja : en);
+  const t = (key: string) => tLang(props.lang, key);
   const [copied, setCopied] = createSignal(false);
   const [genOpen, setGenOpen] = createSignal(false);
   const [genOpts, setGenOpts] = createSignal<PasswordGenOptions>(DEFAULT_PASSWORD_GEN_OPTIONS);
 
   const charCount = () => {
-    const locale = isJa() ? "ja-JP" : "en-US";
+    const locale = intlLocale(props.lang);
     return `${props.value.length.toLocaleString(locale)} / ${INPUT_LIMITS.passwordMaxLen.toLocaleString(locale)}`;
   };
 
@@ -1128,17 +1055,13 @@ export function PasswordField(props: {
       type="button"
       class={compact ? "btn-compact" : undefined}
       aria-pressed={props.showPassword ? "true" : "false"}
-      aria-label={
-        props.showPassword
-          ? ui("パスワードを隠す", "Hide password")
-          : ui("パスワードを表示", "Show password")
-      }
+      aria-label={props.showPassword ? t("password.hide_aria") : t("password.show_aria")}
       onClick={props.onToggleShow}
     >
       <Show when={props.showPassword} fallback={<EyeIcon size={compact ? 14 : 16} />}>
         <EyeOffIcon size={compact ? 14 : 16} />
       </Show>
-      <span>{props.showPassword ? ui("隠す", "Hide") : ui("表示", "Show")}</span>
+      <span>{props.showPassword ? t("common.hide") : t("common.show")}</span>
     </Button>
   );
 
@@ -1164,10 +1087,10 @@ export function PasswordField(props: {
   const charTypes = createMemo(
     () =>
       [
-        ["uppercase", ui("大文字 (A-Z)", "Uppercase (A-Z)")],
-        ["lowercase", ui("小文字 (a-z)", "Lowercase (a-z)")],
-        ["digits", ui("数字 (0-9)", "Digits (0-9)")],
-        ["symbols", ui("記号 (!@#$...)", "Symbols (!@#$...)")],
+        ["uppercase", t("password.uppercase")],
+        ["lowercase", t("password.lowercase")],
+        ["digits", t("password.digits")],
+        ["symbols", t("password.symbols")],
       ] as const,
   );
 
@@ -1176,7 +1099,7 @@ export function PasswordField(props: {
       <Textarea
         rows={3}
         class={props.showPassword ? "password-textarea" : "password-textarea masked"}
-        aria-label={ui("暗号化パスワード", "Encryption password")}
+        aria-label={t("password.aria")}
         aria-invalid={props.error ? "true" : undefined}
         maxlength={INPUT_LIMITS.passwordMaxLen}
         spellcheck={false}
@@ -1212,22 +1135,19 @@ export function PasswordField(props: {
       >
         <div class="row-between field-meta-row">
           <span class="field-hint" style={{ margin: 0 }}>
-            {ui(
-              "コピーしたパスワードは 45 秒後にクリップボードから自動消去されます。",
-              "Copied passwords are automatically cleared from the clipboard after 45 seconds.",
-            )}
+            {t("password.clipboard_notice")}
           </span>
           <span class="field-count">{charCount()}</span>
         </div>
         <div class="row-compact" style={{ "margin-top": "8px" }}>
           <div class="split-btn-group">
             <Button type="button" onClick={() => generateWith()}>
-              <KeyIcon /> {ui("強力なパスワードを生成", "Generate strong password")}
+              <KeyIcon /> {t("password.generate")}
             </Button>
             <Popover open={genOpen()} onOpenChange={setGenOpen}>
               <PopoverTrigger
                 class="split-btn-trigger"
-                aria-label={ui("パスワード生成設定", "Password generator settings")}
+                aria-label={t("password.generator_settings")}
               >
                 <SlidersIcon />
               </PopoverTrigger>
@@ -1238,13 +1158,11 @@ export function PasswordField(props: {
                 sideOffset={8}
                 collisionPadding={12}
               >
-                <PopoverTitle>
-                  {ui("パスワード生成設定", "Password generator settings")}
-                </PopoverTitle>
+                <PopoverTitle>{t("password.generator_settings")}</PopoverTitle>
                 <div class="stack" style={{ gap: "8px" }}>
                   <div class="row-between">
                     <label for="pw-gen-length" style={{ "font-size": "13px" }}>
-                      {ui("文字数", "Length")}
+                      {t("password.length")}
                     </label>
                     <strong class="mono">{genOpts().length}</strong>
                   </div>
@@ -1287,7 +1205,7 @@ export function PasswordField(props: {
                     }
                   >
                     <span>
-                      {ui("紛らわしい文字を省く", "Exclude ambiguous")}{" "}
+                      {t("password.exclude_ambiguous")}{" "}
                       <span class="mono" style={{ "font-size": "12px" }}>
                         (0, O, o, 1, l, I, |)
                       </span>
@@ -1301,7 +1219,7 @@ export function PasswordField(props: {
                       setGenOpen(false);
                     }}
                   >
-                    {ui("この条件で生成", "Generate now")}
+                    {t("password.generate_now")}
                   </Button>
                 </div>
               </PopoverContent>
@@ -1310,15 +1228,10 @@ export function PasswordField(props: {
           {renderShowToggle(false)}
           <Button type="button" disabled={!props.value} onClick={() => void handleCopy()}>
             <CopyIcon />
-            {copied() ? ui("コピーしました", "Copied") : ui("コピー", "Copy")}
+            {copied() ? t("common.copied_done") : t("common.copy")}
           </Button>
         </div>
-        <p class="field-hint">
-          {ui(
-            "数字の 0 と英字 O、1 と l / I を見分けやすい専用フォント（Atkinson Hyperlegible Mono）で表示しています。",
-            "Displayed in Atkinson Hyperlegible Mono to distinguish 0/O and 1/l/I clearly.",
-          )}
-        </p>
+        <p class="field-hint">{t("password.font_hint")}</p>
       </Show>
     </LabeledField>
   );

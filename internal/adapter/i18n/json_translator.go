@@ -14,6 +14,8 @@ import (
 
 const FallbackLang = "en"
 
+var canonicalLangOrder = []string{"ja", "ko", "zh-TW", "zh-CN", "en"}
+
 // JSONTranslator resolves localized messages from embedded JSON catalogs.
 type JSONTranslator struct {
 	catalogs map[string]map[string]string
@@ -21,7 +23,7 @@ type JSONTranslator struct {
 	langs    []string
 }
 
-// NewEmbeddedTranslator loads ja/en catalogs embedded at compile time.
+// NewEmbeddedTranslator loads embedded locale catalogs compiled into the binary.
 func NewEmbeddedTranslator() (*JSONTranslator, error) {
 	return NewTranslatorFromFS(locales.FS)
 }
@@ -59,7 +61,23 @@ func NewTranslatorFromFS(fsys fs.FS) (*JSONTranslator, error) {
 		merged[lang] = m
 	}
 
-	langs := slices.Sorted(maps.Keys(catalogs))
+	langs := make([]string, 0, len(catalogs))
+	seen := make(map[string]struct{}, len(catalogs))
+	for _, code := range canonicalLangOrder {
+		if _, ok := catalogs[code]; ok {
+			langs = append(langs, code)
+			seen[code] = struct{}{}
+		}
+	}
+	var extras []string
+	for code := range catalogs {
+		if _, ok := seen[code]; !ok {
+			extras = append(extras, code)
+		}
+	}
+	slices.Sort(extras)
+	langs = append(langs, extras...)
+
 	return &JSONTranslator{
 		catalogs: catalogs,
 		merged:   merged,
@@ -140,7 +158,7 @@ func writeParamValue(b *strings.Builder, v any) {
 	}
 }
 
-// AvailableLanguages returns all loaded language codes in sorted order.
+// AvailableLanguages returns all loaded language codes in canonical display order.
 func (t *JSONTranslator) AvailableLanguages() []string {
 	return slices.Clone(t.langs)
 }
@@ -163,11 +181,26 @@ func normalizeLang(lang string) string {
 	if lang == "" {
 		return FallbackLang
 	}
-	if idx := strings.IndexAny(lang, "-_."); idx > 0 {
-		lang = lang[:idx]
+	if dot := strings.IndexAny(lang, ".@"); dot >= 0 {
+		lang = lang[:dot]
 	}
-	if lang == "en" || lang == "ja" {
-		return lang
+	lower := strings.ToLower(strings.ReplaceAll(lang, "_", "-"))
+	parts := strings.Split(lower, "-")
+	primary := parts[0]
+	switch primary {
+	case "ja", "ko", "en":
+		return primary
+	case "zh":
+		for _, sub := range parts[1:] {
+			switch sub {
+			case "tw", "hk", "mo", "hant":
+				return "zh-TW"
+			case "cn", "sg", "hans":
+				return "zh-CN"
+			}
+		}
+		return "zh-CN"
+	default:
+		return primary
 	}
-	return strings.ToLower(lang)
 }

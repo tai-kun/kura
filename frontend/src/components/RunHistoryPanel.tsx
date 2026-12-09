@@ -17,6 +17,7 @@ import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resiza
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { formatDateTime } from "../lib/formatters";
+import { intlLocale, tLang } from "../lib/i18n";
 import type { NormalizedRunRecord, TranslateFn } from "../state/kuraSelectors";
 import type { Language, Profile, RunRecord } from "../types/kura";
 import { ConfirmDialog, EmptyState } from "./FormControls";
@@ -182,22 +183,13 @@ function formatRunDuration(
   const hours = Math.floor(totalSec / 3600);
   const minutes = Math.floor((totalSec % 3600) / 60);
   const seconds = totalSec % 60;
-  if (lang === "ja") {
-    if (hours > 0) {
-      return `${hours}時間${minutes}分${seconds}秒`;
-    }
-    if (minutes > 0) {
-      return `${minutes}分${seconds}秒`;
-    }
-    return `${seconds}秒`;
-  }
   if (hours > 0) {
-    return `${hours}h ${minutes}m ${seconds}s`;
+    return tLang(lang, "duration.hms", { hours, minutes, seconds });
   }
   if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
+    return tLang(lang, "duration.ms", { minutes, seconds });
   }
-  return `${seconds}s`;
+  return tLang(lang, "duration.s", { seconds });
 }
 
 function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"]): string {
@@ -216,7 +208,7 @@ function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"
 }
 
 function RunDetailLog(props: { detail: string; lang: Language }) {
-  const isJa = () => props.lang === "ja";
+  const t = (key: string) => tLang(props.lang, key);
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | null = null;
 
@@ -252,21 +244,13 @@ function RunDetailLog(props: { detail: string; lang: Language }) {
         <Button
           type="button"
           class="notif-detail-copy"
-          aria-label={isJa() ? "詳細ログをコピー" : "Copy detail log"}
+          aria-label={t("diagnostics.detail.copy_log")}
           onClick={handleCopy}
         >
           <Show when={copied()} fallback={<CopyIcon size={12} />}>
             <CheckIcon size={12} />
           </Show>
-          <span>
-            {copied()
-              ? isJa()
-                ? "コピー済み"
-                : "Copied"
-              : isJa()
-                ? "詳細ログをコピー"
-                : "Copy detail log"}
-          </span>
+          <span>{copied() ? t("common.copied") : t("diagnostics.detail.copy_log")}</span>
         </Button>
       </div>
       <pre class="history-detail-log-pre">{props.detail}</pre>
@@ -404,7 +388,7 @@ function DateRangeFilterHeader(props: {
             <Calendar
               mode="range"
               months={2}
-              locale={props.lang === "ja" ? "ja-JP" : "en-US"}
+              locale={intlLocale(props.lang)}
               value={calendarValue()}
               defaultMonth={defaultMonth()}
               onAnchorChange={(anchor, details) => {
@@ -467,7 +451,6 @@ function DateRangeFilterHeader(props: {
 
 /** Full-height run history table with sticky filterable column headers, row checkboxes, and a vertically resizable detail pane. */
 export function RunHistoryPanel(props: RunHistoryPanelProps) {
-  const isJa = () => props.lang === "ja";
   const [checkedIds, setCheckedIds] = createSignal<ReadonlySet<string>>(new Set());
   const [confirmDeleteOpen, setConfirmDeleteOpen] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
@@ -946,7 +929,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                     </span>
                   </div>
                   <Button class="btn-compact" onClick={() => props.onSelectRun(null)}>
-                    {isJa() ? "閉じる" : "Close"}
+                    {props.t("common.close")}
                   </Button>
                 </div>
                 <dl class="detail-grid" style={{ "margin-top": 0 }}>
@@ -964,24 +947,27 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                   </Show>
                   <dt>{props.t("diagnostics.col.operation")}</dt>
                   <dd>{props.opLabel(run().operation)}</dd>
-                  <dt>{isJa() ? "ファイル内訳" : "Files"}</dt>
+                  <dt>{props.t("diagnostics.detail.files_label")}</dt>
                   <dd>
-                    {isJa()
-                      ? `新規 ${run().filesNew} / 変更 ${run().filesChanged} / 未変更 ${run().filesUnmodified}`
-                      : `new ${run().filesNew} / changed ${run().filesChanged} / unmodified ${run().filesUnmodified}`}
+                    {props.t("diagnostics.detail.files_value", {
+                      new: run().filesNew,
+                      changed: run().filesChanged,
+                      unmodified: run().filesUnmodified,
+                    })}
                   </dd>
-                  <dt>{isJa() ? "データ量" : "Bytes"}</dt>
+                  <dt>{props.t("diagnostics.detail.bytes_label")}</dt>
                   <dd>
-                    {isJa()
-                      ? `増分 ${props.formatBytes(run().bytesAdded)} / 合計 ${props.formatBytes(run().bytesProcessed)}`
-                      : `added ${props.formatBytes(run().bytesAdded)} / processed ${props.formatBytes(run().bytesProcessed)}`}
+                    {props.t("diagnostics.detail.bytes_value", {
+                      added: props.formatBytes(run().bytesAdded),
+                      processed: props.formatBytes(run().bytesProcessed),
+                    })}
                   </dd>
                   <Show when={run().errorCode}>
                     {(code) => (
                       <>
-                        <dt>{isJa() ? "エラー内容" : "Error summary"}</dt>
+                        <dt>{props.t("diagnostics.detail.error_summary")}</dt>
                         <dd>{props.formatRunErrorDetail(run())}</dd>
-                        <dt>{isJa() ? "エラーコード" : "Error code"}</dt>
+                        <dt>{props.t("diagnostics.detail.error_code")}</dt>
                         <dd class="mono">{code()}</dd>
                       </>
                     )}

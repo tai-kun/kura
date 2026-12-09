@@ -1,4 +1,4 @@
-export type Language = "ja" | "en";
+export type Language = "ja" | "ko" | "zh-TW" | "zh-CN" | "en";
 export type ThemePreference = "system" | "light" | "dark";
 export type NavTab = "dashboard" | "restore" | "profiles" | "diagnostics";
 export type TargetMode = "read_write" | "restore_only";
