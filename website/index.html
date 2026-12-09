@@ -267,9 +267,9 @@
               >
                 <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
               </svg>
-              <h3>外付けドライブも、クラウドも自由に</h3>
+              <h3>ローカルファースト＋クラウド二重保護</h3>
               <p>
-                パソコン・外付けドライブ単体、Google ドライブ単体、あるいは両方を組み合わせた二重バックアップに対応。保存先ごとに対象フォルダーや保存期間を個別に調整できます。
+                パソコン・外付けドライブに暗号化バックアップを作成し、必要に応じて Google ドライブへ自動ミラー。普段の復元や比較はローカルで高速に完結し、ローカル消失時はクラウドから取得して復旧できます。
               </p>
             </article>
 
@@ -314,7 +314,7 @@
               </svg>
               <h3>ファイル単位の検索・比較・復元</h3>
               <p>
-                過去の履歴から必要なファイルだけを探して復元できます。2つの時点の変更内容を比べる差分表示や、バックアップをそのままフォルダーとして開けるマウント機能も備えています。
+                過去の履歴からファイル名・パス・拡張子で絞り込んで復元できます。番号付きの2時点差分比較やフォルダーとして開くマウント機能、Google ドライブからの災害復旧取得も備えています。
               </p>
             </article>
 
@@ -400,7 +400,7 @@
             />
             <figcaption class="shot-caption">
               <span id="active-shot-caption">
-                <strong>ホーム</strong> — バックアップ設定ごとの保存先状態、前回実行・次回予定、ワンクリック実行、開いている履歴（マウント）件数を一目で確認できます。
+                <strong>ホーム</strong> — バックアップ設定ごとのローカル保存先・Google ドライブ同期の状態、前回実行・次回予定、「今すぐバックアップ」／「今すぐ同期」、開いている履歴（マウント）件数を一目で確認できます。
               </span>
               <span class="shot-zoom-hint">クリックで拡大</span>
             </figcaption>
@@ -507,13 +507,12 @@ sudo apt-get install -y restic rclone fuse3</code></pre>
 
             <div class="recovery-card">
               <div class="recovery-card-head">アプリ非依存リカバリーの例</div>
-              <pre><code># Kura が手元になくても、restic だけで復元できます
-export RESTIC_REPOSITORY="rclone:kura-gdrive:KuraBackups/work-docs"
+              <pre><code># Google ドライブのミラーから手元へ取得（外付けドライブがある場合は不要）
+rclone copy "kura-gdrive:KuraBackups/work-docs" ~/kura-repo
 
-# 過去の履歴一覧を確認
+# Kura が手元になくても、restic だけで復元できます
+export RESTIC_REPOSITORY="$HOME/kura-repo"
 restic snapshots
-
-# 最新のスナップショットを復元
 restic restore latest --target ~/kura-restore</code></pre>
               <p class="recovery-note">
                 復元時には設定した暗号化パスワードが必要です。パスワードマネージャーや紙の控えに安全に保管してください。
@@ -545,7 +544,7 @@ restic restore latest --target ~/kura-restore</code></pre>
                 <tr>
                   <td data-label="コマンド"><code>kura run</code></td>
                   <td data-label="主なオプション"><code>--profile</code>, <code>--target</code>, <code>--trigger</code></td>
-                  <td data-label="用途">指定したバックアップ設定・保存先のバックアップを実行</td>
+                  <td data-label="用途">指定した設定のバックアップ（Google ドライブ指定時はミラー同期）を実行</td>
                 </tr>
                 <tr>
                   <td data-label="コマンド"><code>kura maintain</code></td>
@@ -554,17 +553,17 @@ restic restore latest --target ~/kura-restore</code></pre>
                 </tr>
                 <tr>
                   <td data-label="コマンド"><code>kura check-env</code></td>
-                  <td data-label="主なオプション">なし</td>
-                  <td data-label="用途"><code>restic</code> / <code>rclone</code>（耐量子 TLS）/ FUSE / スケジューラーの状態を JSON 出力</td>
+                  <td data-label="主なオプション"><code>--json</code></td>
+                  <td data-label="用途"><code>restic</code> / <code>rclone</code>（耐量子 TLS）/ FUSE / スケジューラーの状態を診断（<code>--json</code> で JSON 出力）</td>
                 </tr>
                 <tr>
                   <td data-label="コマンド"><code>kura diag</code></td>
-                  <td data-label="主なオプション"><code>--out</code>, <code>--anonymize</code></td>
-                  <td data-label="用途">問い合わせ・トラブルシューティング用の診断 ZIP を作成（パス匿名化対応）</td>
+                  <td data-label="主なオプション"><code>--out</code>, <code>--anonymize-paths</code></td>
+                  <td data-label="用途">問い合わせ・トラブルシューティング用の診断 ZIP を作成（パス・ユーザー名匿名化対応）</td>
                 </tr>
                 <tr>
                   <td data-label="コマンド"><code>kura password-helper</code></td>
-                  <td data-label="主なオプション"><code>--profile</code>, <code>--target</code></td>
+                  <td data-label="主なオプション"><code>--key</code></td>
                   <td data-label="用途">OS キーリングからパスワードを標準出力へ渡す <code>restic</code> 向けヘルパー</td>
                 </tr>
                 <tr>
@@ -603,9 +602,9 @@ restic restore latest --target ~/kura-restore</code></pre>
             </details>
 
             <details class="note-item">
-              <summary>外付けドライブのみ、または Google ドライブのみでの利用</summary>
+              <summary>外付けドライブのみでの利用や Google ドライブとの併用</summary>
               <p>
-                どちらも可能です。パソコン・外付けドライブのみ、Google ドライブのみ、あるいは両方を併用する二重バックアップ構成のすべてに対応しています。
+                パソコン・外付けドライブのみでの利用に対応しています。さらに Google ドライブを暗号化ミラーとして追加すると、ローカルのバックアップを <code>rclone sync</code> で自動複製でき、ローカルを紛失しても「Google ドライブから取得」で手元に復元できます。
               </p>
             </details>
 
