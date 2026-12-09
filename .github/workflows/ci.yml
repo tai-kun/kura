@@ -16,7 +16,7 @@ jobs:
   go-test:
     name: Go Tests and Static Analysis
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +45,12 @@ jobs:
           go vet -tags headless -vettool="$(command -v nilaway)" ./...
           govulncheck -tags headless ./...
       - name: Install GTK4, WebKitGTK 6.0, restic, rclone, and fuse3
-        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: l
+        run: |
+          sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::Languages=none
+          sudo -E apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=30 gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
       - name: Run Go tests with race detector (headless + full)
         run: |
           go test -race -tags headless ./...

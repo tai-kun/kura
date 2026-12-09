@@ -52,7 +52,12 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - name: Install restic, rclone, and fuse3 for integration tests
-        run: sudo apt-get update && sudo apt-get install -y restic rclone fuse3
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: l
+        run: |
+          sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::Languages=none
+          sudo -E apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=30 restic rclone fuse3
       - name: Verify Go formatting and tests
         run: |
           test -z "$(gofmt -s -l .)"
@@ -72,7 +77,7 @@ jobs:
   build:
     name: ${{ inputs.dry_run && 'Dry-Run' || 'Release' }} (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: verify
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -109,7 +114,12 @@ jobs:
           package-manager-cache: false
       - name: Install Linux GTK4/WebKitGTK dependencies
         if: matrix.goos == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: l
+        run: |
+          sudo -E apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::Languages=none
+          sudo -E apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=30 gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
       - name: Build production frontend
         working-directory: frontend
         run: pnpm install --frozen-lockfile && pnpm run build
