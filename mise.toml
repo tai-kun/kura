@@ -36,7 +36,7 @@ pnpm --dir frontend install --frozen-lockfile
 '''
 
 [tasks."build:frontend"]
-description = "Build React frontend assets into frontend/dist"
+description = "Build SolidJS frontend assets into frontend/dist"
 sources = [
   "frontend/src/**/*",
   "frontend/public/**/*",

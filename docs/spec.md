@@ -11,7 +11,7 @@
 | **Application ID** | `app.kura.backup` (shared across Wayland `.desktop`, D-Bus, and macOS Bundle ID) |
 | **Target OS** | Linux (Debian 13 Trixie Wayland-native primary target), macOS, and Windows (single repository, single codebase) |
 | **Distribution Format** | **Single Binary (Dual GUI / Headless CLI).** Launches GUI when invoked without arguments; executes headless CLI without initializing GUI or display servers when invoked with subcommands |
-| **Core Tech Stack** | Go 1.26+, Wails v3 (Linux: GTK4 + WebKitGTK 6.0 / macOS: WKWebView / Windows: WebView2), React + TypeScript |
+| **Core Tech Stack** | Go 1.27+, Wails v3 (Linux: GTK4 + WebKitGTK 6.0 / macOS: WKWebView / Windows: WebView2), SolidJS v2 + TypeScript |
 | **Backup Engine** | `restic` + `rclone` integration (external binaries unbundled by default; startup health check verifies versions, `fuse3`, and post-quantum TLS support) |
 | **Local Persistence** | Configuration: `config.toml`; History & State: Pure Go SQLite (`modernc.org/sqlite`, WAL mode) |
 | **Architecture** | Ports & Adapters (Hexagonal Architecture). OS-specific services, storage destinations, persistence, i18n, and self-update mechanisms are abstracted behind interfaces and injected at startup |
@@ -121,24 +121,24 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
 2. **Disaster Recovery Pull from Google Drive (`rclone copy` -> Local Restore):**
    * When local storage is lost or restoring on a new machine, users never run `restic` directly over Google Drive APIs.
    * Instead, both the **Restore & Diff** toolbar ("Fetch from Google Drive") and the **Connect Existing Repository Wizard** pull the encrypted `restic` repository from Google Drive to a chosen local directory via `rclone copy` (with Drive-tuned pacing/TPS limits), and then browse and restore from that local copy normally.
-2. **Snapshot Diff (`restic diff`):**
+3. **Snapshot Diff (`restic diff`):**
    * Compares any two snapshots and lists added, modified, and removed files.
-3. **On-Demand FUSE Mount (OS-Conditional):**
+4. **On-Demand FUSE Mount (OS-Conditional):**
    * Available on Linux (when `fuse3` is installed) and macOS (when `macFUSE` or `FUSE-T` is installed) to browse snapshots directly in the native file manager via `restic mount`. Hidden automatically on unsupported platforms (such as Windows).
    * Active mounts are tracked centrally and forcibly unmounted (`fusermount3 -u` / `umount`) with child process termination on window close (`common:WindowClosing`) and `SIGINT` / `SIGTERM` signals to prevent stale mounts.
-4. **Existing Repository Attachment & Machine Migration:**
+5. **Existing Repository Attachment & Machine Migration:**
    * When attaching an existing repository, users choose between **`restore_only`** (read-only) and **`read_write`** (continue backing up from this machine).
    * `restore_only` targets strictly block `backup`, `forget`, `prune`, and timer registration at both the UI and core use-case layers.
    * Supports manual TOML profile export/import (excluding secrets) as well as optional automatic embedding of the profile config snapshot inside the encrypted repository (`embed_config_in_repo = true` by default).
    * When importing profiles across machines or OSes, missing source paths are highlighted with a guided path-remapping flow.
-5. **App-Independent Recovery Sheet:**
+6. **App-Independent Recovery Sheet:**
    * Users can view or save a recovery guide at any time containing exact standard `restic` (and `rclone`) commands to decrypt and restore data without Kura (with password left as an empty placeholder).
 
 ### 2.9 Internationalization (i18n)
 
 1. **Single-Source Catalogs:**
    * `locales/ja.json` and `locales/en.json` at the repository root act as the single source of truth (flat keys, named placeholders `{name}`, fallback to `en` on missing keys).
-   * Embedded into the Go binary via `//go:embed` for CLI/notifications, and shared with the React frontend (bundled or fetched via Wails Service).
+   * Embedded into the Go binary via `//go:embed` for CLI/notifications, and shared with the SolidJS frontend (bundled or fetched via Wails Service).
    * CI tests enforce exact key and placeholder parity across all locale files.
 2. **Structured, Language-Agnostic Errors (`domain.CodedError`):**
    * `internal/core` never returns pre-translated strings; it returns `{Code, Params, Cause}`.
@@ -189,7 +189,7 @@ Because `restic` alone cannot fully reproduce nested `.gitignore` files and comp
 ```text
 +-------------------------------------------------------------------+
 | adapter.in (internal/app)                                         |
-|   ├── wails/ (Wails v3 Services & Typed Events -> React Frontend) |
+|   ├── wails/ (Wails v3 Services & Typed Events -> SolidJS Frontend) |
 |   └── cli/   (kura run / maintain / password-helper / diag)       |
 +-------------------------------+-----------------------------------+
                                 | calls
@@ -444,7 +444,7 @@ version = 1
 
 [general]
 language = "auto"                # "auto" | "ja" | "en"
-last_synced_app_version = "0.1.0"
+last_synced_app_version = "0.5.0"
 
 [updates]
 check_enabled = true
@@ -508,7 +508,10 @@ retry_max_attempts = 4
 retry_initial_delay_sec = 5
 upload_limit_kib = 0             # 0 = unlimited
 
-# --- Optional Target (Disabled or Omitted by Default) ---
+# --- Optional Encrypted Cloud Mirror (Disabled or Omitted by Default) ---
+# Mirrors the primary local restic repository via `rclone sync`.
+# Legacy `inherit_selection`, `inherit_retention`, and `password_keyring_key`
+# fields remain tolerated on load for backward compatibility.
 [[profiles.targets]]
 id = "gdrive"
 type = "gdrive"
@@ -516,22 +519,13 @@ primary = false
 mode = "read_write"
 enabled = false
 schedule = "daily"
-password_keyring_key = "kura:profile:work-main:gdrive"
-inherit_selection = true         # Inherits primary (local) selection while true
-inherit_retention = true         # Inherits primary (local) retention while true
 
 [profiles.targets.options]
 rclone_remote = "kura-gdrive"
 repo_subpath = "KuraBackups/work-main"
 custom_client_id_enabled = false
 
-[profiles.targets.maintenance]
-prune_schedule = "Sun *-*-* 04:00:00"
-check_schedule = "*-*-15 04:30:00"
-check_read_data_subset = "5%"
-
 [profiles.targets.recovery]
-auto_unlock_stale_minutes = 30
 retry_max_attempts = 5
 retry_initial_delay_sec = 10
 upload_limit_kib = 4096          # e.g., 4 MiB/s upload cap
@@ -655,6 +649,7 @@ kura/
 │   │   ├── engine/
 │   │   │   ├── restic.go
 │   │   │   ├── rclone.go
+│   │   │   ├── rclone_mirror.go
 │   │   │   └── health.go
 │   │   ├── store/
 │   │   │   ├── toml_config.go
@@ -666,7 +661,7 @@ kura/
 │   └── app/
 │       ├── cli/
 │       └── wails/
-├── frontend/                        # React + TypeScript + Wails v3 bindings
+├── frontend/                        # SolidJS v2 + TypeScript + Wails v3 bindings
 ├── packaging/
 │   ├── linux/
 │   │   └── app.kura.backup.desktop
@@ -684,7 +679,7 @@ kura/
 sudo apt update
 sudo apt install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
 
-# 2. Verify Go 1.26+ and install Wails v3 CLI
+# 2. Verify Go 1.27+ and install Wails v3 CLI
 go version
 go install github.com/wailsapp/wails/v3/cmd/wails3@latest
 wails3 doctor
