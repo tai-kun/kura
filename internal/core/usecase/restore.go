@@ -165,8 +165,7 @@ func (u *RestoreUseCase) PullFromMirror(ctx context.Context, profileID, targetID
 	})
 	finishedAt := u.nowFn()
 	rec.FinishedAt = &finishedAt
-	rec.FilesNew = res.FilesTransferred
-	rec.BytesProcessed = res.BytesTransferred
+	applyMirrorSyncResult(&rec, res)
 	rec.DetailLog = domain.RedactSecrets(res.DetailLog)
 	if err != nil {
 		rec.Status = domain.RunStatusFailed

@@ -110,7 +110,12 @@ type MirrorPullRequest struct {
 // MirrorSyncResult summarizes an rclone sync or pull operation.
 type MirrorSyncResult struct {
 	FilesTransferred int64  `json:"filesTransferred"`
+	FilesNew         int64  `json:"filesNew,omitempty"`
+	FilesChanged     int64  `json:"filesChanged,omitempty"`
+	FilesDeleted     int64  `json:"filesDeleted,omitempty"`
+	FilesUnmodified  int64  `json:"filesUnmodified,omitempty"`
 	BytesTransferred int64  `json:"bytesTransferred"`
+	TotalBytes       int64  `json:"totalBytes,omitempty"`
 	DetailLog        string `json:"detailLog,omitempty"`
 }
 

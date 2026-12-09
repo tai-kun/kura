@@ -159,6 +159,9 @@ func TestBackupUseCase_RealResticAndRcloneFullLifecycle(t *testing.T) {
 	if err != nil || syncRec.Status != domain.RunStatusSuccess || syncRec.Operation != domain.RunOpSync {
 		t.Fatalf("gdrive mirror sync failed: rec=%+v err=%v", syncRec, err)
 	}
+	if syncRec.FilesNew <= 0 || syncRec.BytesAdded <= 0 || syncRec.BytesProcessed <= 0 {
+		t.Fatalf("expected non-zero sync stats in RunRecord, got %+v", syncRec)
+	}
 
 	// Act 3: disaster-recovery pull from gdrive mirror into a fresh local repo, then list snapshots & restore locally.
 	restoreUC := NewRestoreUseCase(cfgStore, hist, reg, eng, nil, pwHelper, filepath.Join(dir, "mounts"))
