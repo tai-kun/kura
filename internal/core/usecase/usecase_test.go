@@ -32,19 +32,26 @@ func (m *memConfigStore) ConfigPath() string { return m.path }
 
 //declscope:shared // shared in-memory history store across usecase tests
 type memHistoryStore struct {
+	mu      sync.Mutex
 	runs    []domain.RunRecord
 	cursors map[string]string
 	cache   *domain.UpdateCacheRecord
 }
 
 func (m *memHistoryStore) RecordRun(_ context.Context, rec domain.RunRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.runs = append(m.runs, rec)
 	return nil
 }
 func (m *memHistoryStore) QueryRuns(context.Context, domain.RunFilter) ([]domain.RunRecord, error) {
-	return m.runs, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]domain.RunRecord(nil), m.runs...), nil
 }
 func (m *memHistoryStore) DeleteRuns(_ context.Context, ids []string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	target := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		target[id] = struct{}{}
@@ -62,9 +69,13 @@ func (m *memHistoryStore) DeleteRuns(_ context.Context, ids []string) (int, erro
 	return deleted, nil
 }
 func (m *memHistoryStore) GetCursor(_ context.Context, key string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.cursors[key], nil
 }
 func (m *memHistoryStore) SetCursor(_ context.Context, key, val string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.cursors == nil {
 		m.cursors = map[string]string{}
 	}
@@ -72,9 +83,17 @@ func (m *memHistoryStore) SetCursor(_ context.Context, key, val string) error {
 	return nil
 }
 func (m *memHistoryStore) GetUpdateCache(context.Context) (*domain.UpdateCacheRecord, error) {
-	return m.cache, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cache == nil {
+		return nil, nil
+	}
+	cp := *m.cache
+	return &cp, nil
 }
 func (m *memHistoryStore) SetUpdateCache(_ context.Context, rec domain.UpdateCacheRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	cp := rec
 	m.cache = &cp
 	return nil
@@ -644,21 +663,35 @@ func TestIsRunCanceled_SeparatesDeadlineExceeded(t *testing.T) {
 }
 
 type recordingEventSink struct {
-	mu        sync.Mutex
-	progress  []domain.Progress
-	completed []domain.RunRecord
+	mu          sync.Mutex
+	progress    []domain.Progress
+	completed   []domain.RunRecord
+	progressCh  chan domain.Progress
+	completedCh chan domain.RunRecord
 }
 
 func (s *recordingEventSink) EmitBackupProgress(p domain.Progress) {
 	s.mu.Lock()
 	s.progress = append(s.progress, p)
 	s.mu.Unlock()
+	if s.progressCh != nil {
+		select {
+		case s.progressCh <- p:
+		default:
+		}
+	}
 }
 
 func (s *recordingEventSink) EmitBackupCompleted(rec domain.RunRecord) {
 	s.mu.Lock()
 	s.completed = append(s.completed, rec)
 	s.mu.Unlock()
+	if s.completedCh != nil {
+		select {
+		case s.completedCh <- rec:
+		default:
+		}
+	}
 }
 
 func (s *recordingEventSink) EmitMountChanged([]domain.ActiveMount)    {}
@@ -682,7 +715,7 @@ func (l *keyedStubLocker) Acquire(_ context.Context, key string) (func() error, 
 func TestBackupUseCase_InitialProgressEventSharedStateAndExternalWatch(t *testing.T) {
 	// Arrange
 	runtimeDir := t.TempDir()
-	sink := &recordingEventSink{}
+	sink := &recordingEventSink{progressCh: make(chan domain.Progress, 8)}
 	started := make(chan struct{})
 	release := make(chan struct{})
 	eng := &detailMockEngine{
@@ -712,9 +745,16 @@ func TestBackupUseCase_InitialProgressEventSharedStateAndExternalWatch(t *testin
 
 	stateFile := filepath.Join(runtimeDir, activeRunsSubdir, activeRunFileName("work", "local"))
 	_, statDuringErr := os.Stat(stateFile)
-	sink.mu.Lock()
-	initialEvents := len(sink.progress)
-	sink.mu.Unlock()
+
+	// BackpressureSink delivers progress asynchronously on a consumer goroutine;
+	// wait deterministically while release is still open so engine cannot emit yet.
+	var initialProgress domain.Progress
+	var gotInitialEvent bool
+	select {
+	case initialProgress = <-sink.progressCh:
+		gotInitialEvent = true
+	case <-time.After(2 * time.Second):
+	}
 
 	close(release)
 	waited := uc.WaitActiveRuns(2 * time.Second)
@@ -725,8 +765,11 @@ func TestBackupUseCase_InitialProgressEventSharedStateAndExternalWatch(t *testin
 	if runErr != nil || !waited {
 		t.Fatalf("expected clean backup and WaitActiveRuns=true, got err=%v waited=%v", runErr, waited)
 	}
-	if initialEvents < 1 {
-		t.Fatalf("expected immediate initial EmitBackupProgress before engine emits progress, got %d", initialEvents)
+	if !gotInitialEvent {
+		t.Fatalf("expected immediate initial EmitBackupProgress before engine emits progress, timed out")
+	}
+	if initialProgress.RunID == "" || initialProgress.Percent != 0 {
+		t.Fatalf("expected initial progress event with RunID and Percent=0, got %+v", initialProgress)
 	}
 	if statDuringErr != nil {
 		t.Fatalf("expected shared active-run state file while running, got %v", statDuringErr)
@@ -741,7 +784,10 @@ func TestBackupUseCase_WatchExternalRunsAndCleanupDeadStateFiles(t *testing.T) {
 	runtimeDir := t.TempDir()
 	hist := &memHistoryStore{}
 	locker := &keyedStubLocker{locked: map[string]bool{"work:local": true}}
-	sink := &recordingEventSink{}
+	sink := &recordingEventSink{
+		progressCh:  make(chan domain.Progress, 16),
+		completedCh: make(chan domain.RunRecord, 8),
+	}
 	uc := NewBackupUseCase(BackupDeps{
 		ConfigStore: &memConfigStore{cfg: makeTestConfig(t.TempDir())},
 		History:     hist,
@@ -775,7 +821,13 @@ func TestBackupUseCase_WatchExternalRunsAndCleanupDeadStateFiles(t *testing.T) {
 		uc.WatchExternalRuns(watchCtx, 20*time.Millisecond)
 		close(watchDone)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-sink.progressCh:
+	case <-time.After(2 * time.Second):
+		cancelWatch()
+		<-watchDone
+		t.Fatalf("timed out waiting for WatchExternalRuns to emit progress")
+	}
 
 	finished := now.Add(time.Minute)
 	_ = hist.RecordRun(context.Background(), domain.RunRecord{
@@ -787,7 +839,13 @@ func TestBackupUseCase_WatchExternalRunsAndCleanupDeadStateFiles(t *testing.T) {
 	delete(locker.locked, "work:local")
 	locker.mu.Unlock()
 	uc.removeActiveRunFile("work", "local", "ext-live-1")
-	time.Sleep(60 * time.Millisecond)
+	select {
+	case <-sink.completedCh:
+	case <-time.After(2 * time.Second):
+		cancelWatch()
+		<-watchDone
+		t.Fatalf("timed out waiting for WatchExternalRuns to emit completion")
+	}
 	cancelWatch()
 	<-watchDone
 
