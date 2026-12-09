@@ -55,7 +55,7 @@ function findChromiumBinary() {
   );
 }
 
-function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady = true } = {}) {
+function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady = true, updateAvailable = false } = {}) {
   const assetsDir = path.join(distDir, "assets");
   if (!fs.existsSync(assetsDir)) {
     throw new Error("frontend/dist/assets not found. Run 'mise run build:frontend' first.");
@@ -84,6 +84,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
     } catch {}
     const DEMO_EMPTY = ${JSON.stringify(empty)};
     const DEMO_PQ_TLS = ${JSON.stringify(pqTlsReady)};
+    const DEMO_UPDATE_AVAILABLE = ${JSON.stringify(updateAvailable)};
     const DEMO_VERSION = ${JSON.stringify(appVersion)};
     const DEMO_JA = ${JSON.stringify(jaLocale)};
     const DEMO_EN = ${JSON.stringify(enLocale)};
@@ -275,7 +276,35 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
             case "SystemService.GetTranslations":
               return args[0] === "en" ? DEMO_EN : DEMO_JA;
             case "UpdateService.GetUpdateStatus":
-              return { currentVersion: DEMO_VERSION, available: false, skipped: false, checkEnabled: true, installMode: "user_binary" };
+              return DEMO_UPDATE_AVAILABLE
+                ? {
+                    currentVersion: DEMO_VERSION,
+                    available: true,
+                    skipped: false,
+                    checkEnabled: true,
+                    canSelfUpgrade: true,
+                    installMode: "user_binary",
+                    checkedAt: "2026-12-09T09:00:00+09:00",
+                    release: {
+                      version: "v0.6.0",
+                      releaseUrl: "https://github.com/tai-kun/kura/releases/tag/v0.6.0",
+                      publishedAt: "2026-12-09T09:00:00+09:00",
+                      releaseNotes: ${JSON.stringify(
+                        [
+                          "## What's Changed",
+                          "",
+                          "- **多言語対応 (i18n)**: 日本語・韓国語・中国語（繁体 / 簡体）・英語の 5 言語に対応しました。",
+                          "- **Google ドライブ予測容量**: ホーム画面に前回同期からの増分に基づくアップロード予測容量を表示します。",
+                          "- **UI 改善**: アップデート通知ポップアップのボタン配置とリリースノートの Markdown 表示を刷新しました。",
+                          "",
+                          "### Fixes",
+                          "- `rclone` ミラー同期時のファイル内訳・データ量集計を修正しました。",
+                          "- 詳細は [リリースページ](https://github.com/tai-kun/kura/releases/tag/v0.6.0) をご覧ください。",
+                        ].join("\n")
+                      )},
+                    },
+                  }
+                : { currentVersion: DEMO_VERSION, available: false, skipped: false, checkEnabled: true, installMode: "user_binary" };
             default:
               return null;
           }
@@ -816,6 +845,20 @@ async function main() {
     })()`);
     await sleep(250);
     await captureTo(auditDir, "28_diagnostics_selection_footer.png");
+
+    // 32 & 33: Update-available popover (light & dark) with Markdown release notes
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", updateAvailable: true }), auditVp);
+    await run(`document.querySelector(".status-update-available-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "32_update_popover_light.png");
+
+    await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark", updateAvailable: true }), {
+      ...auditVp,
+      theme: "dark",
+    });
+    await run(`document.querySelector(".status-update-available-trigger")?.click()`);
+    await sleep(300);
+    await captureTo(auditDir, "33_update_popover_dark.png");
 
     // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
     const websiteHtml = buildWebsiteHtml();

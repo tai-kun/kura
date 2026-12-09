@@ -57,6 +57,7 @@ import {
   RestoreIcon,
   SunIcon,
 } from "./components/Icons";
+import { MarkdownContent } from "./components/MarkdownContent";
 import { KuraToastRegion, NotificationCenterButton } from "./components/NotificationCenter";
 import { RetentionPopover } from "./components/RetentionPopover";
 import { RunHistoryPanel } from "./components/RunHistoryPanel";
@@ -2709,7 +2710,7 @@ function AppWorkspace() {
           </Show>
         </div>
 
-        <div class="row">
+        <div class="status-bar-actions">
           <Show
             when={
               optimisticUpdateStatus()?.available && optimisticUpdateStatus()?.release
@@ -2721,15 +2722,15 @@ function AppWorkspace() {
               const release = () => status().release;
               return (
                 <Popover open={updateOpen()} onOpenChange={setUpdateOpen}>
-                  <PopoverTrigger>
+                  <PopoverTrigger class="status-update-available-trigger">
                     {t("update.badge", { version: release()?.version ?? "" })}
                   </PopoverTrigger>
                   <PopoverContent class="update-popover">
-                    <PopoverTitle>{release()?.version}</PopoverTitle>
+                    <PopoverTitle class="update-popover-title">{release()?.version}</PopoverTitle>
                     <Show when={release()?.releaseNotes}>
                       {(notes) => (
-                        <div class="card-nested pre-box" style={{ "max-height": "160px" }}>
-                          {notes()}
+                        <div class="card-nested update-release-notes">
+                          <MarkdownContent source={notes()} onOpenUrl={openExternalUrl} />
                         </div>
                       )}
                     </Show>
@@ -2744,11 +2745,12 @@ function AppWorkspace() {
                         </div>
                       )}
                     </Show>
-                    <div class="row">
+                    <div class="update-popover-actions">
                       <Show
                         when={status().canSelfUpgrade === false && release()?.releaseUrl}
                         fallback={
                           <Button
+                            class="update-popover-primary"
                             data-variant="solid"
                             disabled={Boolean(busy().upgrade)}
                             onClick={() =>
@@ -2767,15 +2769,25 @@ function AppWorkspace() {
                         }
                       >
                         {(url) => (
-                          <Button data-variant="solid" onClick={() => void openExternalUrl(url())}>
+                          <Button
+                            class="update-popover-primary"
+                            data-variant="solid"
+                            onClick={() => void openExternalUrl(url())}
+                          >
                             {t("update.open_release")}
                           </Button>
                         )}
                       </Show>
-                      <PopoverClose onClick={() => handleUpdateDismissOptimistic("skip")}>
+                      <PopoverClose
+                        class="update-popover-secondary"
+                        onClick={() => handleUpdateDismissOptimistic("skip")}
+                      >
                         {t("update.skip_version")}
                       </PopoverClose>
-                      <PopoverClose onClick={() => handleUpdateDismissOptimistic("disable")}>
+                      <PopoverClose
+                        class="update-popover-secondary"
+                        onClick={() => handleUpdateDismissOptimistic("disable")}
+                      >
                         {t("update.disable_checks")}
                       </PopoverClose>
                     </div>
@@ -2805,7 +2817,7 @@ function AppWorkspace() {
           </Show>
           <Show when={displayVersion()}>
             {(ver) => (
-              <span class="mono" data-testid="status-app-version">
+              <span class="mono status-version" data-testid="status-app-version">
                 {ver()}
               </span>
             )}
