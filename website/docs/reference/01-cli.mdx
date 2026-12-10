@@ -63,14 +63,14 @@ kura run --profile <profile-id> --target <target-id> [--trigger manual|schedule]
 | `--profile <id>` | 必須 | — | 対象プロファイル ID（英数字開始、1〜64 文字、`[a-zA-Z0-9._-]`、`..` 不可） |
 | `--target <id>` | 必須 | — | 対象ターゲット ID（プロファイル ID と同一ルール） |
 | `--trigger <source>` | 任意 | `schedule` | 実行トリガー種別。`manual` または `schedule` を指定 |
-| `--idempotency-key <key>` | 任意 | `""` | 重複実行を防止する冪等性キー（最大 128 文字、英数字および `._:-` のみ） |
+| `--idempotency-key <key>` | 任意 | `""` | 重複実行を防止する冪等性キー（最大 128 文字、英数字および `._:/-` のみ） |
 
 #### 出力例
 
 成功時は標準出力に 1 行のサマリが出力されます。
 
 ```text
-backup succeeded: snapshot=8f3a1c92 new=14 changed=3 bytes_added=4829184
+backup success: snapshot=8f3a1c92 new=14 changed=3 bytes_added=4829184
 ```
 
 <Callout type="tip" title="--idempotency-key の活用">
@@ -100,11 +100,11 @@ kura maintain --profile <profile-id> --target <target-id> --mode <prune|check> [
 #### 出力例
 
 ```text
-maintain (prune) succeeded
+maintain (prune) success
 ```
 
 <Callout type="note" title="Google ドライブターゲットのメンテナンス">
-  Google ドライブ向けターゲット（`type = "gdrive"`）はネットワーク帯域と API クォータ保護のため、OS スケジューラの自動登録対象から `prune` / `check` が除外されます。必要な場合は `kura maintain` または GUI から手動で実行してください。
+  Google ドライブ向けターゲット（`type = "gdrive"`）では、`RunMaintenance` は無条件で **スキップ（`skipped`、終了コード `0`）** を記録します。`prune` や `check` はプライマリのローカルターゲットに対して実行され、整理後の状態が次回のミラー同期で Google ドライブ側へ反映されます。
 </Callout>
 
 ---
@@ -185,10 +185,11 @@ kura check-env [--json]
 #### テキスト出力例
 
 ```text
-restic: available (restic 0.17.3 compiled with go1.24.1 on linux/amd64)
-rclone: available (v1.69.1, go=go1.24.1, pq-tls=true)
-fuse: available (fusermount3)
-scheduler: available (systemd-user)
+Kura 1.0.0 (linux/amd64)
+  restic:    available=true (restic 0.17.3 compiled with go1.24.1 on linux/amd64)
+  rclone:    available=true (v1.69.1, go=go1.24.1, pq-tls=true)
+  fuse:      supported=true available=true (fusermount3)
+  scheduler: ok=true (systemd --user)
 ```
 
 ---
@@ -212,7 +213,7 @@ kura help
 
 <Tabs>
   <Tab title="systemd ユーザータイマー（Linux）">
-    Kura 自身が生成するユニットと同じく `Persistent=true` を設定しておくと、スリープや電源オフ中に逃したバックアップを次回起動時に自動で補完できます。
+    Kura が自動生成するユニットは `Type=oneshot`・`ExecStart`・`OnCalendar`・`Persistent=true` を出力します。下記の `Nice`・`IOSchedulingClass`・`RandomizedDelaySec` は、手動運用時に負荷を分散させたい場合の任意チューニング例です。
 
     ```ini title="~/.config/systemd/user/kura-backup-work-local.service"
     [Unit]
@@ -248,7 +249,7 @@ kura help
   <Tab title="cron（Linux / macOS）">
     `cron` 環境では `PATH` やキーリング用のセッション環境変数が最小限になる点に注意してください。絶対パスで `kura` を指定し、`--trigger schedule` を明示します。
 
-    ```cron title="crontab -e"
+    ```text title="crontab -e"
     # 毎時 15 分にローカルバックアップを実行
     15 * * * * /usr/local/bin/kura run --profile work --target local --trigger schedule
 

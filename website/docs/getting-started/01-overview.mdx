@@ -35,7 +35,7 @@ flowchart LR
   end
 
   F1 --> SC
-  SC -->|--files-from-verbatim| LK
+  SC -->|--files-from-raw| LK
   LK -->|暗号化バックアップ・高速復元| REPO
   REPO -->|rclone sync（独立スケジュール・帯域上限）| GD
   GD -.->|災害復旧時: rclone copy で取得| REPO
@@ -61,7 +61,7 @@ Kura は restic の独自フォークではなく、OS 上の標準 `restic` / `
 | 観点 | 標準 `restic` CLI のみ | Kura（GUI + ヘッドレス CLI） |
 | :--- | :--- | :--- |
 | **データ形式・互換性** | 標準 restic リポジトリ | 100% 標準 restic リポジトリ（そのまま相互運用可能） |
-| **ネストした `.gitignore`** | 単体では完全再現が難しい | Go コアスキャナが再帰評価し `--files-from-verbatim` で連携 |
+| **ネストした `.gitignore`** | 単体では完全再現が難しい | Go コアスキャナが再帰評価し `--files-from-raw` で連携 |
 | **外付けドライブ未接続時** | 空のマウントポイントへ誤書き込みする危険 | `mount_point` + マーカーファイル `.kura-target` で安全にスキップ |
 | **パスワード管理** | 環境変数や平文ファイル管理になりがち | OS キーリング + `kura password-helper` の標準出力経由で安全注入 |
 | **Google ドライブ連携** | 直接接続で API 制限・ロック競合が起きやすい | ローカルリポジトリを隔離 `rclone.conf` + `rclone sync` で安全にミラー |

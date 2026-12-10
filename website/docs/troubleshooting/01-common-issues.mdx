@@ -1,6 +1,6 @@
 ---
 title: トラブルシューティング
-description: エラーコード・症状別の原因と対処手順（未マウントドライブ、ロック競合、Google ドライブ API エラー群、PQ-TLS 対応 rclone 更新、Linux Wayland 真っ白画面、FUSE マウント、匿名化診断 ZIP 生成）を解説します。
+description: 未マウントドライブ、ロック競合、Google ドライブ API エラー、PQ-TLS 対応 rclone 更新、Linux Wayland 画面、FUSE、診断 ZIP 生成の対処を解説します。
 icon: life-buoy
 sidebar:
   label: トラブルシューティング
@@ -54,9 +54,9 @@ Google ドライブターゲット（`type = "gdrive"`）では、`rclone` の�
 | `error.engine.gdrive_auth_failed` | OAuth トークンの失効・取り消し、または認証情報破損 | GUI の保存先設定から Google ドライブを再認証します（または `rclone --config <ConfigDir>/rclone.conf config reconnect <remote>:`）。 |
 | `error.engine.gdrive_daily_limit` | Google ドライブの 1 日あたりのアップロード上限（通常 750 GB/日）に到達 | 翌日のクォータリセットを待ってから再実行します。大容量の初回バックアップ時は `upload_limit_value` で帯域制限を設定すると安定します。 |
 | `error.engine.gdrive_storage_full` | Google アカウントの保存容量不足 | Google ドライブのゴミ箱を空にするか、不要ファイル削除・容量プラン見直し・保持ポリシー（`retention`）の短縮を行います。 |
-| `error.engine.gdrive_item_limit` | フォルダ内アイテム数やドライブ全体のファイル数上限に到達 | 不要な古いスナップショットを `kura maintain --mode prune` で整理します。 |
-| `error.engine.gdrive_permission` | 対象フォルダへのアクセス権限不足（共有ドライブ権限変更やスコープ不足） | 対象フォルダの権限と Google アカウントの認証スコープを確認します。 |
-| `error.engine.gdrive_not_found` | 指定した `repo_subpath` や親フォルダが存在しない・削除された | Google ドライブ上のフォルダと `config.toml` の `repo_subpath` を確認します。 |
+| `error.engine.gdrive_item_limit` | フォルダー内アイテム数やドライブ全体のファイル数上限に到達 | **プライマリのローカルターゲット**に対して `kura maintain --mode prune` を実行し、整理後の状態を次回のミラー同期で Google ドライブ側へ反映させます。 |
+| `error.engine.gdrive_permission` | 対象フォルダーへのアクセス権限不足（共有ドライブ権限変更やスコープ不足） | 対象フォルダーの権限と Google アカウントの認証スコープを確認します。 |
+| `error.engine.gdrive_not_found` | 指定した `repo_subpath` や親フォルダーが存在しない・削除された | Google ドライブ上のフォルダーと `config.toml` の `repo_subpath` を確認します。 |
 | `error.engine.gdrive_bad_request` | リクエスト形式不正または無効なパラメータ | `rclone_remote`・`repo_subpath` に不正な文字がないか確認し、`rclone` を最新版へ更新します。 |
 | `error.engine.rate_limited` | 短時間の API リクエスト超過（HTTP 429 / 403 rateLimitExceeded） | Kura が指数バックオフ＋ジッターで自動リトライします。頻発する場合は [保存先ガイド](/guides/destinations) に従い **独自 Google Cloud OAuth クライアント ID** を設定してください。 |
 | `error.engine.circuit_open` | 同一リポジトリ URI で 3 回連続失敗し、サーキットブレーカーが 60 秒間遮断中 | 根本原因（認証・ネットワーク・クォータ）を解消し、60 秒以上待ってから再試行してください。 |
@@ -146,7 +146,7 @@ Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/local/bin/kura
 
 ### 症状
 
-GUI から「マウントして閲覧」を実行すると `error.mount.not_supported` またはマウント失敗になる。
+GUI から「フォルダーとして開く」を実行すると `error.mount.not_supported` またはマウント失敗になる。
 
 ### OS 別の原因と対処
 
@@ -165,13 +165,13 @@ GUI から「マウントして閲覧」を実行すると `error.mount.not_supp
     sudo pacman -S fuse3
     ```
 
-    導入後、`kura check-env` で `fuse: available` になることを確認してください。
+    導入後、`kura check-env` で `fuse: supported=true available=true (...)` になることを確認してください。
   </Tab>
   <Tab title="macOS">
     macOS では `/Library/Filesystems/macfuse.fs`（macFUSE）または `/Library/Filesystems/fuse-t.fs`（FUSE-T）のいずれかが必要です。
 
     - カーネル拡張（kext）を使いたくない場合は **FUSE-T** の導入を推奨します。
-    - 導入後、`kura check-env` で `fuse: available` になることを確認してください。
+    - 導入後、`kura check-env` で `fuse: supported=true available=true (...)` になることを確認してください。
   </Tab>
   <Tab title="Windows">
     Windows 環境では `restic mount`（FUSE マウント）は非対応です。代わりに GUI の **ファイルツリー閲覧・選択復元**（または `restic restore`）を使用してください。
@@ -186,10 +186,14 @@ GUI から「マウントして閲覧」を実行すると `error.mount.not_supp
 | --- | --- | --- |
 | `error.secret.not_found` | OS キーリングにリポジトリパスワードが見つからない | GUI のターゲット設定からパスワードを再登録します。Linux でヘッドレス実行している場合は、キーリングデーモン（`gnome-keyring-daemon` 等）がアンロックされているか確認してください。 |
 | `error.engine.repo_not_found` | 指定パス・サブパスに初期化済み restic リポジトリが存在しない | パス誤りを確認するか、GUI からリポジトリを初期化（または既存リポジトリ接続）します。 |
+| `error.backup.interrupted` | バックアップ処理が途中で中断された（強制終了・スリープ・通信断等） | ネットワークやドライブ接続を確認して再実行します。前回アップロード済みチャンクは自動再利用されます。 |
+| `error.profile.disabled` / `error.target.disabled` | 無効化（`enabled = false`）されたプロファイルまたはターゲットに対して実行した | GUI または `config.toml` で対象を有効（`enabled = true`）へ切り替えます。 |
 | `error.target.restore_only` | `mode = "restore_only"` のターゲットに対してバックアップや `prune` を実行した | 書き込みを行いたい場合は `mode = "read_write"` へ変更します。 |
 | `error.retention.min_keep_guard` | 保持設定の合計が `min_keep_guard` 未満 | `keep_last` / `keep_daily` / `keep_weekly` / `keep_monthly` の合計が `min_keep_guard`（最小 1）以上になるよう調整します。 |
-| `error.update.blocked_active_job` / `error.update.blocked_active_mount` | バックアップ実行中または FUSE マウント中にアプリ更新を実行した | 実行中ジョブの完了・マウント解除後にアップデートを再実行します。 |
-| `error.update.signature_invalid` / `error.update.checksum_mismatch` | ダウンロードした更新パッケージの `ML-DSA-87` 署名または SHA-256 が不一致 | ネットワーク破損または改ざんの可能性があります。時間を置いて再試行し、繰り返す場合は公式リリースページを確認してください。 |
+| `error.update.blocked_active_job` | バックアップまたはメンテナンス実行中にアプリ更新を試みた | 実行中ジョブの完了後にアップデートを再実行します。 |
+| `error.update.blocked_active_mount` | FUSE マウントが開いたままアプリ更新を試みた | マウントを解除してからアップデートを再実行します。 |
+| `error.update.checksum_mismatch` | ダウンロードした更新パッケージの SHA-256 が `SHA256SUMS` と不一致 | ダウンロード破損の可能性があります。時間を置いて再試行してください。 |
+| `error.update.signature_invalid` | `SHA256SUMS.mldsa87.sig` の `ML-DSA-87` 署名検証に失敗 | 改ざんまたは配布不整合の可能性があるため適用を中止します。公式リリースページを確認してください。 |
 
 ---
 
@@ -205,4 +209,4 @@ kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
 - すべてのファイルに対して `RedactSecrets`（パスワード・OAuth トークン・秘密鍵・Authorization ヘッダー等のマスキング）が無条件で適用されます。
 - `--anonymize-paths` を付けることで、ホームディレクトリ（`<HOME>`）・ホスト名（`<HOST>`）・ユーザー名（`<USER>`）も自動で匿名化されます。
 
-ZIP 内の構成とリダクション対象の詳細については [セキュリティモデルと耐量子対応](/architecture/security) を参照してください。
+ZIP 内の構成とリダクション対象の詳細については [セキュリティモデルと耐量子対応](/architecture/security) を、設計仕様や運用上の疑問については [よくある質問（FAQ）](/troubleshooting/faq) も参照してください。

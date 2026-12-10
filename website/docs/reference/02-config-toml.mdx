@@ -68,7 +68,7 @@ Kura の設定は OS ごとの設定ディレクトリ配下に保存される�
 | `id` | `string` | 必須 | — | プロファイル識別子。`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可、全プロファイル間で一意 |
 | `name` | `string` | 必須 | — | 表示名。空文字不可、最大 120 文字（Unicode ルーン数） |
 | `enabled` | `bool` | 任意 | `true` | プロファイル全体の有効化フラグ |
-| `embed_config_in_repo` | `bool` | 任意 | `true` | 災害復旧向けにリポジトリへ設定スナップショットを埋め込むか |
+| `embed_config_in_repo` | `bool` | 任意 | `true` | 災害復旧向けにリポジトリへ設定スナップショットを埋め込むか（書き込み可能なバックアップ時に埋め込まれ、`mode = "restore_only"` ターゲットでは無効） |
 | `targets` | `array` | 必須 | — | 保存先ターゲットの配列。1 プロファイルあたり最大 **20 件**（`MaxTargetsPerProfile = 20`） |
 
 <Callout type="note" title="プライマリターゲットの不変条件">
@@ -87,7 +87,7 @@ Kura の設定は OS ごとの設定ディレクトリ配下に保存される�
 | `type` | `string` | 必須 | — | 保存先種別。`"local"` または `"gdrive"` |
 | `primary` | `bool` | 必須 | — | プライマリターゲットか（プロファイル内で 1 件のみ `true`） |
 | `mode` | `string` | 任意 | `"read_write"` | `"read_write"`（通常運用）または `"restore_only"`（復元専用・書き込み抑止） |
-| `enabled` | `bool` | 任意 | `true` | ターゲットの有効化フラグ |
+| `enabled` | `bool` | 任意 | `true`（任意追加の `gdrive` ミラーは `false`） | ターゲットの有効化フラグ（単独 `gdrive` プロファイルは `true`、ローカル併用時の任意 `gdrive` ミラーターゲットはデフォルト `false`） |
 | `schedule` | `string` | 任意 | local: `"hourly"` / gdrive: `"daily"` | スケジュール式。空文字（手動のみ）または 1〜128 文字（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
 | `password_keyring_key` | `string` | 任意 | 自動導出 | キーリングキー。明示する場合は `kura:profile:<profile_id>:<target_id>` 形式に一致する必要あり |
 | `inherit_selection` | `bool` | 任意 | 非プライマリで省略時 `true` | プライマリターゲットの `selection` 設定を継承するか |
@@ -140,7 +140,7 @@ Kura の設定は OS ごとの設定ディレクトリ配下に保存される�
 
 `restic forget` に渡すスナップショット保持ポリシーです。
 
-| フィールド | 型 | デフォルト（local / gdrive） | 制約・説明 |
+| フィールド | 型 | デフォルト（local・単独 gdrive / 任意 gdrive ミラー） | 制約・説明 |
 | --- | --- | --- | --- |
 | `group_by` | `string` | `"tags"` | スナップショットのグループ化基準。`"none"` 単体、または `host`・`paths`・`tags` の重複なしカンマ区切り |
 | `keep_last` | `int` | `5` / `3` | 直近の保持世代数（`>= 0`） |

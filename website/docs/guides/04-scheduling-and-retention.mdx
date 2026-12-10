@@ -42,6 +42,10 @@ GUI の **「バックアップのタイミング」** ではプリセットか�
 
 曜日トークンは 3 文字略称（`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`）およびフルネーム（大文字小文字不問）に対応しています。
 
+<Callout type="note" title="macOS / Windows でのカスタム OnCalendar フォールバック">
+macOS（`launchd`）および Windows（タスクスケジューラ）では、入力されたカスタム `OnCalendar` 式を `ParseStructuredSchedule` で構造化スケジュールへ変換できない場合、安全側のフォールバックとして **1 時間間隔**（macOS は `StartInterval = 3600`、Windows は毎時 `:00`）で登録されます。
+</Callout>
+
 ## GFS 世代管理と安全ガード（`MinKeepGuard`）
 
 Kura は **GFS（Grandfather-Father-Son）方式** でスナップショットを保持し、古い履歴を自動整理します。

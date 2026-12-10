@@ -1,13 +1,13 @@
 ---
 title: ファイル選択と除外ルール
-description: 3 段階の判定優先順位（強制対象 include > 除外 exclude > 再帰 .gitignore）、.git/ の保護、シンボリックリンクの扱い、循環バックアップ防止、事前確認（Dry-Run）を解説します。
+description: 3 段階の優先順位（強制対象 include > 除外 exclude > 再帰 .gitignore）、.git/ 保護、循環バックアップ防止、事前確認（Dry-Run）を解説します。
 icon: filter
 sidebar:
   label: ファイル選択と除外ルール
   order: 2
 ---
 
-Kura は、`restic` にディレクトリを丸投げするのではなく、**Go コア内蔵のスキャナ（`internal/core/scanner`）** が対象ディレクトリを再帰走査して最終的なファイル一覧を確定し、`restic backup --files-from-verbatim` へ渡します。
+Kura は、`restic` にディレクトリを丸投げするのではなく、**Go コア内蔵のスキャナ（`internal/core/scanner`）** が対象ディレクトリを再帰走査して最終的なファイル一覧を確定し、`restic backup --files-from-raw` へ渡します。
 
 この設計により、ネストした `.gitignore` や否定ルール（`!`）を含む複雑な条件を正確に評価できるだけでなく、GUI の **「対象ファイルを事前確認」**（Dry-Run）と実際のバックアップ結果が **100% 一致** します。
 

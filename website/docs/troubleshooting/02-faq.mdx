@@ -1,6 +1,6 @@
 ---
 title: よくある質問（FAQ）
-description: Kura の復元互換性、パスワード紛失、ローカル単体利用、対応 OS、既存 restic リポジトリ接続、複数 Google アカウント、.git の扱い、スリープ時の挙動、rclone 経由設計に関する FAQ です。
+description: Kura なし復元、パスワード紛失、ローカル単体利用、対応 OS、既存 restic 接続、複数 Google アカウント、.git の扱い、スリープ時の挙動の FAQ。
 icon: help-circle
 sidebar:
   label: よくある質問（FAQ）
@@ -59,7 +59,7 @@ Kura の運用・設計・災害復旧に関してよく寄せられる質問を
 
     1. **耐量子 TLS（PQ-TLS）**: Go 1.24+ でビルドされた `rclone` により、Google ドライブへの通信経路に `X25519MLKEM768` を適用できる。
     2. **API レート制限へのきめ細かい最適化**: 独自 OAuth クライアント ID の有無に応じて `connections`・`chunk_size`・`tpslimit`・`pacer` を自動チューニングできる。
-    3. **設定の完全隔離**: `--config <ConfigDir>/rclone.conf` により、ユーザーの既存 rclone 環境を汚さずに OAuth トークンを独立管理できる。
+    3. **設定の完全隔離**: 環境変数 `RCLONE_CONFIG=<ConfigDir>/rclone.conf` により、ユーザーの既存 rclone 環境を汚さずに OAuth トークンを独立管理できる。
   </AccordionItem>
 </Accordion>
 
@@ -89,7 +89,7 @@ Kura の運用・設計・災害復旧に関してよく寄せられる質問を
   <AccordionItem title="Google ドライブの定期 prune / check が OS スケジューラに登録されないのはなぜですか？">
     Google ドライブ上で `prune` や大規模な `check` を頻繁に自動実行すると、大量の API リクエスト・ダウンロード帯域を消費し、1 日あたりのクォータ超過やレート制限を引き起こしやすいためです。
 
-    そのため Kura は意図的に `type = "gdrive"` の `prune` / `check` を OS スケジューラの自動登録対象から除外しています。必要に応じて GUI のメンテナンス画面、または `kura maintain --profile <id> --target <id> --mode prune|check --trigger manual` で手動実行してください。
+    そのため Kura は意図的に `type = "gdrive"` の `prune` / `check` を OS スケジューラの自動登録対象から除外しており、`kura maintain` を `gdrive` ターゲットへ直接実行しても無条件でスキップ（`skipped`）されます。`prune` / `check` はプライマリのローカルターゲットに対して実行し、整理後の状態を次回のミラー同期で Google ドライブ側へ反映させる設計です。
   </AccordionItem>
 </Accordion>
 

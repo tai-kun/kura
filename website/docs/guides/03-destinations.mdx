@@ -1,6 +1,6 @@
 ---
 title: 保存先と外付けドライブ・Google ドライブ連携
-description: ローカル保存先の二重マウントガード、Google ドライブ隔離 rclone.conf と OAuth 認証、カスタム OAuth クライアント ID による自動チューニング、帯域上限設定を解説します。
+description: ローカル保存先の二重マウントガード、隔離 rclone.conf と OAuth 認証、カスタム OAuth クライアント自動チューニング、帯域上限設定を解説します。
 icon: hard-drive
 sidebar:
   label: 保存先とクラウド連携
@@ -72,8 +72,8 @@ Kura は、ユーザーが普段使っている `~/.config/rclone/rclone.conf` �
     - **rclone リモート名**: 通常は既定の `kura-gdrive` のままで問題ありません。個人用と仕事用など複数の Google アカウントを使い分けたい場合のみ、`kura-gdrive-work` のように別名を指定します。
     - **Google ドライブ上の保存先フォルダー（`repo_subpath`）**: 例 `KuraBackups/personal`（先頭 `/` なし、`.` や `..`・`:`・`,`・`\` は使用不可）。
   </Step>
-  <Step title="ブラウザで OAuth 認証を完了する">
-    **「Google ドライブと連携する」** をクリックするとブラウザが開きます。Google アカウントで許可を完了すると、専用 `rclone.conf` へ認証トークンが自動保存され、`Google ドライブ連携済み（kura-gdrive）` に変わります。
+  <Step title="ブラウザーで OAuth 認証を完了する">
+    **「Google ドライブと連携する」** をクリックするとブラウザーが開きます。Google アカウントで許可を完了すると、専用 `rclone.conf` へ認証トークンが自動保存され、`Google ドライブ連携済み（kura-gdrive）` に変わります。
   </Step>
   <Step title="有効化スイッチをオンにして保存する">
     **「この予備の保存先を有効にする」** をオンにし、**「この保存先の設定を保存」** をクリックします。ホーム画面に **「今すぐ同期」** ボタンとアップロード予測が表示されます。

@@ -1,6 +1,6 @@
 ---
 title: Kura ドキュメント
-description: restic と rclone を基盤にした、暗号化・重複排除対応のクロスプラットフォームバックアップクライアント
+description: restic と rclone を基盤にした暗号化・重複排除対応バックアップクライアント Kura の公式ガイド。GUI と CLI の導入から災害復旧まで解説します。
 ---
 
 <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -13,7 +13,7 @@ description: restic と rclone を基盤にした、暗号化・重複排除対�
 **Kura** は、`restic` と `rclone` を基盤にした、暗号化・重複排除対応のクロスプラットフォームバックアップクライアントです。Wails v3 による軽量デスクトップ GUI と、systemd / cron 等のスケジューラから直接呼び出せるヘッドレス CLI を単一バイナリで提供します。
 
 <Frame caption="Kura ホーム画面 — ローカル保存先と Google ドライブ暗号化ミラーの状態・次回スケジュール・ワンクリック実行を一覧管理">
-  ![Kura ホーム画面](/images/dashboard.png)
+  <img src="/images/dashboard.png" alt="Kura ホーム画面" width="2560" height="1640" />
 </Frame>
 
 <Callout type="tip" title="アプリ非依存の災害復旧">
@@ -57,8 +57,11 @@ description: restic と rclone を基盤にした、暗号化・重複排除対�
 
 ## トラブルシューティング
 
-<CardGroup cols={1}>
+<CardGroup cols={2}>
   <Card title="よくある問題と対処法" icon="wrench" href="/troubleshooting/common-issues">
     ロックファイルの残留、rclone の PQ-TLS 警告、FUSE マウントエラー、Google ドライブ同期の解決策。
+  </Card>
+  <Card title="FAQ（よくある質問）" icon="circle-help" href="/troubleshooting/faq">
+    料金・ライセンス、パスワード管理、ローカル保存先とクラウドミラーの運用に関する疑問に回答します。
   </Card>
 </CardGroup>

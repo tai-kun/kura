@@ -1,6 +1,6 @@
 ---
 title: アーキテクチャと信頼性設計
-description: Kura のヘキサゴナルアーキテクチャ、Parse, don't validate 境界型、3条件安全自動アンロック、リトライ・サーキットブレーカー・冪等性ガード・ロックランク階層・Fail-Closed マトリクスを解説します。
+description: ヘキサゴナルアーキテクチャ、境界型、3条件安全自動アンロック、リトライ・ブレーカー・冪等性ガード、ロックランク階層、Fail-Closed 設計を解説します。
 icon: cpu
 sidebar:
   label: アーキテクチャと信頼性設計
@@ -69,7 +69,7 @@ Kura では、生の `string` や `int` をコア層の奥まで引き回さず�
 | `ScheduleExpr` | スケジュール式 | 空文字、または 1〜128 文字（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
 | `KeyringKey` | キーリングキー | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`、`..` 不可 |
 | `RcloneRemoteName` | rclone リモート名 | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可 |
-| `IdempotencyKey` | CLI 冪等性キー | 最大 128 文字、英数字および `._:-` のみ |
+| `IdempotencyKey` | CLI 冪等性キー | 最大 128 文字、英数字および `._:/-` のみ |
 | `ValidatedTriggerSource` | 実行トリガー | `manual` または `schedule` のみ |
 | `ValidatedMaintenanceMode` | メンテナンス種別 | `prune` または `check` のみ |
 | `ReadDataSubset` | `check` 検証範囲 | 空文字、`1%`〜`100%`、分数 `n/m`（`1 <= n <= m`）、またはサイズ `[1-9][0-9]*[KMGTP]?` |
@@ -111,7 +111,7 @@ flowchart TD
 
 - 指数上限は `2^20`（オーバーフロー防止）、1 回あたりの待機上限は **5 分**。
 - 各待機時間に **25% のランダムジッター** を加算し、複数ターゲットや再接続時のサンダリングハードを防止。
-- 全体のリトライ時間予算（`maxRetryTime`）を超えた場合は即座に打ち切ります。
+- 全体のリトライ時間予算（`maxRetryTime`: 通常の一時エラーは **15 分**、レート制限エラーは **45 分**）を超えた場合は即座に打ち切ります。
 
 ### URI 単位サーキットブレーカー（`KeyedBreakers`）
 

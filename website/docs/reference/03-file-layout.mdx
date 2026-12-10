@@ -1,6 +1,6 @@
 ---
 title: ファイル配置・ディレクトリ構成
-description: Linux（XDG）・macOS（Library）・Windows（AppData）ごとに、Kura が管理する設定ファイル、隔離 rclone.conf、履歴 DB、ログ、ロック、FUSE マウント、OS スケジューラの配置先を一覧化します。
+description: Linux・macOS・Windows ごとの config.toml、隔離 rclone.conf、履歴 DB、ログ、ロック、FUSE マウント、OS スケジューラの配置先一覧。
 icon: folder-tree
 sidebar:
   label: ファイル配置・ディレクトリ構成
@@ -74,7 +74,7 @@ Kura は各 OS の標準ディレクトリ規約（Linux の XDG Base Directory�
 ### `config.toml` と隔離 `rclone.conf`
 
 - **`config.toml`**: プロファイル・ターゲット・フィルタ・保持ポリシーの単一情報源（Single Source of Truth）です。書き換え時は一時ファイルへ書き込んでから原子的リネームを行うため、書き込み途中のクラッシュでも設定が破損しません。
-- **`rclone.conf`**: `rclone` 実行時に必ず `--config <ConfigDir>/rclone.conf` として明示指定されます。ユーザーが別途運用している `rclone` リモートや設定に干渉せず、逆に外部の `rclone` 設定変更によって Kura のバックアップが壊れることもありません。
+- **`rclone.conf`**: `rclone` 実行時に環境変数 `RCLONE_CONFIG=<ConfigDir>/rclone.conf` として注入されます。ユーザーが別途運用している `rclone` リモートや設定に干渉せず、逆に外部の `rclone` 設定変更によって Kura のバックアップが壊れることもありません。
 
 ### `history.db`（SQLite WAL）
 
@@ -89,7 +89,7 @@ Kura は各 OS の標準ディレクトリ規約（Linux の XDG Base Directory�
 ### `locks/` と `mounts/`
 
 - **`locks/`**: ターゲットごとのプロセスロックファイルを格納します。GUI からの手動実行と OS スケジューラからの定期実行が同時に走った場合、後発側は安全にスキップ（`error.process.locked`、終了コード `0`）されます。
-- **`mounts/`**: GUI の「マウントして閲覧」機能でスナップショットを読み取り専用マウントする際の一時ディレクトリです。アンマウントまたはアプリ終了時にクリーンアップされます。
+- **`mounts/`**: GUI の「フォルダーとして開く」機能でスナップショットを読み取り専用マウントする際の一時ディレクトリです。アンマウントまたはアプリ終了時にクリーンアップされます。
 
 <Callout type="warning" title="診断 ZIP の出力先制限">
   `kura diag --out <path.zip>` の出力先には、Kura の `ConfigDir` や `DataDir` の配下を指定できません。設定やログを読み込みながら同じディレクトリへ書き込む自己参照や、意図しない設定領域の汚染を防ぐためのガードです。
