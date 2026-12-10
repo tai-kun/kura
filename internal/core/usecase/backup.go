@@ -94,6 +94,21 @@ type activeRun struct {
 	progress domain.Progress
 }
 
+type staleRunReconciler interface {
+	MarkRunInterruptedIfRunning(ctx context.Context, rec domain.RunRecord) (bool, error)
+}
+
+func profileLockKey(profileID string) string {
+	return "profile:" + profileID
+}
+
+func targetKeyProfileID(targetKey string) string {
+	if profileID, _, ok := strings.Cut(targetKey, ":"); ok && profileID != "" && profileID != "profile" {
+		return profileID
+	}
+	return ""
+}
+
 // BackupDeps groups dependencies injected into BackupUseCase.
 type BackupDeps struct {
 	ConfigStore  port.ConfigStore
@@ -231,20 +246,58 @@ func (u *BackupUseCase) ReconcileStaleRunningRuns(ctx context.Context) error {
 		return err
 	}
 
-	targetActive := make(map[string]bool)
-	keptLatest := make(map[string]bool)
-	now := u.nowFn()
-	for _, rec := range running {
-		targetKey := rec.ProfileID + ":" + rec.TargetID
-		active, checked := targetActive[targetKey]
-		if !checked {
-			active = u.isTargetCurrentlyRunning(ctx, targetKey)
-			targetActive[targetKey] = active
+	activeRunIDs, activeInProcessProfiles := u.snapshotActiveInProcessRuns()
+	liveExternalRunIDs := make(map[string]struct{})
+	for _, p := range u.readLiveExternalRuns(ctx, nil) {
+		if p.RunID != "" {
+			liveExternalRunIDs[p.RunID] = struct{}{}
 		}
-		if active && !keptLatest[targetKey] {
-			keptLatest[targetKey] = true
+	}
+
+	profileExternalLocked := make(map[string]bool)
+	keptLatestProfile := make(map[string]bool)
+	targetExternalLocked := make(map[string]bool)
+	keptLatestTarget := make(map[string]bool)
+	casStore, hasCAS := u.history.(staleRunReconciler)
+	now := u.nowFn()
+
+	for _, rec := range running {
+		if _, liveInProcess := activeRunIDs[rec.ID]; liveInProcess {
 			continue
 		}
+		if _, liveExternal := liveExternalRunIDs[rec.ID]; liveExternal {
+			continue
+		}
+		// If this process holds the profile lock for another active run, rec.ID is definitely an older orphan.
+		if _, inProcProfile := activeInProcessProfiles[rec.ProfileID]; !inProcProfile {
+			if rec.ProfileID != "" {
+				locked, checked := profileExternalLocked[rec.ProfileID]
+				if !checked {
+					locked = u.isExternalLockHeld(ctx, profileLockKey(rec.ProfileID))
+					profileExternalLocked[rec.ProfileID] = locked
+				}
+				if locked && !keptLatestProfile[rec.ProfileID] {
+					keptLatestProfile[rec.ProfileID] = true
+					continue
+				}
+			}
+			targetKey := rec.ProfileID + ":" + rec.TargetID
+			locked, checked := targetExternalLocked[targetKey]
+			if !checked {
+				locked = u.isExternalLockHeld(ctx, targetKey)
+				targetExternalLocked[targetKey] = locked
+			}
+			if locked && !keptLatestTarget[targetKey] {
+				keptLatestTarget[targetKey] = true
+				continue
+			}
+		}
+
+		// Re-check right before transitioning in case the run registered concurrently.
+		if u.isRunActiveInProcess(rec.ID) {
+			continue
+		}
+
 		finished := now
 		if finished.Before(rec.StartedAt) {
 			finished = rec.StartedAt
@@ -252,9 +305,22 @@ func (u *BackupUseCase) ReconcileStaleRunningRuns(ctx context.Context) error {
 		rec.Status = domain.RunStatusFailed
 		rec.FinishedAt = &finished
 		if rec.ErrorCode == "" {
-			rec.ErrorCode = domain.ErrCodeEngineFailed
+			rec.ErrorCode = domain.ErrCodeBackupInterrupted
 		}
 		appendDetailLog(&rec, interruptedRunDetailMsg)
+		if hasCAS {
+			if _, err := casStore.MarkRunInterruptedIfRunning(ctx, rec); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, alreadyTerminal := u.findTerminalRunRecord(ctx, domain.Progress{
+			RunID:     rec.ID,
+			ProfileID: rec.ProfileID,
+			TargetID:  rec.TargetID,
+		}); alreadyTerminal {
+			continue
+		}
 		if err := u.history.RecordRun(ctx, rec); err != nil {
 			return err
 		}
@@ -490,13 +556,17 @@ func (u *BackupUseCase) CancelRun(runID string) bool {
 	return ok
 }
 
-func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Context, func()) {
+func (u *BackupUseCase) trackRun(ctx context.Context, runID, profileID, targetID string) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
 	u.activeWG.Add(1)
 	u.runMu.Lock()
 	u.activeRuns[runID] = &activeRun{
-		cancel:   cancel,
-		progress: domain.Progress{RunID: runID},
+		cancel: cancel,
+		progress: domain.Progress{
+			RunID:     runID,
+			ProfileID: profileID,
+			TargetID:  targetID,
+		},
 	}
 	u.runMu.Unlock()
 	return runCtx, func() {
@@ -506,6 +576,27 @@ func (u *BackupUseCase) trackRun(ctx context.Context, runID string) (context.Con
 		u.runMu.Unlock()
 		u.activeWG.Done()
 	}
+}
+
+func (u *BackupUseCase) snapshotActiveInProcessRuns() (map[string]struct{}, map[string]struct{}) {
+	u.runMu.Lock()
+	defer u.runMu.Unlock()
+	runIDs := make(map[string]struct{}, len(u.activeRuns))
+	profiles := make(map[string]struct{}, len(u.activeRuns))
+	for id, ar := range u.activeRuns {
+		runIDs[id] = struct{}{}
+		if ar != nil && ar.progress.ProfileID != "" {
+			profiles[ar.progress.ProfileID] = struct{}{}
+		}
+	}
+	return runIDs, profiles
+}
+
+func (u *BackupUseCase) isRunActiveInProcess(runID string) bool {
+	u.runMu.Lock()
+	defer u.runMu.Unlock()
+	_, ok := u.activeRuns[runID]
+	return ok
 }
 
 func (u *BackupUseCase) updateRunProgress(p domain.Progress) {
@@ -532,7 +623,7 @@ func (u *BackupUseCase) RunBackupWithKey(ctx context.Context, profileID, targetI
 }
 
 // RunBackup executes a full backup + lightweight forget cycle for a profile target.
-func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource) (domain.RunRecord, error) {
+func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID string, trigger domain.TriggerSource) (finalRec domain.RunRecord, finalErr error) {
 	cfg, err := u.configStore.Load(ctx)
 	if err != nil {
 		return domain.RunRecord{}, err
@@ -579,13 +670,13 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	}
 
 	// Serialize all repo writes and mirror syncs within the same profile.
-	repoLockKey := fmt.Sprintf("profile:%s", profileID)
+	repoLockKey := profileLockKey(profileID)
 	if !u.acquireInProcessTarget(repoLockKey) {
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": repoLockKey}))
 	}
 	defer u.releaseInProcessTarget(repoLockKey)
 
-	runCtx, untrack := u.trackRun(ctx, runID)
+	runCtx, untrack := u.trackRun(ctx, runID, profileID, targetID)
 	defer untrack()
 
 	if u.locker != nil {
@@ -626,6 +717,14 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 		UpdatedAt:     lastFileWrite,
 	})
 	defer u.removeActiveRunFile(profileID, targetID, runID)
+	defer func() {
+		if r := recover(); r != nil {
+			panicErr := domain.NewCodedError(domain.ErrCodeEngineFailed, map[string]any{
+				"detail": domain.RedactSecrets(fmt.Sprintf("internal panic: %v", r)),
+			})
+			finalRec, finalErr = u.finishRun(ctx, cfg, rec, domain.RunStatusFailed, panicErr)
+		}
+	}()
 
 	if isMirror {
 		return u.runMirrorSync(ctx, runCtx, cfg, profile, target, provider, rec, progressSink, &droppedProgress, &lastFileWrite)
@@ -1243,14 +1342,11 @@ func (u *BackupUseCase) isTargetActiveInProcess(key string) bool {
 	return exists
 }
 
-func (u *BackupUseCase) isTargetCurrentlyRunning(ctx context.Context, targetKey string) bool {
-	if u.isTargetActiveInProcess(targetKey) {
-		return true
-	}
-	if u.locker == nil {
+func (u *BackupUseCase) isExternalLockHeld(ctx context.Context, lockKey string) bool {
+	if u.locker == nil || lockKey == "" {
 		return false
 	}
-	release, err := u.locker.Acquire(ctx, targetKey)
+	release, err := u.locker.Acquire(ctx, lockKey)
 	if err != nil {
 		return domain.ErrorCode(err) == domain.ErrCodeProcessLocked
 	}
@@ -1258,6 +1354,19 @@ func (u *BackupUseCase) isTargetCurrentlyRunning(ctx context.Context, targetKey 
 		_ = release()
 	}
 	return false
+}
+
+func (u *BackupUseCase) isTargetCurrentlyRunning(ctx context.Context, targetKey string) bool {
+	if u.isTargetActiveInProcess(targetKey) {
+		return true
+	}
+	if profileID := targetKeyProfileID(targetKey); profileID != "" {
+		pKey := profileLockKey(profileID)
+		if u.isTargetActiveInProcess(pKey) || u.isExternalLockHeld(ctx, pKey) {
+			return true
+		}
+	}
+	return u.isExternalLockHeld(ctx, targetKey)
 }
 
 func (u *BackupUseCase) activeRunsDir() string {
@@ -1389,15 +1498,10 @@ func (u *BackupUseCase) isExternalStateAlive(ctx context.Context, targetKey stri
 	if pid > 0 && u.inspector != nil {
 		return u.inspector.IsProcessAlive(pid)
 	}
-	if u.locker != nil {
-		release, err := u.locker.Acquire(ctx, targetKey)
-		if err != nil {
-			return domain.ErrorCode(err) == domain.ErrCodeProcessLocked
+	if profileID := targetKeyProfileID(targetKey); profileID != "" {
+		if u.isExternalLockHeld(ctx, profileLockKey(profileID)) {
+			return true
 		}
-		if release != nil {
-			_ = release()
-		}
-		return false
 	}
-	return false
+	return u.isExternalLockHeld(ctx, targetKey)
 }

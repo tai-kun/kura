@@ -593,5 +593,7 @@
   "update.installing": "正在安装并重启…",
   "update.downloading": "下载中… {percent}%",
   "update.updating": "更新中…",
-  "update.open_release": "打开版本页面"
+  "update.open_release": "打开版本页面",
+  "error.backup.interrupted": "上一次备份任务在完成前中断（例如应用关闭或系统休眠）。请重新运行。",
+  "common.details": "详细信息"
 }

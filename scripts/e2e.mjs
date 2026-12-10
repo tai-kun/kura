@@ -504,7 +504,7 @@ async function main() {
     console.log("PASS [1/6] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
 
     // 2. Verify clicking GitHub link invokes Wails Browser.OpenURL without navigating away
-    await evalJS(`document.querySelector('.status-repo-link')?.click()`);
+    await evalJS(`document.querySelector('.top-nav-icon-link[href*="github.com/tai-kun/kura"]')?.click()`);
     await sleep(250);
     const currentHref = await evalJS(`window.location.href`);
     assert.equal(currentHref, `${ORIGIN}/`, "Clicking GitHub link must not navigate the WebView away");

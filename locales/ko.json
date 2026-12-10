@@ -593,5 +593,7 @@
   "update.installing": "설치하고 다시 시작하는 중...",
   "update.downloading": "다운로드 중... {percent}%",
   "update.updating": "업데이트 중...",
-  "update.open_release": "릴리스 페이지 열기"
+  "update.open_release": "릴리스 페이지 열기",
+  "error.backup.interrupted": "이전 백업 작업이 완료되기 전에 중단되었습니다(앱 종료 또는 절전 모드 등). 다시 실행해 주세요.",
+  "common.details": "세부 정보"
 }

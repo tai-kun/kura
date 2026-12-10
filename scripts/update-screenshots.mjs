@@ -226,6 +226,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
                   skippedCount: 0,
                   errorCode: "error.lock.too_fresh",
                   errorParams: { age_minutes: 4, threshold_minutes: 30 },
+                  detailLog: "lock file age=4m (< threshold=30m)\\nrepository=rclone:kura-gdrive:KuraBackups/work-docs\\nskipping automatic unlock to avoid colliding with another active backup",
                 };
               }
               return {
@@ -799,7 +800,9 @@ async function main() {
     await captureTo(auditDir, "23_notifications_toast_visible.png");
 
     await run(`document.querySelector('[data-testid="notification-center-trigger"]')?.click()`);
-    await sleep(450);
+    await sleep(300);
+    await run(`document.querySelector('.notif-detail-trigger')?.click()`);
+    await sleep(350);
     await captureTo(auditDir, "24_notifications_popover_open.png");
 
     // 25: Diagnostics PQ-TLS not-ready red status & remediation help popover
