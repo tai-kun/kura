@@ -43,9 +43,11 @@ import {
   SettingSwitchRow,
 } from "./components/FormControls";
 import {
+  BookOpenIcon,
   ChevronRightIcon,
   DashboardIcon,
   DiagnosticsIcon,
+  ExternalLinkIcon,
   GitHubIcon,
   GlobeIcon,
   KuraMarkIcon,
@@ -114,6 +116,8 @@ import type {
   SnapshotInfo,
   UpdateStatus,
 } from "./types/kura";
+
+const DOCS_URL = "https://tai-kun.github.io/kura/";
 
 const WARNING_ERROR_CODES = new Set([
   "error.lock.too_fresh",
@@ -961,47 +965,67 @@ function AppWorkspace() {
             <KuraMarkIcon />
             <span>{t("app.name")}</span>
           </span>
-          <TabsList aria-label={t("app.name")}>
-            <TabsTab value="dashboard">
+          <div class="top-nav-tabs">
+            <TabsList aria-label={t("app.name")}>
+              <TabsTab value="dashboard">
+                <span class="row-compact tab-label">
+                  <DashboardIcon />
+                  <span>{t("nav.dashboard")}</span>
+                  <Show when={footerBackupSummary().hasActive}>
+                    <span class="badge ok">{footerBackupSummary().activeCount}</span>
+                  </Show>
+                </span>
+              </TabsTab>
+              <TabsTab value="restore">
+                <span class="row-compact tab-label">
+                  <RestoreIcon />
+                  <span>{t("nav.restore")}</span>
+                  <Show when={optimisticMounts().length > 0}>
+                    <span class="badge ok">{optimisticMounts().length}</span>
+                  </Show>
+                </span>
+              </TabsTab>
+              <TabsTab value="profiles">
+                <span class="row-compact tab-label">
+                  <ProfilesIcon />
+                  <span>{t("nav.profiles")}</span>
+                  <span class="badge">{optimisticProfiles().length}</span>
+                </span>
+              </TabsTab>
+              <TabsTab value="diagnostics">
+                <span class="row-compact tab-label">
+                  <DiagnosticsIcon />
+                  <span>{t("nav.diagnostics")}</span>
+                  <Show when={unreadDiagnostics().total > 0}>
+                    <span
+                      class={`badge ${unreadDiagnostics().unreadFailedCount > 0 || unreadDiagnostics().hasUnreadHealthIssue ? "err" : "warn"}`}
+                      data-testid="diagnostics-unread-badge"
+                    >
+                      {unreadDiagnostics().total > 99 ? "99+" : unreadDiagnostics().total}
+                    </span>
+                  </Show>
+                </span>
+              </TabsTab>
+            </TabsList>
+            <a
+              class="top-nav-tab-link"
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t("common.open_docs")}
+              aria-label={t("common.open_docs")}
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(DOCS_URL);
+              }}
+            >
               <span class="row-compact tab-label">
-                <DashboardIcon />
-                <span>{t("nav.dashboard")}</span>
-                <Show when={footerBackupSummary().hasActive}>
-                  <span class="badge ok">{footerBackupSummary().activeCount}</span>
-                </Show>
+                <BookOpenIcon />
+                <span>{t("nav.docs")}</span>
+                <ExternalLinkIcon class="top-nav-tab-link-ext" />
               </span>
-            </TabsTab>
-            <TabsTab value="restore">
-              <span class="row-compact tab-label">
-                <RestoreIcon />
-                <span>{t("nav.restore")}</span>
-                <Show when={optimisticMounts().length > 0}>
-                  <span class="badge ok">{optimisticMounts().length}</span>
-                </Show>
-              </span>
-            </TabsTab>
-            <TabsTab value="profiles">
-              <span class="row-compact tab-label">
-                <ProfilesIcon />
-                <span>{t("nav.profiles")}</span>
-                <span class="badge">{optimisticProfiles().length}</span>
-              </span>
-            </TabsTab>
-            <TabsTab value="diagnostics">
-              <span class="row-compact tab-label">
-                <DiagnosticsIcon />
-                <span>{t("nav.diagnostics")}</span>
-                <Show when={unreadDiagnostics().total > 0}>
-                  <span
-                    class={`badge ${unreadDiagnostics().unreadFailedCount > 0 || unreadDiagnostics().hasUnreadHealthIssue ? "err" : "warn"}`}
-                    data-testid="diagnostics-unread-badge"
-                  >
-                    {unreadDiagnostics().total > 99 ? "99+" : unreadDiagnostics().total}
-                  </span>
-                </Show>
-              </span>
-            </TabsTab>
-          </TabsList>
+            </a>
+          </div>
         </div>
         <div class="top-nav-utilities">
           <Show when={displayVersion()}>
