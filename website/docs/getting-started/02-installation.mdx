@@ -1,0 +1,197 @@
+---
+title: インストール
+description: Linux・macOS・Windows 別の前提ツール導入、GitHub Releases からの入手と SHA256SUMS + ML-DSA-87 署名検証、ソースからのビルド手順を解説します。
+icon: download
+sidebar:
+  label: インストール
+  order: 2
+---
+
+Kura は単一バイナリ（GUI + ヘッドレス CLI 兼用）として配布されており、バックアップエンジンとして OS 上にインストールされた **`restic`** と **`rclone`** を呼び出します。まず前提ツールを導入したうえで、GitHub Releases から Kura 本体をインストールしてください。
+
+## 1. 前提ツールのインストール
+
+Kura の利用には `restic` が必須です。Google ドライブ連携を行う場合は `rclone`、過去の履歴をファイルマネージャーで直接閲覧する「フォルダーとして開く」機能を使う場合は FUSE（Linux: `fuse3`、macOS: `macFUSE` または `FUSE-T`）もあわせて導入します。
+
+<Tabs>
+  <Tab title="Linux（Debian / Ubuntu）">
+```bash
+sudo apt update
+sudo apt install -y restic fuse3
+```
+
+Google ドライブへの暗号化ミラーを使う場合は、**Go 1.24 以降でビルドされた公式版 `rclone`** の導入を強く推奨します（ディストリビューションの `apt` 版は古い Go でビルドされており、耐量子暗号通信 PQ-TLS に未対応の場合があります）。
+
+```bash
+# rclone 公式インストーラ（Go 1.24+ / 耐量子ハイブリッド TLS 対応）
+curl https://rclone.org/install.sh | sudo bash
+
+# すでに公式版を導入済みの場合は自己更新が可能
+sudo rclone selfupdate
+```
+  </Tab>
+  <Tab title="macOS">
+Homebrew を使って前提ツールをインストールします。
+
+```bash
+brew install restic rclone
+```
+
+履歴を Finder 上でフォルダーとして開く（FUSE マウント）機能を使う場合は、`macFUSE` または `FUSE-T` を追加でインストールしてください。
+
+```bash
+# macFUSE の例（システム設定でのカーネル拡張許可が必要な場合があります）
+brew install --cask macfuse
+```
+  </Tab>
+  <Tab title="Windows">
+`winget` を使って `restic` と `rclone` をインストールし、ターミナルを再起動して `PATH` を反映します。
+
+```powershell
+winget install --id restic.restic -e
+winget install --id Rclone.Rclone -e
+```
+
+<Callout type="note" title="Windows での FUSE マウントについて">
+Windows 環境では履歴の FUSE マウント機能は自動的に非表示となり、内蔵のファイルツリー復元（`復元・比較` タブ）を使用します。バックアップ・復元・Google ドライブ同期・差分比較のすべての基本機能は Windows でも問題なく利用できます。
+</Callout>
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="耐量子暗号通信（PQ-TLS）の確認">
+Kura は起動時に `rclone version` を解析し、Go 1.24 以降でビルドされているか（`X25519MLKEM768` による耐量子ハイブリッド鍵交換が有効か）を自動診断します。導入後に `kura check-env` または GUI の **履歴・診断 → 動作環境・診断** タブで `耐量子暗号通信に対応済み` と表示されることを確認してください。
+</Callout>
+
+## 2. GitHub Releases からの入手と検証
+
+[GitHub Releases](https://github.com/tai-kun/kura/releases) では、OS ごとに以下のパッケージを配布しています。
+
+| OS | 配布パッケージ | 特徴 |
+| :--- | :--- | :--- |
+| **Linux** | `.deb` パッケージ / スタンドアロン `.tar.gz` | `.deb` は `.desktop` エントリとアプリアイコンを同梱 |
+| **macOS** | `.dmg`（`.app` バンドル） | Applications フォルダーへドラッグして導入 |
+| **Windows** | インストーラ `.exe` / ポータブル `.zip` | インストーラ版・ポータブル版ともにセルフアップグレード対応 |
+
+### チェックサム（SHA256SUMS）と耐量子署名（ML-DSA-87）の検証
+
+すべての公式リリースには、以下の検証用ファイルが添付されています。
+
+- `SHA256SUMS` — すべての配布アーカイブの SHA-256 ハッシュ一覧
+- `SHA256SUMS.mldsa87.sig` — 耐量子電子署名方式 **ML-DSA-87（FIPS 204）** による署名ファイル
+- GitHub Artifact Attestations — ビルド来歴（SLSA Provenance）の証明
+
+<Steps>
+  <Step title="アーカイブの SHA-256 チェックサムを検証する">
+    ダウンロードしたパッケージと同じディレクトリに `SHA256SUMS` を配置し、ハッシュ値が一致することを確認します。
+
+    ```bash
+    # Linux
+    sha256sum -c --ignore-missing SHA256SUMS
+
+    # macOS
+    shasum -a 256 -c --ignore-missing SHA256SUMS
+    ```
+  </Step>
+  <Step title="GitHub Artifact Attestations を検証する（推奨）">
+    GitHub CLI（`gh`）を導入している場合は、ダウンロードしたバイナリや `SHA256SUMS` が公式リポジトリのリリースワークフローでビルドされたことを検証できます。
+
+    ```bash
+    gh attestation verify ./kura_*.deb --repo tai-kun/kura
+    ```
+  </Step>
+  <Step title="パッケージをインストールする">
+    検証が完了したら、お使いの OS の手順で導入します。なお、Kura 内蔵のセルフアップグレード機能を使う場合は、`SHA256SUMS` のハッシュ検証と組み込み公開鍵による `SHA256SUMS.mldsa87.sig`（ML-DSA-87）の二重検証が自動的に実行されます。詳しくは [アップデートとセルフアップグレード](/guides/updates) を参照してください。
+  </Step>
+</Steps>
+
+### OS 別のインストール手順
+
+<Tabs>
+  <Tab title="Linux（.deb / tar.gz）">
+```bash
+# .deb パッケージの場合（Debian 13 / Ubuntu 推奨）
+sudo apt install ./kura_*.deb
+
+# スタンドアロンバイナリの場合
+tar -xzf kura_linux_amd64.tar.gz
+install -m 0755 kura ~/.local/bin/kura
+```
+  </Tab>
+  <Tab title="macOS（.dmg）">
+1. ダウンロードした `.dmg` ファイルを開きます。
+2. `Kura.app` を `Applications` フォルダーへドラッグ＆ドロップします。
+3. CLI サブコマンド（`kura check-env` など）をターミナルから呼び出したい場合は、`Kura.app/Contents/MacOS/kura` にシンボリックリンクを作成するか `PATH` に追加します。
+  </Tab>
+  <Tab title="Windows（.exe / .zip）">
+- **インストーラ版**: ダウンロードした `.exe` を実行し、画面の案内に従ってインストールします。
+- **ポータブル版**: `.zip` を任意の書き込み可能なフォルダー（例: `C:\Users\<ユーザー名>\Tools\kura\`）へ展開し、`kura.exe` を起動します。
+  </Tab>
+</Tabs>
+
+## 3. ソースからのビルド
+
+開発版を試したい場合や、独自のビルド環境（ヘッドレスサーバー向け CLI 専用バイナリなど）を構築したい場合は、`mise` を使ってソースからビルドできます。
+
+### ビルド依存関係（Linux: GTK4 + WebKitGTK 6.0）
+
+Debian 13（Trixie）または Ubuntu で GUI 付きバイナリをビルドするには、C コンパイラと GTK4 / WebKitGTK 6.0 の開発ヘッダが必要です。
+
+```bash
+sudo apt update
+sudo apt install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
+```
+
+### `mise` を使ったビルド手順
+
+リポジトリの `mise.toml` には Go 1.27.4、Node.js 24、pnpm などのツールバージョンとビルドタスクが定義されています。
+
+```bash
+git clone https://github.com/tai-kun/kura.git
+cd kura
+
+# ツールチェーンと依存パッケージをセットアップ
+mise install
+mise run setup
+
+# 依存環境のチェック（GTK4 / WebKitGTK 6.0 / restic / rclone）
+mise run doctor
+
+# GUI + CLI 兼用の単一バイナリをビルド（出力先: dist/kura）
+mise run build
+```
+
+### ヘッドレス CLI 専用バイナリのビルド（`build:headless`）
+
+デスクトップ環境のない Linux サーバーやコンテナ向けに、GTK4 / WebKitGTK やフロントエンドを一切含まない Pure Go バイナリ（`CGO_ENABLED=0`）をビルドすることもできます。
+
+```bash
+mise run build:headless
+# 出力先: dist/kura-headless
+```
+
+ヘッドレスバイナリは `kura run`・`kura maintain`・`kura check-env`・`kura diag`・`kura password-helper` などの CLI サブコマンド専用として動作します。CLI の詳細は [CLI リファレンス](/reference/cli) を参照してください。
+
+## 4. 動作確認と Linux Wayland の注意点
+
+インストールが完了したら、ターミナルで環境診断コマンドを実行して依存ツールが正しく認識されているか確認します。
+
+```bash
+kura version
+kura check-env
+```
+
+引数なしで `kura` を実行するとデスクトップ GUI が起動します。
+
+<Callout type="warning" title="Linux Wayland 環境で画面が真っ白になる場合">
+Linux の Wayland 環境では、一部の GPU ドライバーと WebKitGTK 6.0 の DMA-BUF コンポジティングの相性により、ウィンドウが真っ白に描画されることがあります。その場合は環境変数 `WEBKIT_DISABLE_DMABUF_RENDERER=1` を付けて起動してください。
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+毎回指定するのが手間な場合は、デスクトップエントリやシェル設定（`~/.profile` 等）に環境変数を追加してください。
+</Callout>
+
+## 次のステップ
+
+インストールと動作確認が完了したら、[クイックスタート](/getting-started/quick-start) に進み、初回セットアップウィザードで最初の暗号化バックアップを作成しましょう。

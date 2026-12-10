@@ -1,0 +1,117 @@
+---
+title: 保存先と外付けドライブ・Google ドライブ連携
+description: ローカル保存先の二重マウントガード、Google ドライブ隔離 rclone.conf と OAuth 認証、カスタム OAuth クライアント ID による自動チューニング、帯域上限設定を解説します。
+icon: hard-drive
+sidebar:
+  label: 保存先とクラウド連携
+  order: 3
+---
+
+Kura は **「パソコン・外付けドライブ（`local`）」** を基本の保存先（`primary = true`）とし、必要に応じて **「Google ドライブ（`gdrive`）」** を暗号化オフサイトミラーとして追加できる設計です。用途に応じて、ローカル単体・ローカル＋Google ドライブの二重構成・Google ドライブ単体のいずれでも運用できます。
+
+## ローカル保存先と外付けドライブのマウントガード
+
+パソコン内の別ドライブ、外付け HDD/SSD、NAS（SMB/NFS マウント）などを保存先に指定できます。
+
+### 接続確認パス（`mount_point`）とマーカーファイル（`.kura-target`）
+
+外付けドライブや NAS を保存先にしている場合、ドライブを取り外した状態で定期バックアップが動くと、空のマウントポイントディレクトリ（内蔵ディスク側）へ大量のデータが誤って書き込まれてしまう事故が起きがちです。
+
+これを防ぐため、Kura は `mount_point` が設定されたローカル保存先に対して**実行前に 2 段階のマウントガード**を行います。
+
+1. **OS レベルのマウント確認**: 指定された `mount_point` が実際にマウントされているか検査します（Linux: `/proc/self/mountinfo`、macOS: `/Volumes/` 検証、Windows: ドライブ存在確認）。なお、ルートディレクトリ（`/` や `C:\`）自体は `mount_point` に指定できず、`repo_path` は `mount_point` の配下にある必要があります。
+2. **マーカーファイルの存在確認**: `mount_point` 直下にマーカーファイル（既定: `.kura-target`）が存在するか検証します。
+
+<Steps>
+  <Step title="外付けドライブを接続してマウントパスを確認する">
+    例として、外付け HDD が `/mnt/backup`（macOS では `/Volumes/BackupHDD`）にマウントされているとします。
+  </Step>
+  <Step title="ドライブのルートにマーカーファイルを作成する">
+    ```bash
+    # Linux の例
+    touch /mnt/backup/.kura-target
+
+    # macOS の例
+    touch /Volumes/BackupHDD/.kura-target
+    ```
+  </Step>
+  <Step title="バックアップ設定で保存先と接続確認パスを入力する">
+    - **保存先フォルダーパス**: `/mnt/backup/kura/personal`
+    - **接続確認パス（任意）**: `/mnt/backup`
+  </Step>
+</Steps>
+
+ドライブが未接続のときにスケジュールが発火すると、Kura はエラーで中断するのではなく **「外付けドライブ（`/mnt/backup`）が接続されていないため、バックアップをスキップしました。」** と記録して安全にスキップし、ホーム画面に `ドライブ未接続` と表示します。
+
+## Google ドライブ暗号化ミラーの仕組み
+
+基本の保存先（ローカル）があるプロファイルに **「Google ドライブを追加」** で予備の保存先を追加すると、Kura は以下のように動作します。
+
+- ローカルの暗号化済み restic リポジトリ全体を、独立したスケジュール（既定: `daily`）で `rclone sync` により Google ドライブへミラー同期します。
+- ローカル側で `backup`・`forget`・`prune` が実行された結果が、次回の `rclone sync` で Google ドライブ側へ反映されます。
+- ローカルのバックアップ／メンテナンスと Google ドライブ同期は **プロファイル単位の排他ロック** で直列化されるため、書き込み途中や整理途中の不完全なリポジトリがアップロードされることはありません。
+- 同期実行前に必ず以下の **削除ガード** が働きます。
+  - ローカルの基本保存先がマウント済みであり、有効な restic の `config` ファイルが存在することを確認します（空ディレクトリによるクラウド側データの誤削除を防止）。
+  - `rclone sync` 実行時に `--max-delete 5000` を強制適用し、異常な大量削除をブロックします。
+
+### 隔離された専用 `rclone.conf` と OAuth 認証
+
+Kura は、ユーザーが普段使っている `~/.config/rclone/rclone.conf` には一切触れず、**アプリ専用の `rclone.conf`**（パーミッション `0600`）を独立して管理します。
+
+- **Linux**: `~/.config/kura/rclone.conf`
+- **macOS**: `~/Library/Application Support/kura/rclone.conf`
+- **Windows**: `%AppData%\kura\rclone.conf`
+
+認証時の OAuth スコープは最小権限の **`drive.file`**（Kura が作成・管理するファイルのみアクセス可能）に限定されます。
+
+<Steps>
+  <Step title="Google ドライブの保存先を追加する">
+    **バックアップ設定** タブで対象プロファイルを選び、**「予備の保存先（任意）」** の **「Google ドライブを追加」** をクリックします。
+  </Step>
+  <Step title="rclone リモート名と保存先フォルダーを設定する">
+    - **rclone リモート名**: 通常は既定の `kura-gdrive` のままで問題ありません。個人用と仕事用など複数の Google アカウントを使い分けたい場合のみ、`kura-gdrive-work` のように別名を指定します。
+    - **Google ドライブ上の保存先フォルダー（`repo_subpath`）**: 例 `KuraBackups/personal`（先頭 `/` なし、`.` や `..`・`:`・`,`・`\` は使用不可）。
+  </Step>
+  <Step title="ブラウザで OAuth 認証を完了する">
+    **「Google ドライブと連携する」** をクリックするとブラウザが開きます。Google アカウントで許可を完了すると、専用 `rclone.conf` へ認証トークンが自動保存され、`Google ドライブ連携済み（kura-gdrive）` に変わります。
+  </Step>
+  <Step title="有効化スイッチをオンにして保存する">
+    **「この予備の保存先を有効にする」** をオンにし、**「この保存先の設定を保存」** をクリックします。ホーム画面に **「今すぐ同期」** ボタンとアップロード予測が表示されます。
+  </Step>
+</Steps>
+
+## カスタム OAuth クライアント ID と自動チューニング
+
+rclone 共有の既定 OAuth クライアントは世界中のユーザーとクォータを共有しているため、初回の大容量アップロードや頻繁な同期で Google ドライブの API 利用制限（HTTP 429）に当たりやすくなります。
+
+Google Cloud Console で自分専用の OAuth クライアント ID（デスクトップアプリ種別・Google Drive API 有効化）を作成し、Kura の **「カスタム OAuth クライアント設定（任意）」** に入力して再認証すると、Kura は専用 `rclone.conf` 内のカスタム `client_id` を自動検出し、転送パラメータを高速・高スループット向けに自動チューニングします。
+
+| パラメータ | 既定クライアント（共有） | カスタム OAuth クライアント ID 登録時 |
+| :--- | :--- | :--- |
+| **rclone 並列接続数** | `2` | `4` |
+| **チャンクサイズ（`RCLONE_DRIVE_CHUNK_SIZE`）** | `32M` | `64M` |
+| **TPS 上限（`RCLONE_TPSLIMIT`）** | `2` | `8` |
+| **TPS バースト（`RCLONE_TPSLIMIT_BURST`）** | `2` | `10` |
+| **ペーサー最小待機（`RCLONE_DRIVE_PACER_MIN_SLEEP`）** | `500ms` | `100ms` |
+| **ペーサーバースト（`RCLONE_DRIVE_PACER_BURST`）** | `10` | `50` |
+| **低レベルリトライ回数（`RCLONE_LOW_LEVEL_RETRIES`）** | `25` | `20` |
+| **リトライ間隔（`RCLONE_RETRIES_SLEEP`）** | `15s` | `10s` |
+
+<Callout type="tip" title="ミラー同期（rclone sync / copy）時のパラメータ">
+ローカルリポジトリから Google ドライブへのミラー同期（`rclone sync`）および災害復旧ダウンロード（`rclone copy`）では、`--fast-list`、`--transfers 4`、`--checkers 8`、`--tpslimit 10`、`--tpslimit-burst 10`、`--drive-pacer-min-sleep 100ms` を使用して効率的に差分転送を行います。また、restic パックサイズは `RESTIC_PACK_SIZE=64`（MiB）に最適化されています。
+</Callout>
+
+## 帯域上限（書き込み速度上限）の設定
+
+ビデオ会議や作業中の回線圧迫を防ぐため、保存先ごとに **「書き込み速度上限（0 で無制限）」** を設定できます。Google ドライブ保存先の既定値は **`10 Mbps`（実効約 `1220 KiB/s`）** です。
+
+単位は以下の 4 種類から選択でき、設定画面には内部変換後の **「実効上限: 約 ○○ KiB/s」** がリアルタイム表示されます（上限 `10,000,000 KiB/s`）。
+
+| 単位 | 基準 | `KiB/s` への変換式 | 例 |
+| :--- | :--- | :--- | :--- |
+| **`kbps`** | キロビット毎秒（10 進） | `floor(value × 1000 / 8192)`（最小 `1`） | `1000 kbps` → `122 KiB/s` |
+| **`Mbps`** | メガビット毎秒（10 進） | `floor(value × 1,000,000 / 8192)` | `10 Mbps` → `1220 KiB/s` |
+| **`KiB`** | キビバイト毎秒（2 進） | `value` | `2048 KiB` → `2048 KiB/s` |
+| **`MiB`** | メビバイト毎秒（2 進） | `value × 1024` | `4 MiB` → `4096 KiB/s` |
+
+設定した値は、`rclone sync` / `rclone copy` 実行時には `--bwlimit <KiB>k` として、`restic backup` 実行時には `--limit-upload <KiB>` として適用されます。

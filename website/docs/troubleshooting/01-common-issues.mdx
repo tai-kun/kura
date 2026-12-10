@@ -1,0 +1,208 @@
+---
+title: トラブルシューティング
+description: エラーコード・症状別の原因と対処手順（未マウントドライブ、ロック競合、Google ドライブ API エラー群、PQ-TLS 対応 rclone 更新、Linux Wayland 真っ白画面、FUSE マウント、匿名化診断 ZIP 生成）を解説します。
+icon: life-buoy
+sidebar:
+  label: トラブルシューティング
+  order: 1
+---
+
+問題が発生した場合は、まず `kura check-env` で外部バイナリや OS 環境の状態を確認し、表示されたエラーコードに対応する項目を参照してください。
+
+## 1. 外付けドライブ未マウント（`error.target.unmounted`）
+
+### 症状
+
+ローカルターゲットのバックアップが「スキップ」になり、`error.target.unmounted` が記録される。
+
+### 原因と対処
+
+Kura のマウントガード（Fail-Closed）が、`options.mount_point` がマウントされていないか、`options.marker_file` が存在しないことを検知して、ローカルディスクの空ディレクトリへの誤書き込みを防止しています。
+
+1. 外付けドライブが正しく接続・マウントされているか確認します。
+2. マウント先パスが変わっていないか（OS の自動マウント名変更やドライブレター変更）、`config.toml` の `mount_point` と `repo_path` を確認します。
+3. `marker_file` を設定している場合は、ドライブ直下（または指定相対パス）にマーカーファイルが残っているか確認します。
+
+<Callout type="note" title="未接続時のスキップは正常仕様です">
+  ノート PC を持ち出している間など、ドライブ未接続時に定時実行がスキップされても CLI の終了コードは `0` を返し、データや設定には一切影響しません。次回ドライブを接続したタイミングで通常通りバックアップが再開されます。
+</Callout>
+
+---
+
+## 2. ロック競合・プロセス多重起動
+
+Kura には「ローカルの多重実行ロック」と「restic リポジトリロック」の 2 層があり、それぞれエラーコードが分かれます。
+
+| エラーコード | 原因 | 対処手順 |
+| --- | --- | --- |
+| `error.process.locked` | 同じターゲットで別の `kura` プロセスが実行中（例: GUI 手動実行と定時実行の重複） | 進行中のジョブが完了するまで待機します（自動スキップ、終了コード `0`）。 |
+| `error.lock.active_same_host` | 同一ホスト上で別 PID の `restic` プロセスがリポジトリをロック中 | 実行中の `restic`（手動操作含む）が完了するまで待機します。 |
+| `error.lock.active_other_host` | 別の PC（ホスト名が異なるマシン）が同じリポジトリをロック中 | 他ホストのバックアップ完了を待ちます。他ホストが異常終了して残ったロックの場合は、他ホスト側が停止していることを確実に確認したうえで、手動で `restic unlock` を実行します。 |
+| `error.lock.too_fresh` | 同一ホストの終了済みプロセスが残したロックだが、`auto_unlock_stale_minutes`（デフォルト 30 分）未満のため安全ガードが自動解除を保留 | 指定分数（デフォルト 30 分）経過後の次回実行時に自動で安全アンロックされます。急ぐ場合は他プロセスがないことを確認して `restic unlock` を実行します。 |
+| `error.engine.repo_locked` | リポジトリロックの取得・解除自体に失敗 | ネットワーク接続やストレージ権限を確認し、上記ロック状態を確認します。 |
+
+自動アンロックの 3 条件の詳細は [アーキテクチャと信頼性設計](/architecture/design-and-invariants) を参照してください。
+
+---
+
+## 3. Google ドライブ API エラー群
+
+Google ドライブターゲット（`type = "gdrive"`）では、`rclone` の出力を解析して具体的なエラーコードへ分類します。
+
+| エラーコード | 意味・原因 | 対処手順 |
+| --- | --- | --- |
+| `error.engine.gdrive_auth_failed` | OAuth トークンの失効・取り消し、または認証情報破損 | GUI の保存先設定から Google ドライブを再認証します（または `rclone --config <ConfigDir>/rclone.conf config reconnect <remote>:`）。 |
+| `error.engine.gdrive_daily_limit` | Google ドライブの 1 日あたりのアップロード上限（通常 750 GB/日）に到達 | 翌日のクォータリセットを待ってから再実行します。大容量の初回バックアップ時は `upload_limit_value` で帯域制限を設定すると安定します。 |
+| `error.engine.gdrive_storage_full` | Google アカウントの保存容量不足 | Google ドライブのゴミ箱を空にするか、不要ファイル削除・容量プラン見直し・保持ポリシー（`retention`）の短縮を行います。 |
+| `error.engine.gdrive_item_limit` | フォルダ内アイテム数やドライブ全体のファイル数上限に到達 | 不要な古いスナップショットを `kura maintain --mode prune` で整理します。 |
+| `error.engine.gdrive_permission` | 対象フォルダへのアクセス権限不足（共有ドライブ権限変更やスコープ不足） | 対象フォルダの権限と Google アカウントの認証スコープを確認します。 |
+| `error.engine.gdrive_not_found` | 指定した `repo_subpath` や親フォルダが存在しない・削除された | Google ドライブ上のフォルダと `config.toml` の `repo_subpath` を確認します。 |
+| `error.engine.gdrive_bad_request` | リクエスト形式不正または無効なパラメータ | `rclone_remote`・`repo_subpath` に不正な文字がないか確認し、`rclone` を最新版へ更新します。 |
+| `error.engine.rate_limited` | 短時間の API リクエスト超過（HTTP 429 / 403 rateLimitExceeded） | Kura が指数バックオフ＋ジッターで自動リトライします。頻発する場合は [保存先ガイド](/guides/destinations) に従い **独自 Google Cloud OAuth クライアント ID** を設定してください。 |
+| `error.engine.circuit_open` | 同一リポジトリ URI で 3 回連続失敗し、サーキットブレーカーが 60 秒間遮断中 | 根本原因（認証・ネットワーク・クォータ）を解消し、60 秒以上待ってから再試行してください。 |
+
+---
+
+## 4. PQ-TLS 未対応の `rclone` 警告
+
+### 症状
+
+`kura check-env` で `pq-tls=false` と表示される、または GUI で耐量子 TLS 未対応の警告が出る。
+
+### 原因
+
+以下のいずれかに該当しています。
+
+1. `rclone` が **Go 1.24 未満** でビルドされている（Linux ディストリビューション標準パッケージに多い）。
+2. 環境変数 `GODEBUG` に `tls13=0`、`tlsmlkem=0`、`tlssecpmlkem=0` のいずれかが指定されている。
+
+### 対処手順
+
+<Tabs>
+  <Tab title="Linux / macOS">
+    公式インストーラまたは `rclone selfupdate` で Go 1.24+ ビルドの最新版へ更新します。
+
+    ```bash
+    # 公式インストーラで更新
+    curl https://rclone.org/install.sh | sudo bash
+
+    # すでに公式版を使用している場合
+    sudo rclone selfupdate
+    ```
+
+    `GODEBUG` に無効化フラグが入っていないことも確認します。
+
+    ```bash
+    echo "$GODEBUG"
+    kura check-env
+    ```
+
+    出力に `pq-tls=true` が表示されれば解消です。
+  </Tab>
+  <Tab title="Windows">
+    PowerShell で公式バイナリを更新します（`winget` や `scoop` 経由、または公式版 `rclone selfupdate`）。
+
+    ```powershell
+    # winget を使う場合
+    winget upgrade Rclone.Rclone
+
+    # 更新確認
+    kura check-env
+    ```
+
+    環境変数 `GODEBUG` に `tls13=0` / `tlsmlkem=0` / `tlssecpmlkem=0` が設定されている場合は削除してください。
+  </Tab>
+</Tabs>
+
+---
+
+## 5. Linux Wayland でウィンドウが真っ白になる
+
+### 症状
+
+Linux の Wayland 環境（特に NVIDIA GPU や一部 Intel/AMD ドライバ構成）で `kura` GUI を起動すると、ウィンドウの中身が真っ白のまま描画されない。
+
+### 原因と対処
+
+WebKitGTK 6.0 の DMA-BUF ハードウェア合成と GPU ドライバの相性問題です。環境変数 `WEBKIT_DISABLE_DMABUF_RENDERER=1` を付けて起動してください。
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+毎回指定する手間を省く場合は、`~/.local/share/applications/kura.desktop` の `Exec=` 行を以下のように編集するか、ログインシェルのプロファイルへ追記します。
+
+```ini
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/local/bin/kura
+```
+
+<Callout type="note" title="CLI 実行には影響しません">
+  `kura run` や `kura maintain` などの CLI サブコマンドは WebKitGTK を一切初期化しないため、この設定は不要です。
+</Callout>
+
+---
+
+## 6. FUSE マウントエラー（`error.mount.not_supported`）
+
+### 症状
+
+GUI から「マウントして閲覧」を実行すると `error.mount.not_supported` またはマウント失敗になる。
+
+### OS 別の原因と対処
+
+<Tabs>
+  <Tab title="Linux">
+    `fusermount3` または `fusermount` が見つからない場合に発生します。ディストリビューションのパッケージマネージャで FUSE 3 を導入してください。
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt install fuse3
+
+    # Fedora
+    sudo dnf install fuse3
+
+    # Arch Linux
+    sudo pacman -S fuse3
+    ```
+
+    導入後、`kura check-env` で `fuse: available` になることを確認してください。
+  </Tab>
+  <Tab title="macOS">
+    macOS では `/Library/Filesystems/macfuse.fs`（macFUSE）または `/Library/Filesystems/fuse-t.fs`（FUSE-T）のいずれかが必要です。
+
+    - カーネル拡張（kext）を使いたくない場合は **FUSE-T** の導入を推奨します。
+    - 導入後、`kura check-env` で `fuse: available` になることを確認してください。
+  </Tab>
+  <Tab title="Windows">
+    Windows 環境では `restic mount`（FUSE マウント）は非対応です。代わりに GUI の **ファイルツリー閲覧・選択復元**（または `restic restore`）を使用してください。
+  </Tab>
+</Tabs>
+
+---
+
+## 7. その他の代表的なエラーコード
+
+| エラーコード | 原因 | 対処手順 |
+| --- | --- | --- |
+| `error.secret.not_found` | OS キーリングにリポジトリパスワードが見つからない | GUI のターゲット設定からパスワードを再登録します。Linux でヘッドレス実行している場合は、キーリングデーモン（`gnome-keyring-daemon` 等）がアンロックされているか確認してください。 |
+| `error.engine.repo_not_found` | 指定パス・サブパスに初期化済み restic リポジトリが存在しない | パス誤りを確認するか、GUI からリポジトリを初期化（または既存リポジトリ接続）します。 |
+| `error.target.restore_only` | `mode = "restore_only"` のターゲットに対してバックアップや `prune` を実行した | 書き込みを行いたい場合は `mode = "read_write"` へ変更します。 |
+| `error.retention.min_keep_guard` | 保持設定の合計が `min_keep_guard` 未満 | `keep_last` / `keep_daily` / `keep_weekly` / `keep_monthly` の合計が `min_keep_guard`（最小 1）以上になるよう調整します。 |
+| `error.update.blocked_active_job` / `error.update.blocked_active_mount` | バックアップ実行中または FUSE マウント中にアプリ更新を実行した | 実行中ジョブの完了・マウント解除後にアップデートを再実行します。 |
+| `error.update.signature_invalid` / `error.update.checksum_mismatch` | ダウンロードした更新パッケージの `ML-DSA-87` 署名または SHA-256 が不一致 | ネットワーク破損または改ざんの可能性があります。時間を置いて再試行し、繰り返す場合は公式リリースページを確認してください。 |
+
+---
+
+## 8. 匿名化診断 ZIP の生成方法
+
+不具合報告や詳細調査を行う際は、機密情報を自動リダクションした診断 ZIP バンドルを生成します。
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+- 出力先 `--out` には拡張子 `.zip` の絶対パスを指定してください（Kura の設定・データディレクトリ配下やシンボリックリンクは指定できません）。
+- すべてのファイルに対して `RedactSecrets`（パスワード・OAuth トークン・秘密鍵・Authorization ヘッダー等のマスキング）が無条件で適用されます。
+- `--anonymize-paths` を付けることで、ホームディレクトリ（`<HOME>`）・ホスト名（`<HOST>`）・ユーザー名（`<USER>`）も自動で匿名化されます。
+
+ZIP 内の構成とリダクション対象の詳細については [セキュリティモデルと耐量子対応](/architecture/security) を参照してください。

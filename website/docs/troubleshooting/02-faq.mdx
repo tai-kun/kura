@@ -1,0 +1,100 @@
+---
+title: よくある質問（FAQ）
+description: Kura の復元互換性、パスワード紛失、ローカル単体利用、対応 OS、既存 restic リポジトリ接続、複数 Google アカウント、.git の扱い、スリープ時の挙動、rclone 経由設計に関する FAQ です。
+icon: help-circle
+sidebar:
+  label: よくある質問（FAQ）
+  order: 2
+---
+
+Kura の運用・設計・災害復旧に関してよく寄せられる質問をまとめています。
+
+## 復元・パスワード・データ安全性
+
+<Accordion>
+  <AccordionItem title="Kura が使えなくなった場合、Kura なしでバックアップを復元できますか？">
+    はい、**完全に復元できます**。Kura は独自フォーマットやベンダーロックインを一切採用しておらず、標準の `restic` リポジトリ（Google ドライブの場合は `rclone` バックエンド経由の標準 `restic` リポジトリ）を作成します。
+
+    リポジトリパスワードさえ手元にあれば、どの OS からでも `restic` と `rclone` だけで直接スナップショット一覧の取得や復元が可能です。詳しい手順は [災害復旧（DR）ガイド](/guides/disaster-recovery) を参照してください。
+  </AccordionItem>
+
+  <AccordionItem title="リポジトリパスワードを紛失してしまいました。復旧できますか？">
+    いいえ、**復旧できません**。Kura（および `restic`）はクライアント側で `AES-256-CTR + Poly1305-AES + scrypt` によるゼロ知識暗号化を行っており、パスワードのリセット機能やバックドアは存在しません。
+
+    別の PC でまだ Kura が動作している場合は、その OS のキーリング（macOS キーチェーン / GNOME Keyring / Windows 資格情報マネージャー）から `kura:profile:<profile-id>:<target-id>` のエントリを確認できる可能性があります。日頃からパスワードマネージャーや紙の控えで必ず保管してください。
+  </AccordionItem>
+
+  <AccordionItem title="既存の restic リポジトリに Kura を接続して使えますか？">
+    はい、接続できます。既存のローカル restic リポジトリや Google ドライブ上の restic リポジトリのパス（または `rclone_remote` + `repo_subpath`）を指定し、既存のリポジトリパスワードを登録することでそのまま引き継げます。
+
+    まずは読み取り・復元だけ確認したい場合は、ターゲットの `mode` を `"restore_only"` にして接続すると、誤ってスナップショットを書き込んだり `prune` したりするリスクを完全に排除できます。
+  </AccordionItem>
+</Accordion>
+
+## 対応環境・保存先・アカウント構成
+
+<Accordion>
+  <AccordionItem title="Google ドライブを使わず、ローカル外付けドライブ単体でも利用できますか？">
+    はい、問題なく利用できます。ローカルターゲット（`type = "local"`）のみのプロファイルを作成すれば、`rclone` が未インストールでも `kura check-env` は `healthy: true` となり、バックアップ・定期実行・復元・メンテナンスの全機能が動作します。
+  </AccordionItem>
+
+  <AccordionItem title="対応 OS と前提パッケージを教えてください。">
+    Linux・macOS・Windows の 3 プラットフォームに対応しています。
+
+    - **必須**: `restic`、および各 OS の標準スケジューラ（Linux: `systemd --user`、macOS: `launchd`、Windows: Task Scheduler）と OS キーリング
+    - **Google ドライブ利用時**: `rclone`（耐量子 TLS `X25519MLKEM768` 対応のため **Go 1.24 以上ビルド版** を推奨）
+    - **FUSE マウント閲覧機能を使う場合（任意）**: Linux は `fuse3`（`fusermount3` / `fusermount`）、macOS は `macFUSE` または `FUSE-T`（Windows は FUSE 非対応のため GUI のツリー選択復元を利用）
+
+    インストール手順は [インストールガイド](/getting-started/installation) を参照してください。
+  </AccordionItem>
+
+  <AccordionItem title="複数の Google アカウントを使い分けられますか？">
+    はい、使い分けられます。ターゲットごとに異なる `rclone_remote` 名（例: `kura-gdrive-personal`、`kura-gdrive-work`）を設定し、隔離された `rclone.conf` 内にそれぞれ別の Google アカウントを認証・登録できます。
+
+    Kura 専用の `rclone.conf` はユーザー既存のグローバル `rclone.conf` から完全に隔離されているため、他の用途の rclone リモートとも衝突しません。
+  </AccordionItem>
+
+  <AccordionItem title="なぜ restic で直接 Google ドライブに書かず、rclone を経由しているのですか？">
+    `restic` 本体には Google ドライブのネイティブバックエンドがなく、公式にも `rclone` 経由（`rclone:<remote>:<subpath>`）が標準構成とされています。さらに Kura では `rclone` を経由することで以下の実運用上のメリットを得ています。
+
+    1. **耐量子 TLS（PQ-TLS）**: Go 1.24+ でビルドされた `rclone` により、Google ドライブへの通信経路に `X25519MLKEM768` を適用できる。
+    2. **API レート制限へのきめ細かい最適化**: 独自 OAuth クライアント ID の有無に応じて `connections`・`chunk_size`・`tpslimit`・`pacer` を自動チューニングできる。
+    3. **設定の完全隔離**: `--config <ConfigDir>/rclone.conf` により、ユーザーの既存 rclone 環境を汚さずに OAuth トークンを独立管理できる。
+  </AccordionItem>
+</Accordion>
+
+## ファイル選択・スケジュール動作
+
+<Accordion>
+  <AccordionItem title=".git/ ディレクトリや .env ファイルはどのように扱われますか？">
+    デフォルト設定では開発者の事故を防ぐバランスになっています。
+
+    - **`include_git_dir = true`**: `.git/` ディレクトリはデフォルトで **バックアップに含まれます**（ローカルコミット履歴や stash、ブランチ情報を保護するため）。
+    - **`respect_gitignore = true`**: `node_modules/` やビルド成果物などは各プロジェクトの `.gitignore` に従って自動除外されます。
+    - **`include = ["**/.env", "**/.env.local"]`**: `.gitignore` に記載されがちな `.env` / `.env.local` はデフォルトで **強制包含** され、バックアップ漏れを防ぎます。
+
+    これらの設定はプロファイル・ターゲットごとに GUI または [config.toml](/reference/config-toml) から自由にカスタマイズできます。
+  </AccordionItem>
+
+  <AccordionItem title="PC がスリープ中や電源オフの間に予定時刻を過ぎた場合、どうなりますか？">
+    各 OS のスケジューラの補完機能により、**次回の復帰・起動後に自動でキャッチアップ実行** されます。
+
+    - **Linux（`systemd --user`）**: タイマーユニットに `Persistent=true` を設定しているため、逃したスケジュールを次回起動時に自動実行します。
+    - **macOS（`launchd`）**: `StartCalendarInterval` を使用しており、スリープ中に逃したジョブは復帰時に 1 回まとめて実行されます。
+    - **Windows（Task Scheduler）**: タスク XML に `StartWhenAvailable=true` を設定しているため、電源オン・復帰後に遅延実行されます（バッテリー駆動時でも `DisallowStartIfOnBatteries=false` により動作）。
+
+    なお、復帰直後に外付けドライブが未接続であればマウントガードにより安全にスキップ（終了コード `0`）されます。
+  </AccordionItem>
+
+  <AccordionItem title="Google ドライブの定期 prune / check が OS スケジューラに登録されないのはなぜですか？">
+    Google ドライブ上で `prune` や大規模な `check` を頻繁に自動実行すると、大量の API リクエスト・ダウンロード帯域を消費し、1 日あたりのクォータ超過やレート制限を引き起こしやすいためです。
+
+    そのため Kura は意図的に `type = "gdrive"` の `prune` / `check` を OS スケジューラの自動登録対象から除外しています。必要に応じて GUI のメンテナンス画面、または `kura maintain --profile <id> --target <id> --mode prune|check --trigger manual` で手動実行してください。
+  </AccordionItem>
+</Accordion>
+
+## 関連ドキュメント
+
+- [トラブルシューティング](/troubleshooting/common-issues) — 具体的なエラーコードと復旧手順
+- [CLI リファレンス](/reference/cli) — ヘッドレス実行・診断コマンド仕様
+- [セキュリティモデルと耐量子対応](/architecture/security) — 暗号化・PQ-TLS・署名検証の仕組み

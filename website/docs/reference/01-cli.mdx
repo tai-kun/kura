@@ -1,0 +1,268 @@
+---
+title: CLI リファレンス
+description: kura コマンドの全サブコマンド、フラグ、終了コード、標準出力・標準エラーの仕様、および systemd / cron 連携例を解説します。
+icon: terminal
+sidebar:
+  label: CLI リファレンス
+  order: 1
+---
+
+Kura は **単一バイナリ（GUI + CLI 統合）** として設計されています。引数を指定せずに `kura` を起動するとデスクトップ GUI（Wails v3）が立ち上がり、1 つ以上の引数を渡すと Wails・GTK4・Wayland・WebView を一切初期化しないヘッドレス CLI モードとして即座に動作します。
+
+そのため、OS スケジューラ（`systemd`・`launchd`・タスクスケジューラ）や SSH 越しのヘッドレス環境からでも軽量かつ安全に実行できます。
+
+## コマンド一覧
+
+| コマンド | 概要 | 主な用途 |
+| --- | --- | --- |
+| `kura`（引数なし） | デスクトップ GUI を起動 | 日常操作・設定・復元・差分比較 |
+| `kura run` | 指定プロファイル・ターゲットのバックアップを実行 | 手動実行・OS スケジューラからの定期実行 |
+| `kura maintain` | リポジトリの `prune`（整理）または `check`（整合性検証）を実行 | 定期メンテナンス・手動チェック |
+| `kura password-helper` | OS キーリングからリポジトリパスワードを標準出力へ返す | `restic --password-command` 内部連携 |
+| `kura diag` | 機密情報をリダクションした診断 ZIP バンドルを生成 | トラブルシューティング・バグ報告 |
+| `kura check-env` | `restic`・`rclone`（PQ-TLS 対応含む）・FUSE・スケジューラを検査 | 環境診断・インストール確認 |
+| `kura version` | バージョン・コミットハッシュ・ビルド日時を表示 | バージョン確認（`--version` / `-v` も同等） |
+| `kura help` | 使用法を標準エラー出力へ表示 | ヘルプ表示（`--help` / `-h` も同等） |
+
+## 終了コードの仕様
+
+すべての CLI サブコマンドは以下の終了コード規約に従います。
+
+| 終了コード | 意味 | 代表的なケース |
+| --- | --- | --- |
+| `0` | 正常終了、または安全なスキップ | バックアップ・メンテナンス成功、未マウント/プロセスロックによるスキップ、`check-env` で `healthy: true`、`version` / `help` 表示 |
+| `1` | 実行時エラー | 設定読み込み失敗、`restic` / `rclone` エラー、キーリング未登録、診断 ZIP 書き出し失敗、`check-env` で必須環境不足 |
+| `2` | 引数・入力バリデーションエラー | 未知のサブコマンド、不正なフラグ、必須フラグ欠落、不正なプロファイル ID・ターゲット ID・トリガー種別・冪等性キー・出力パス |
+
+<Callout type="note" title="スキップ時の終了コードが 0 である理由">
+  外付けドライブが未接続（`error.target.unmounted`）のときや、同一ターゲットで別プロセスが実行中（`error.process.locked`）のとき、`kura run` と `kura maintain` は異常終了ではなく **スキップ（`skipped`）** として記録し、**終了コード `0`** を返します。これにより、`systemd` タイマーや `cron` が「ドライブ未接続のたびに失敗アラートを乱発する」事態を防ぎます。スキップ理由のメッセージ自体は標準エラー出力（`stderr`）へ出力されます。
+</Callout>
+
+## 標準出力・標準エラー・ログの挙動
+
+- **標準出力（`stdout`）**: コマンドの正常結果（実行サマリ、JSON、バージョン文字列、`password-helper` の生パスワードバイト列など）のみを出力します。
+- **標準エラー出力（`stderr`）**: エラーメッセージ、スキップ理由、および `help` の使用法を出力します。エラーメッセージは `LC_ALL` → `LC_MESSAGES` → `LANG` の順で OS ロケールを判定して自動ローカライズされ、すべての出力に対して機密情報リダクション（`RedactSecrets`）が適用されます。
+- **構造化ログ（`kura.jsonl`）**: `password-helper` を除くすべての CLI 実行では、OS ごとの状態ディレクトリ配下の `kura.jsonl` に英語固定の JSONL ログ（パーミッション `0600`）が追記されます。ログの配置場所は [ファイル配置・ディレクトリ構成](/reference/file-layout) を参照してください。
+
+---
+
+## サブコマンド詳細
+
+### `kura run`
+
+指定したプロファイルとターゲットに対してバックアップを実行します。
+
+```bash
+kura run --profile <profile-id> --target <target-id> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### フラグ
+
+| フラグ | 必須 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `--profile <id>` | 必須 | — | 対象プロファイル ID（英数字開始、1〜64 文字、`[a-zA-Z0-9._-]`、`..` 不可） |
+| `--target <id>` | 必須 | — | 対象ターゲット ID（プロファイル ID と同一ルール） |
+| `--trigger <source>` | 任意 | `schedule` | 実行トリガー種別。`manual` または `schedule` を指定 |
+| `--idempotency-key <key>` | 任意 | `""` | 重複実行を防止する冪等性キー（最大 128 文字、英数字および `._:-` のみ） |
+
+#### 出力例
+
+成功時は標準出力に 1 行のサマリが出力されます。
+
+```text
+backup succeeded: snapshot=8f3a1c92 new=14 changed=3 bytes_added=4829184
+```
+
+<Callout type="tip" title="--idempotency-key の活用">
+  スクリプトや CI、外部オーケストレータからリトライ付きで `kura run` を呼び出す場合、`--idempotency-key` に一意な実行 ID（例: `nightly-2026-05-01`）を渡すと、Kura 内部の冪等性ガード（`IdempotencyGuard`）により同一キーでの二重実行が抑止されます。
+</Callout>
+
+---
+
+### `kura maintain`
+
+指定したリポジトリに対してメンテナンス（不要スナップショット整理・データ圧縮、または整合性検証）を実行します。
+
+```bash
+kura maintain --profile <profile-id> --target <target-id> --mode <prune|check> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### フラグ
+
+| フラグ | 必須 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `--profile <id>` | 必須 | — | 対象プロファイル ID |
+| `--target <id>` | 必須 | — | 対象ターゲット ID |
+| `--mode <mode>` | 必須 | — | 実行モード。`prune`（保持ポリシー適用 + 整理）または `check`（整合性検証） |
+| `--trigger <source>` | 任意 | `schedule` | 実行トリガー種別。`manual` または `schedule` |
+| `--idempotency-key <key>` | 任意 | `""` | 重複実行を防止する冪等性キー |
+
+#### 出力例
+
+```text
+maintain (prune) succeeded
+```
+
+<Callout type="note" title="Google ドライブターゲットのメンテナンス">
+  Google ドライブ向けターゲット（`type = "gdrive"`）はネットワーク帯域と API クォータ保護のため、OS スケジューラの自動登録対象から `prune` / `check` が除外されます。必要な場合は `kura maintain` または GUI から手動で実行してください。
+</Callout>
+
+---
+
+### `kura password-helper`
+
+OS キーリングからリポジトリパスワードを取得し、標準出力へ **改行なしの生バイト列** として出力します。Kura が `restic --password-command` 経由で自動呼び出しする内部コマンドです。
+
+```bash
+kura password-helper --key <keyring-key>
+```
+
+#### フラグ
+
+| フラグ | 必須 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `--key <keyring-key>` | 必須 | — | キーリングキー（形式: `kura:profile:<profile-id>:<target-id>`） |
+
+#### セキュリティ上の挙動
+
+- **ログ完全抑止**: `password-helper` 実行時は `kura.jsonl` への書き込みも標準エラーへの出力（フラグエラー含む）も一切行いません。
+- **設定ファイル照合**: 指定されたキーが `config.toml` に登録されたプロファイル・ターゲットに紐付くことを検証してから取得します。未登録のキーは終了コード `1` で拒否されます。
+- **セカンダリターゲットのフォールバック**: セカンダリターゲット専用キーにパスワードが見つからない場合、同一プロファイルのプライマリターゲットのキーリングキーへ自動フォールバックします。
+- **メモリ消去**: 出力後、`defer clear(secretBytes)` によりパスワードを保持したバイトスライスをゼロクリアしてから終了します。
+
+---
+
+### `kura diag`
+
+環境診断結果、設定ファイル、直近の実行履歴（最大 200 件）、構造化ログ（1 ファイル最大 10 MiB、合計最大 32 MiB）を 1 つの ZIP ファイルへエクスポートします。すべての内容に対して自動で機密情報リダクションが適用されます。
+
+```bash
+kura diag --out <path/to/bundle.zip> [--anonymize-paths]
+```
+
+#### フラグ
+
+| フラグ | 必須 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `--out <path>` | 必須 | — | 出力先の絶対パス（`~` 展開対応、拡張子 `.zip` 必須）。シンボリックリンクおよび Kura の設定・データディレクトリ配下は拒否されます |
+| `--anonymize-paths` | 任意 | `false` | ホームディレクトリを `<HOME>`、ホスト名を `<HOST>`、ユーザー名を `<USER>` へ置換して匿名化します |
+
+#### 実行例
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+```text
+diagnostic bundle written to /home/alice/Desktop/kura-diag.zip
+```
+
+---
+
+### `kura check-env`
+
+Kura の動作に必要な外部バイナリおよび OS 機能の状態を検査します。
+
+```bash
+kura check-env [--json]
+```
+
+#### フラグ
+
+| フラグ | 必須 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `--json` | 任意 | `false` | 結果を整形済み JSON 形式で標準出力へ出力します |
+
+#### 検査項目と判定基準
+
+- **restic**: バイナリの存在・実行可否・バージョン文字列
+- **rclone**: バイナリの存在・バージョン・ビルドに使われた Go バージョン・耐量子 TLS（`pq-tls`: Go 1.24 以上かつ `GODEBUG` で ML-KEM / TLS 1.3 が無効化されていないこと）
+- **fuse**: リポジトリマウント機能の可用性（Linux: `fusermount3` / `fusermount`、macOS: `macFUSE` / `FUSE-T`、Windows: 非対応）
+- **scheduler**: OS スケジューラ（`systemd --user` / `launchd` / Task Scheduler）の可用性
+
+`healthy` は **`restic` が利用可能 かつ OS スケジューラが利用可能** な場合に `true`（終了コード `0`）となります。`rclone` や `fuse` はローカル単体利用や非マウント復元では必須ではないため、未導入でも `healthy: true` になり得ます。
+
+#### テキスト出力例
+
+```text
+restic: available (restic 0.17.3 compiled with go1.24.1 on linux/amd64)
+rclone: available (v1.69.1, go=go1.24.1, pq-tls=true)
+fuse: available (fusermount3)
+scheduler: available (systemd-user)
+```
+
+---
+
+### `kura version` / `kura help`
+
+```bash
+kura version
+# kura 1.0.0 (commit=abc1234 built=2026-05-01T00:00:00Z)
+
+kura help
+```
+
+`version` は `--version` / `-v`、`help` は `--help` / `-h` でも呼び出せます。
+
+---
+
+## systemd / cron 連携例
+
+通常、定期実行の登録は Kura GUI の設定画面から自動同期されます（詳細は [スケジュールと保持ポリシー](/guides/scheduling-and-retention) を参照）。サーバー環境やカスタム運用で手動設定したい場合は、以下の構成を参考にしてください。
+
+<Tabs>
+  <Tab title="systemd ユーザータイマー（Linux）">
+    Kura 自身が生成するユニットと同じく `Persistent=true` を設定しておくと、スリープや電源オフ中に逃したバックアップを次回起動時に自動で補完できます。
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.service"
+    [Unit]
+    Description=Kura Backup (work / local)
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/bin/kura run --profile work --target local --trigger schedule
+    Nice=10
+    IOSchedulingClass=idle
+    ```
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.timer"
+    [Unit]
+    Description=Kura Backup Timer (work / local)
+
+    [Timer]
+    OnCalendar=hourly
+    Persistent=true
+    RandomizedDelaySec=180
+
+    [Install]
+    WantedBy=timers.target
+    ```
+
+    ユニットを作成後、以下で有効化します。
+
+    ```bash
+    systemctl --user daemon-reload
+    systemctl --user enable --now kura-backup-work-local.timer
+    ```
+  </Tab>
+  <Tab title="cron（Linux / macOS）">
+    `cron` 環境では `PATH` やキーリング用のセッション環境変数が最小限になる点に注意してください。絶対パスで `kura` を指定し、`--trigger schedule` を明示します。
+
+    ```cron title="crontab -e"
+    # 毎時 15 分にローカルバックアップを実行
+    15 * * * * /usr/local/bin/kura run --profile work --target local --trigger schedule
+
+    # 毎週日曜 03:00 に prune を実行
+    0 3 * * 0 /usr/local/bin/kura maintain --profile work --target local --mode prune --trigger schedule
+
+    # 毎月 1 日 04:00 に整合性チェックを実行
+    0 4 1 * * /usr/local/bin/kura maintain --profile work --target local --mode check --trigger schedule
+    ```
+  </Tab>
+</Tabs>
+
+## 関連ドキュメント
+
+- [設定ファイル `config.toml` リファレンス](/reference/config-toml) — `kura run` / `kura maintain` が参照する全設定項目
+- [ファイル配置・ディレクトリ構成](/reference/file-layout) — ログや OS スケジューラ設定ファイルの格納場所
+- [トラブルシューティング](/troubleshooting/common-issues) — 終了コード `1` やエラーコード発生時の対処手順

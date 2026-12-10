@@ -1,0 +1,317 @@
+---
+title: 設定ファイル config.toml リファレンス
+description: Kura の設定ファイル config.toml の全セクション、フィールド型、デフォルト値、バリデーション上限、および完全なサンプル設定を網羅します。
+icon: file-cog
+sidebar:
+  label: config.toml リファレンス
+  order: 2
+---
+
+Kura の設定は OS ごとの設定ディレクトリ配下に保存される単一の TOML ファイル **`config.toml`** で管理されます。設定ファイルの配置先は [ファイル配置・ディレクトリ構成](/reference/file-layout) を参照してください。
+
+<Callout type="warning" title="機密情報は config.toml に保存されません">
+  リポジトリの暗号化パスワードや Google ドライブの OAuth トークンは **`config.toml` に一切書き込まれません**。パスワードは OS キーリング、Google ドライブ認証情報は隔離された `rclone.conf` に保存されます。`config.toml` は安全にバージョン管理やバックアップに含められます。
+</Callout>
+
+## トップレベル
+
+| フィールド | 型 | 必須 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- | --- |
+| `version` | `int` | 必須 | `1` | スキーマバージョン。現在は `1` のみサポート |
+
+## `[general]`
+
+アプリケーション全体に関わる一般設定です。
+
+| フィールド | 型 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- |
+| `language` | `string` | `"auto"` | UI・エラー表示言語。`""`、`"auto"`、`"ja"`、`"ko"`、`"zh-TW"`、`"zh-CN"`、`"en"` のいずれか |
+| `last_synced_app_version` | `string` | `""` | OS スケジューラ同期済みバージョン。アプリ更新時の自動再同期判定に Kura が内部管理 |
+
+## `[updates]`
+
+自動アップデート確認の動作を制御します。詳細は [アップデート](/guides/updates) を参照してください。
+
+| フィールド | 型 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- |
+| `check_enabled` | `bool` | `true` | 起動時・定期的な更新チェックを有効にするか |
+| `check_interval_hours` | `int` | `24` | 更新チェック間隔（時間）。`0` 以上の整数 |
+| `skipped_version` | `string` | `""` | ユーザーがスキップしたバージョン文字列（例: `"1.2.0"`） |
+
+## `[binaries]`
+
+外部バイナリ `restic` と `rclone` の実行パスを指定します。
+
+| フィールド | 型 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- |
+| `restic_path` | `string` | `"restic"` | `"restic"`（`PATH` から解決）または絶対パス。最大 1024 文字、制御文字不可 |
+| `rclone_path` | `string` | `"rclone"` | `"rclone"`（`PATH` から解決）または絶対パス。最大 1024 文字、制御文字不可 |
+
+## `[notifications]`
+
+デスクトップ通知の送信条件を制御します。
+
+| フィールド | 型 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- |
+| `on_success` | `bool` | `false` | バックアップ・メンテナンス成功時に通知するか |
+| `on_warning` | `bool` | `true` | 未マウントによるスキップ等の警告時に通知するか |
+| `on_failure` | `bool` | `true` | エラーによる失敗時に通知するか |
+
+---
+
+## `[[profiles]]`
+
+バックアップ対象と保存先をまとめるプロファイル定義です。最大 **100 件**（`MaxProfiles = 100`）まで登録できます。
+
+| フィールド | 型 | 必須 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | 必須 | — | プロファイル識別子。`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可、全プロファイル間で一意 |
+| `name` | `string` | 必須 | — | 表示名。空文字不可、最大 120 文字（Unicode ルーン数） |
+| `enabled` | `bool` | 任意 | `true` | プロファイル全体の有効化フラグ |
+| `embed_config_in_repo` | `bool` | 任意 | `true` | 災害復旧向けにリポジトリへ設定スナップショットを埋め込むか |
+| `targets` | `array` | 必須 | — | 保存先ターゲットの配列。1 プロファイルあたり最大 **20 件**（`MaxTargetsPerProfile = 20`） |
+
+<Callout type="note" title="プライマリターゲットの不変条件">
+  各プロファイルには `primary = true` のターゲットが **ちょうど 1 つ** 必要です。また、プライマリターゲットは必ず `enabled = true` でなければならず、`inherit_selection` や `inherit_retention` を有効にすることはできません。
+</Callout>
+
+---
+
+## `[[profiles.targets]]`
+
+各プロファイル配下の保存先ターゲット定義です。
+
+| フィールド | 型 | 必須 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | 必須 | — | ターゲット識別子。`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可、プロファイル内で一意 |
+| `type` | `string` | 必須 | — | 保存先種別。`"local"` または `"gdrive"` |
+| `primary` | `bool` | 必須 | — | プライマリターゲットか（プロファイル内で 1 件のみ `true`） |
+| `mode` | `string` | 任意 | `"read_write"` | `"read_write"`（通常運用）または `"restore_only"`（復元専用・書き込み抑止） |
+| `enabled` | `bool` | 任意 | `true` | ターゲットの有効化フラグ |
+| `schedule` | `string` | 任意 | local: `"hourly"` / gdrive: `"daily"` | スケジュール式。空文字（手動のみ）または 1〜128 文字（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
+| `password_keyring_key` | `string` | 任意 | 自動導出 | キーリングキー。明示する場合は `kura:profile:<profile_id>:<target_id>` 形式に一致する必要あり |
+| `inherit_selection` | `bool` | 任意 | 非プライマリで省略時 `true` | プライマリターゲットの `selection` 設定を継承するか |
+| `inherit_retention` | `bool` | 任意 | 非プライマリで省略時 `true` | プライマリターゲットの `retention` 設定を継承するか |
+
+---
+
+## `[profiles.targets.options]`
+
+ターゲットの `type` に応じて指定する固有オプションです。各文字列値は最大 **1024 文字** です。
+
+### `type = "local"` の場合
+
+| フィールド | 型 | 必須 | 制約・説明 |
+| --- | --- | --- | --- |
+| `repo_path` | `string` | 必須 | ローカルの restic リポジトリ絶対パス（`~` 展開可）。`sftp:`・`rclone:`・`s3:`・`rest:`・`b2:`・`gs:`・`azure:`・`swift:`・`local:` などの URI スキームは禁止。`mount_point` 指定時はその配下にあること、かつ `selection.paths` と同一または配下でないこと（循環バックアップ防止） |
+| `mount_point` | `string` | 任意 | 外付けドライブのマウントポイント絶対パス。ルートディレクトリ（`/` 等）は指定不可 |
+| `marker_file` | `string` | 任意 | `mount_point` 配下の相対パス（`filepath.IsLocal` に適合）。存在確認により未マウント時のローカル誤書き込みを防止 |
+
+### `type = "gdrive"` の場合
+
+| フィールド | 型 | 必須 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- | --- |
+| `rclone_remote` | `string` | 必須 | `"kura-gdrive"` | 隔離 `rclone.conf` 内のリモート名。`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可 |
+| `repo_subpath` | `string` | 必須 | `"KuraBackups/<id>"` | Google ドライブ上のリポジトリ相対パス。先頭 `-`、`:`、`,`、`\`、および `.` / `..` セグメント不可 |
+| `custom_client_id_enabled` | `bool` | 任意 | `false` | 独自 Google Cloud OAuth クライアント ID を使用しているか。有効かつ `rclone.conf` に設定済みの場合、並列数・チャンクサイズ・TPS 制限が自動で高速プロファイルへ切り替わります |
+
+<Callout type="tip" title="独自 OAuth クライアント ID のチューニング差分">
+  `rclone.conf` に独自クライアント ID が設定されている場合、Kura は `connections=4, chunk_size=64M, tpslimit=8, burst=10, pacer_min_sleep=100ms, pacer_burst=50` を適用します。未設定（共有クライアント）時はレート制限回避のため `connections=2, chunk_size=32M, tpslimit=2, burst=2, pacer_min_sleep=500ms, pacer_burst=10` に抑えられます。
+</Callout>
+
+---
+
+## `[profiles.targets.selection]`
+
+バックアップ対象のディレクトリとフィルタリングルールを定義します。
+
+| フィールド | 型 | デフォルト | 制約・説明 |
+| --- | --- | --- | --- |
+| `paths` | `string[]` | `[]` | バックアップ対象ディレクトリの配列。最大 **200 件**、各要素最大 1024 文字、NUL バイト不可 |
+| `respect_gitignore` | `bool` | `true` | 各ディレクトリ配下の `.gitignore` を尊重するか |
+| `include_git_dir` | `bool` | `true` | `.git/` ディレクトリをバックアップに含めるか |
+| `use_global_gitignore` | `bool` | `false` | グローバル `.gitignore`（`core.excludesFile`）も適用するか |
+| `include` | `string[]` | `["**/.env", "**/.env.local"]` | `.gitignore` で除外されても強制的に含めるパターン。最大 **200 件**、各要素最大 512 文字 |
+| `exclude` | `string[]` | `["**/node_modules/", "**/*.tmp", "**/target/"]` | 追加で除外するパターン。最大 **500 件**、各要素最大 512 文字 |
+
+---
+
+## `[profiles.targets.retention]`
+
+`restic forget` に渡すスナップショット保持ポリシーです。
+
+| フィールド | 型 | デフォルト（local / gdrive） | 制約・説明 |
+| --- | --- | --- | --- |
+| `group_by` | `string` | `"tags"` | スナップショットのグループ化基準。`"none"` 単体、または `host`・`paths`・`tags` の重複なしカンマ区切り |
+| `keep_last` | `int` | `5` / `3` | 直近の保持世代数（`>= 0`） |
+| `keep_daily` | `int` | `14` / `7` | 日次の保持世代数（`>= 0`） |
+| `keep_weekly` | `int` | `8` / `4` | 週次の保持世代数（`>= 0`） |
+| `keep_monthly` | `int` | `12` / `6` | 月次の保持世代数（`>= 0`） |
+| `min_keep_guard` | `int` | `1` | 最低保持世代ガード（`>= 1`）。`keep_last + keep_daily + keep_weekly + keep_monthly >= min_keep_guard` を満たさない設定は保存・実行ともに拒否されます |
+
+---
+
+## `[profiles.targets.maintenance]`
+
+定期メンテナンス（`prune` / `check`）のスケジュールと検証範囲を定義します。
+
+| フィールド | 型 | デフォルト（local / gdrive） | 制約・説明 |
+| --- | --- | --- | --- |
+| `prune_schedule` | `string` | `"Sun *-*-* 03:00:00"` / `"Sun *-*-* 04:00:00"` | `prune` 実行スケジュール式（最大 128 文字） |
+| `check_schedule` | `string` | `"*-*-01 04:00:00"` / `"*-*-15 04:30:00"` | `check` 実行スケジュール式（最大 128 文字） |
+| `check_read_data_subset` | `string` | `"10%"` / `"5%"` | `restic check --read-data-subset` に渡す検証範囲。空文字、`1%`〜`100%`（SQLite カーソルで `1/N`〜`N/N` を自動ローテーション）、分数 `n/m`（`1 <= n <= m`）、またはサイズ `[1-9][0-9]*[KMGTP]?` |
+
+---
+
+## `[profiles.targets.recovery]`
+
+異常終了からの自動復旧、リトライ、帯域制限を制御します。
+
+| フィールド | 型 | デフォルト（local / gdrive） | 制約・説明 |
+| --- | --- | --- | --- |
+| `auto_unlock_stale_minutes` | `int` | `30` | 古いロックの安全自動アンロック対象とする経過分数。`0`〜`10080`（最大 7 日） |
+| `retry_max_attempts` | `int` | `4` / `5` | 一時障害時の最大リトライ回数。`0`〜`100` |
+| `retry_initial_delay_sec` | `int` | `5` / `10` | 指数バックオフの初回待機秒数。`0`〜`3600` |
+| `upload_limit_kib` | `int` | `0` / `1220` | アップロード帯域上限（KiB/s）。`0` は無制限、上限 `10000000` |
+| `upload_limit_value` | `int` | 省略 / `10` | 人間可読な帯域制限値（`>= 0`）。`upload_limit_unit` と組み合わせて `upload_limit_kib` へ自動正規化 |
+| `upload_limit_unit` | `string` | 省略 / `"Mbps"` | 単位。`""`、`"kbps"`、`"Mbps"`、`"KiB"`、`"MiB"` のいずれか（例: `10 Mbps` → `1220 KiB/s`） |
+
+---
+
+## バリデーション上限一覧
+
+| 項目 | 上限 / 下限 |
+| --- | --- |
+| プロファイル数（`profiles`） | 最大 `100` |
+| 1 プロファイルあたりのターゲット数（`targets`） | 最大 `20` |
+| プロファイル名（`name`） | 1〜`120` ルーン |
+| ID 長（`profile.id`, `target.id`, `rclone_remote`） | 1〜`64` 文字 |
+| 選択パス数（`selection.paths`） | 最大 `200` 件（各 `<= 1024` 文字） |
+| 強制包含パターン数（`selection.include`） | 最大 `200` 件（各 `<= 512` 文字） |
+| 除外パターン数（`selection.exclude`） | 最大 `500` 件（各 `<= 512` 文字） |
+| リポジトリパスワード長（キーリング登録時） | 最小 `12` 文字、最大 `16384` 文字 |
+
+---
+
+## 完全なサンプル `config.toml`
+
+ローカル外付け SSD（プライマリ）と Google ドライブ（セカンダリ・ミラー）を組み合わせた実運用向けの構成例です。
+
+```toml title="config.toml"
+version = 1
+
+[general]
+language = "ja"
+
+[updates]
+check_enabled = true
+check_interval_hours = 24
+skipped_version = ""
+
+[binaries]
+restic_path = "restic"
+rclone_path = "rclone"
+
+[notifications]
+on_success = false
+on_warning = true
+on_failure = true
+
+[[profiles]]
+id = "workstation"
+name = "開発マシン一式"
+enabled = true
+embed_config_in_repo = true
+
+  [[profiles.targets]]
+  id = "external-ssd"
+  type = "local"
+  primary = true
+  mode = "read_write"
+  enabled = true
+  schedule = "hourly"
+
+    [profiles.targets.options]
+    repo_path = "/media/alice/BackupSSD/kura-repo"
+    mount_point = "/media/alice/BackupSSD"
+    marker_file = ".kura-drive-marker"
+
+    [profiles.targets.selection]
+    paths = [
+      "/home/alice/projects",
+      "/home/alice/Documents",
+    ]
+    respect_gitignore = true
+    include_git_dir = true
+    use_global_gitignore = false
+    include = [
+      "**/.env",
+      "**/.env.local",
+    ]
+    exclude = [
+      "**/node_modules/",
+      "**/*.tmp",
+      "**/target/",
+    ]
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 5
+    keep_daily = 14
+    keep_weekly = 8
+    keep_monthly = 12
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 03:00:00"
+    check_schedule = "*-*-01 04:00:00"
+    check_read_data_subset = "10%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 4
+    retry_initial_delay_sec = 5
+    upload_limit_kib = 0
+
+  [[profiles.targets]]
+  id = "gdrive-mirror"
+  type = "gdrive"
+  primary = false
+  mode = "read_write"
+  enabled = true
+  schedule = "daily"
+  inherit_selection = true
+  inherit_retention = false
+
+    [profiles.targets.options]
+    rclone_remote = "kura-gdrive"
+    repo_subpath = "KuraBackups/workstation"
+    custom_client_id_enabled = false
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 3
+    keep_daily = 7
+    keep_weekly = 4
+    keep_monthly = 6
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 04:00:00"
+    check_schedule = "*-*-15 04:30:00"
+    check_read_data_subset = "5%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 5
+    retry_initial_delay_sec = 10
+    upload_limit_kib = 1220
+    upload_limit_value = 10
+    upload_limit_unit = "Mbps"
+```
+
+## 関連ドキュメント
+
+- [CLI リファレンス](/reference/cli) — `config.toml` を参照して実行するコマンド仕様
+- [ファイル配置・ディレクトリ構成](/reference/file-layout) — OS ごとの `config.toml` 配置先
+- [アーキテクチャと信頼性設計](/architecture/design-and-invariants) — `Parse, don't validate` による境界検証と不変条件
