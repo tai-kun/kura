@@ -84,13 +84,13 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, nil)
 	}
 
-	repoLockKey := fmt.Sprintf("profile:%s", profileID)
+	repoLockKey := profileLockKey(profileID)
 	if !u.acquireInProcessTarget(repoLockKey) {
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, domain.NewCodedError(domain.ErrCodeProcessLocked, map[string]any{"lock_key": repoLockKey}))
 	}
 	defer u.releaseInProcessTarget(repoLockKey)
 
-	runCtx, untrack := u.trackRun(ctx, runID)
+	runCtx, untrack := u.trackRun(ctx, runID, profileID, targetID)
 	defer untrack()
 
 	if u.locker != nil {

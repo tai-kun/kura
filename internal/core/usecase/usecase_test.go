@@ -147,6 +147,7 @@ type mockEngine struct {
 	unlockCalled int
 	checkSubsets []string
 	forgetCalled int
+	onBackup     func(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error)
 }
 
 func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error {
@@ -157,9 +158,12 @@ func (e *mockEngine) Init(context.Context, port.RepoSpec, []string) error {
 	}
 	return nil
 }
-func (e *mockEngine) Backup(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
+func (e *mockEngine) Backup(ctx context.Context, spec port.RepoSpec, req domain.BackupRequest, onProgress func(domain.Progress)) (domain.BackupResult, error) {
 	idx := e.backupCalls
 	e.backupCalls++
+	if e.onBackup != nil {
+		return e.onBackup(ctx, spec, req, onProgress)
+	}
 	if idx < len(e.backupErrs) && e.backupErrs[idx] != nil {
 		return domain.BackupResult{}, e.backupErrs[idx]
 	}
@@ -1096,5 +1100,132 @@ func TestBackupUseCase_SerializesLocalBackupAndGDriveMirrorSyncWithinProfile(t *
 	localRec := <-done
 	if localRec.Status != domain.RunStatusSuccess {
 		t.Fatalf("expected local backup to succeed, got %s", localRec.Status)
+	}
+}
+
+func TestBackupUseCase_ReconcileDoesNotInterruptLiveProfileLockedLocalBackup(t *testing.T) {
+	// Arrange: a real local backup runs (acquiring profile:<id> lock) while an older orphan exists
+	dir := t.TempDir()
+	cfg := makeTestConfig(dir)
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	hist := &memHistoryStore{
+		runs: []domain.RunRecord{
+			{
+				ID:            "stale-orphan-before-backup",
+				ProfileID:     "work",
+				TargetID:      "local",
+				Operation:     domain.RunOpBackup,
+				TriggerSource: domain.TriggerManual,
+				Status:        domain.RunStatusRunning,
+				StartedAt:     now.Add(-2 * time.Hour),
+			},
+		},
+	}
+	started := make(chan struct{})
+	releaseBackup := make(chan struct{})
+	eng := &mockEngine{
+		onBackup: func(ctx context.Context, _ port.RepoSpec, _ domain.BackupRequest, _ func(domain.Progress)) (domain.BackupResult, error) {
+			close(started)
+			<-releaseBackup
+			return domain.BackupResult{
+				SnapshotID:      "snap-live-123",
+				FilesNew:        4,
+				FilesChanged:    2,
+				FilesUnmodified: 10,
+				BytesAdded:      4096,
+				BytesProcessed:  8192,
+			}, nil
+		},
+	}
+	locker := &keyedStubLocker{locked: make(map[string]bool)}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+		Locker:      locker,
+		RuntimeDir:  t.TempDir(),
+	})
+	uc.nowFn = func() time.Time { return now }
+
+	// Act: start local backup in background, then call ReconcileStaleRunningRuns while it is running
+	type result struct {
+		rec domain.RunRecord
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+		done <- result{rec: rec, err: err}
+	}()
+
+	<-started
+	if err := uc.ReconcileStaleRunningRuns(context.Background()); err != nil {
+		t.Fatalf("ReconcileStaleRunningRuns during live backup: %v", err)
+	}
+
+	// Assert: while live backup is running, its record must remain running, while older orphan is reconciled
+	hist.mu.Lock()
+	byID := make(map[string]domain.RunRecord, len(hist.runs))
+	for _, r := range hist.runs {
+		byID[r.ID] = r
+	}
+	hist.mu.Unlock()
+
+	if byID["stale-orphan-before-backup"].Status != domain.RunStatusFailed {
+		t.Fatalf("expected older orphan to be reconciled to failed, got %+v", byID["stale-orphan-before-backup"])
+	}
+	if byID["stale-orphan-before-backup"].ErrorCode != domain.ErrCodeBackupInterrupted {
+		t.Fatalf("expected older orphan ErrorCode=%s, got %q", domain.ErrCodeBackupInterrupted, byID["stale-orphan-before-backup"].ErrorCode)
+	}
+	foundLiveRunning := false
+	for id, r := range byID {
+		if id == "stale-orphan-before-backup" {
+			continue
+		}
+		if r.Status != domain.RunStatusRunning {
+			t.Fatalf("live in-progress backup %s was falsely marked %s (detail=%q)", id, r.Status, r.DetailLog)
+		}
+		foundLiveRunning = true
+	}
+	if !foundLiveRunning {
+		t.Fatalf("expected live backup running record in history, got %+v", byID)
+	}
+
+	close(releaseBackup)
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("RunBackup failed: %v", res.err)
+	}
+	if res.rec.Status != domain.RunStatusSuccess || res.rec.SnapshotID != "snap-live-123" {
+		t.Fatalf("expected live backup to complete as success, got %+v", res.rec)
+	}
+}
+
+func TestBackupUseCase_RunBackupRecoversPanicGracefully(t *testing.T) {
+	dir := t.TempDir()
+	cfg := makeTestConfig(dir)
+	hist := &memHistoryStore{}
+	eng := &mockEngine{
+		onBackup: func(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
+			panic("unexpected simulated crash")
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+	if err == nil {
+		t.Fatalf("expected error from recovered panic, got nil")
+	}
+	if rec.Status != domain.RunStatusFailed || rec.FinishedAt == nil {
+		t.Fatalf("expected panic to be recorded as failed with finishedAt, got %+v", rec)
+	}
+	if !strings.Contains(rec.DetailLog, "internal panic") {
+		t.Fatalf("expected panic detail in DetailLog, got %q", rec.DetailLog)
 	}
 }

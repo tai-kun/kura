@@ -593,5 +593,7 @@
   "update.installing": "インストールして再起動中...",
   "update.downloading": "ダウンロード中... {percent}%",
   "update.updating": "更新中...",
-  "update.open_release": "リリースページを開く"
+  "update.open_release": "リリースページを開く",
+  "error.backup.interrupted": "前回のバックアップ処理が完了前に中断されました（アプリ終了やスリープ等）。再度実行してください。",
+  "common.details": "詳細"
 }

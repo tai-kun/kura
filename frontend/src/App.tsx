@@ -46,6 +46,7 @@ import {
   ChevronRightIcon,
   DashboardIcon,
   DiagnosticsIcon,
+  GitHubIcon,
   GlobeIcon,
   KuraMarkIcon,
   LinkIcon,
@@ -1002,7 +1003,28 @@ function AppWorkspace() {
             </TabsTab>
           </TabsList>
         </div>
-        <div class="row-compact" style={{ "flex-shrink": 0 }}>
+        <div class="top-nav-utilities">
+          <Show when={displayVersion()}>
+            {(ver) => (
+              <span class="mono top-nav-version" data-testid="status-app-version">
+                {ver()}
+              </span>
+            )}
+          </Show>
+          <a
+            class="top-nav-icon-link"
+            href="https://github.com/tai-kun/kura"
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t("common.open_github")}
+            aria-label={t("common.open_github")}
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl("https://github.com/tai-kun/kura");
+            }}
+          >
+            <GitHubIcon size={16} />
+          </a>
           <SelectBox
             ariaLabel={t("theme.label")}
             title={t("theme.title", {
@@ -2815,26 +2837,6 @@ function AppWorkspace() {
               {t("updates.up_to_date")}
             </span>
           </Show>
-          <Show when={displayVersion()}>
-            {(ver) => (
-              <span class="mono status-version" data-testid="status-app-version">
-                {ver()}
-              </span>
-            )}
-          </Show>
-          <a
-            class="status-repo-link"
-            href="https://github.com/tai-kun/kura"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={t("common.open_github")}
-            onClick={(e) => {
-              e.preventDefault();
-              void openExternalUrl("https://github.com/tai-kun/kura");
-            }}
-          >
-            GitHub
-          </a>
           <NotificationCenterButton lang={store().lang} notifications={store().notifications} />
         </div>
       </footer>

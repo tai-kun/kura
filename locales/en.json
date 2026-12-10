@@ -593,5 +593,7 @@
   "update.installing": "Installing and restarting...",
   "update.downloading": "Downloading... {percent}%",
   "update.updating": "Updating...",
-  "update.open_release": "Open Release Page"
+  "update.open_release": "Open Release Page",
+  "error.backup.interrupted": "The previous backup run was interrupted before completion (e.g., app closed or system sleep). Please run it again.",
+  "common.details": "Details"
 }

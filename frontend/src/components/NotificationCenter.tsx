@@ -17,6 +17,7 @@ import {
   BellIcon,
   CheckCircleIcon,
   CheckIcon,
+  ChevronRightIcon,
   CopyIcon,
   InfoCircleIcon,
   XCircleIcon,
@@ -86,24 +87,27 @@ function NotificationDetailCollapsible(props: { detail: string; lang: Language }
   return (
     <div class="notif-detail-wrap">
       <Collapsible class="notif-detail-collapsible">
-        <div class="notif-detail-actions">
-          <CollapsibleTrigger class="notif-detail-toggle">
-            {(state) => (state.open ? t("common.hide_details") : t("common.show_details"))}
-          </CollapsibleTrigger>
-          <Button
-            type="button"
-            class="notif-detail-copy"
-            aria-label={t("common.copy_details")}
-            onClick={handleCopy}
-          >
-            <Show when={copied()} fallback={<CopyIcon size={12} />}>
-              <CheckIcon size={12} />
-            </Show>
-            <span>{copied() ? t("common.copied") : t("common.copy")}</span>
-          </Button>
-        </div>
+        <CollapsibleTrigger class="notif-detail-trigger">
+          <ChevronRightIcon size={14} class="notif-detail-chevron" />
+          <span>{t("common.details")}</span>
+        </CollapsibleTrigger>
         <CollapsiblePanel class="notif-detail-panel">
-          <pre class="notif-detail-pre">{props.detail}</pre>
+          <div class="notif-detail-box">
+            <pre class="notif-detail-pre">{props.detail}</pre>
+            <div class="notif-detail-footer">
+              <Button
+                type="button"
+                class="notif-detail-copy"
+                aria-label={t("common.copy_details")}
+                onClick={handleCopy}
+              >
+                <Show when={copied()} fallback={<CopyIcon size={13} />}>
+                  <CheckIcon size={13} />
+                </Show>
+                <span>{copied() ? t("common.copied") : t("common.copy")}</span>
+              </Button>
+            </div>
+          </div>
         </CollapsiblePanel>
       </Collapsible>
     </div>

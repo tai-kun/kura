@@ -18,6 +18,7 @@ const (
 	ErrCodeLockTooFresh        = "error.lock.too_fresh"
 	ErrCodeSecretNotFound      = "error.secret.not_found"
 	ErrCodeEngineFailed        = "error.engine.failed"
+	ErrCodeBackupInterrupted   = "error.backup.interrupted"
 	ErrCodeEngineTransient     = "error.engine.transient"
 	ErrCodeRateLimited         = "error.engine.rate_limited"
 	ErrCodeGDriveAuthFailed    = "error.engine.gdrive_auth_failed"

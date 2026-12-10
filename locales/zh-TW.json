@@ -593,5 +593,7 @@
   "update.installing": "正在安裝並重新啟動…",
   "update.downloading": "下載中… {percent}%",
   "update.updating": "更新中…",
-  "update.open_release": "開啟發行頁面"
+  "update.open_release": "開啟發行頁面",
+  "error.backup.interrupted": "先前的備份作業在完成前中斷（例如應用程式關閉或系統休眠）。請重新執行。",
+  "common.details": "詳細資訊"
 }

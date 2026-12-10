@@ -406,3 +406,74 @@ func TestSQLiteHistoryStore_DeleteRuns(t *testing.T) {
 		t.Fatalf("expected %d remaining bulk runs, got %d (err=%v)", totalBulk-deleteBulk, len(bulkRemaining), err)
 	}
 }
+
+func TestSQLiteHistoryStore_MarkRunInterruptedIfRunningIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewSQLiteHistoryStore(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteHistoryStore: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	runningRec := domain.RunRecord{
+		ID:            "run-atomic-1",
+		ProfileID:     "work",
+		TargetID:      "local",
+		Operation:     domain.RunOpBackup,
+		TriggerSource: domain.TriggerManual,
+		Status:        domain.RunStatusRunning,
+		StartedAt:     now,
+	}
+	if err := s.RecordRun(ctx, runningRec); err != nil {
+		t.Fatalf("RecordRun running: %v", err)
+	}
+
+	// Simulate concurrent completion before reconciliation writes.
+	doneAt := now.Add(5 * time.Second)
+	completedRec := runningRec
+	completedRec.Status = domain.RunStatusSuccess
+	completedRec.FinishedAt = &doneAt
+	completedRec.SnapshotID = "snap-ok"
+	if err := s.RecordRun(ctx, completedRec); err != nil {
+		t.Fatalf("RecordRun completed: %v", err)
+	}
+
+	reconcileRec := runningRec
+	reconcileRec.Status = domain.RunStatusFailed
+	reconcileRec.FinishedAt = &doneAt
+	reconcileRec.ErrorCode = domain.ErrCodeBackupInterrupted
+	reconcileRec.DetailLog = "interrupted: test"
+
+	updated, err := s.MarkRunInterruptedIfRunning(ctx, reconcileRec)
+	if err != nil {
+		t.Fatalf("MarkRunInterruptedIfRunning on completed: %v", err)
+	}
+	if updated {
+		t.Fatalf("expected atomic CAS not to overwrite completed run")
+	}
+
+	runs, err := s.QueryRuns(ctx, domain.RunFilter{Limit: 10})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("QueryRuns: len=%d err=%v", len(runs), err)
+	}
+	if runs[0].Status != domain.RunStatusSuccess || runs[0].SnapshotID != "snap-ok" {
+		t.Fatalf("expected completed run preserved, got %+v", runs[0])
+	}
+
+	// Now verify a genuinely still-running record IS transitioned.
+	orphanRec := runningRec
+	orphanRec.ID = "run-atomic-orphan"
+	if err := s.RecordRun(ctx, orphanRec); err != nil {
+		t.Fatalf("RecordRun orphan: %v", err)
+	}
+	orphanReconcile := orphanRec
+	orphanReconcile.Status = domain.RunStatusFailed
+	orphanReconcile.FinishedAt = &doneAt
+	orphanReconcile.ErrorCode = domain.ErrCodeBackupInterrupted
+	orphanReconcile.DetailLog = "interrupted: test"
+	updated, err = s.MarkRunInterruptedIfRunning(ctx, orphanReconcile)
+	if err != nil || !updated {
+		t.Fatalf("expected orphan running record transitioned, updated=%v err=%v", updated, err)
+	}
+}

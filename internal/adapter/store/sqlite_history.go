@@ -320,6 +320,57 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 	return err
 }
 
+// MarkRunInterruptedIfRunning atomically transitions a still-running record to its reconciled terminal state.
+// If the run already completed concurrently, it returns (false, nil) without overwriting the terminal record.
+func (s *SQLiteHistoryStore) MarkRunInterruptedIfRunning(ctx context.Context, rec domain.RunRecord) (bool, error) {
+	if err := domain.CheckRunRecordInvariants(rec); err != nil {
+		return false, err
+	}
+	if len(rec.DetailLog) > maxStoredDetailLogBytes {
+		rec.DetailLog = rec.DetailLog[:maxStoredDetailLogBytes]
+	}
+
+	var finishedAt sql.NullString
+	if rec.FinishedAt != nil {
+		finishedAt = sql.NullString{String: rec.FinishedAt.UTC().Format(sortableTimestampLayout), Valid: true}
+	}
+	var errParamsJSON sql.NullString
+	if len(rec.ErrorParams) > 0 {
+		raw, err := json.Marshal(rec.ErrorParams)
+		if err != nil {
+			return false, fmt.Errorf("marshal error params: %w", err)
+		}
+		errParamsJSON = sql.NullString{String: string(raw), Valid: true}
+	}
+
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE runs
+		SET status = ?,
+		    finished_at = ?,
+		    error_code = ?,
+		    error_params_json = ?,
+		    detail_log = ?
+		WHERE id = ? AND status = ?
+	`,
+		string(rec.Status),
+		finishedAt,
+		nullStr(rec.ErrorCode),
+		errParamsJSON,
+		nullStr(rec.DetailLog),
+		rec.ID,
+		string(domain.RunStatusRunning),
+	)
+	if err != nil {
+		return false, err
+	}
+	rows, _ := res.RowsAffected()
+	if rows > 0 {
+		s.invalidateRunCache()
+		return true, nil
+	}
+	return false, nil
+}
+
 // DeleteRuns removes run history records matching the given IDs in a single transaction.
 func (s *SQLiteHistoryStore) DeleteRuns(ctx context.Context, ids []string) (int, error) {
 	unique := make([]string, 0, len(ids))

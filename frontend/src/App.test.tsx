@@ -333,10 +333,14 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     const errToast = document.querySelector('[data-slot="toast"][data-type="error"]');
     expect(errToast?.textContent).toContain("アップデートの確認に失敗しました");
     fireEvent.click(screen.getByTestId("notification-center-trigger"));
-    fireEvent.click(screen.getByRole("button", { name: "詳細を表示" }));
-    expect(
-      screen.getByText("GET https://api.github.com/releases/latest: i/o timeout"),
-    ).toBeTruthy();
+    const detailTrigger = screen.getByRole("button", { name: "詳細" });
+    expect(detailTrigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(detailTrigger);
+    expect(detailTrigger.getAttribute("aria-expanded")).toBe("true");
+    const detailText = screen.getByText("GET https://api.github.com/releases/latest: i/o timeout");
+    expect(detailText).toBeTruthy();
+    const detailBox = detailText.closest(".notif-detail-box");
+    expect(detailBox?.querySelector(".notif-detail-footer button")).not.toBeNull();
   });
 
   it("highlights PQ-TLS not-ready status in error color with remediation help popover", async () => {
@@ -386,7 +390,12 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
       expect(screen.getByText("バックアップ: 待機中")).toBeTruthy();
       const versionEl = screen.getByTestId("status-app-version");
       expect(versionEl.textContent).toMatch(/^v/);
+      expect(versionEl.closest(".top-nav-utilities")).not.toBeNull();
       const repoLink = screen.getByRole("link", { name: /GitHub/i });
+      expect(repoLink.closest(".top-nav-utilities")).not.toBeNull();
+      expect(
+        versionEl.compareDocumentPosition(repoLink) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
       expect(repoLink.getAttribute("href")).toBe("https://github.com/tai-kun/kura");
       expect(repoLink.getAttribute("target")).toBe("_blank");
       expect(repoLink.getAttribute("rel")).toContain("noopener");
