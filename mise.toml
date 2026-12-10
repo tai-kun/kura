@@ -161,48 +161,30 @@ description = "Regenerate docs/images/*.png screenshots from the latest frontend
 depends = ["build:frontend"]
 run = "node scripts/update-screenshots.mjs"
 
+[tasks."docs:prepare"]
+description = "Install website dependencies and sync screenshots into website/public/images/"
+run = '''
+test -d website/node_modules || pnpm --dir website install --frozen-lockfile
+pnpm --dir website run sync-images
+'''
+
 [tasks.docs]
 description = "Build Blume documentation site into website/dist/ (matches GitHub Pages)"
+depends = ["docs:prepare"]
 run = '''
-mkdir -p website/public/images
-cp \
-  docs/images/dashboard.png \
-  docs/images/restore.png \
-  docs/images/profiles.png \
-  docs/images/diagnostics.png \
-  website/public/images/
-test -d website/node_modules || pnpm --dir website install --frozen-lockfile
 pnpm --dir website run build
 echo "Built Blume docs in website/dist/"
 '''
 
 [tasks."docs:dev"]
 description = "Start Blume documentation dev server"
-run = '''
-mkdir -p website/public/images
-cp \
-  docs/images/dashboard.png \
-  docs/images/restore.png \
-  docs/images/profiles.png \
-  docs/images/diagnostics.png \
-  website/public/images/
-test -d website/node_modules || pnpm --dir website install --frozen-lockfile
-pnpm --dir website run dev
-'''
+depends = ["docs:prepare"]
+run = "pnpm --dir website run dev"
 
 [tasks."docs:validate"]
-description = "Validate Blume documentation pages, links, and configuration"
-run = '''
-mkdir -p website/public/images
-cp \
-  docs/images/dashboard.png \
-  docs/images/restore.png \
-  docs/images/profiles.png \
-  docs/images/diagnostics.png \
-  website/public/images/
-test -d website/node_modules || pnpm --dir website install --frozen-lockfile
-pnpm --dir website run validate
-'''
+description = "Validate Blume documentation pages, links, and configuration (strict mode)"
+depends = ["docs:prepare"]
+run = "pnpm --dir website exec blume validate --strict"
 
 [tasks.clean]
 description = "Remove build artifacts, temporary directories, and caches"

@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -43,22 +43,22 @@ jobs:
           cache-dependency-path: website/pnpm-lock.yaml
       - name: Install documentation dependencies
         run: pnpm --dir website install --frozen-lockfile
+      - name: Audit documentation dependencies
+        run: pnpm --dir website audit --audit-level=moderate
       - name: Sync screenshots into website/public/images
-        run: |
-          mkdir -p website/public/images
-          cp \
-            docs/images/dashboard.png \
-            docs/images/restore.png \
-            docs/images/profiles.png \
-            docs/images/diagnostics.png \
-            website/public/images/
+        run: pnpm --dir website run sync-images
       - name: Validate documentation
-        run: pnpm --dir website run validate
+        run: pnpm --dir website exec blume validate --strict
       - name: Build documentation site
         run: pnpm --dir website run build
       - name: Verify built output
         run: |
+          rm -f website/dist/_headers website/dist/vercel.json
           test -f website/dist/index.html
+          test -f website/dist/404.html
+          test -f website/dist/sitemap.xml
+          test -f website/dist/robots.txt
+          test -f website/dist/icon.png
           test -f website/dist/images/dashboard.png
           test -f website/dist/images/restore.png
           test -f website/dist/images/profiles.png

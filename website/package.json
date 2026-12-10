@@ -4,9 +4,13 @@
   "type": "module",
   "packageManager": "pnpm@12.26.0",
   "scripts": {
+    "sync-images": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('public/images', { recursive: true }); for (const f of ['dashboard.png', 'restore.png', 'profiles.png', 'diagnostics.png']) fs.copyFileSync('../docs/images/' + f, 'public/images/' + f); })\"",
+    "predev": "pnpm run sync-images",
     "dev": "blume dev",
+    "prebuild": "pnpm run sync-images",
     "build": "blume build",
     "preview": "blume preview",
+    "prevalidate": "pnpm run sync-images",
     "validate": "blume validate",
     "check": "blume check",
     "doctor": "blume doctor"
