@@ -1,0 +1,111 @@
+---
+title: File & Directory Layout
+description: Exact Linux, macOS, and Windows paths for config.toml, isolated rclone.conf, SQLite history, JSONL logs, locks, FUSE mounts, and OS schedulers.
+icon: folder-tree
+sidebar:
+  label: File & Directory Layout
+  order: 3
+---
+
+Kura follows each operating system's standard directory conventions (XDG Base Directory on Linux, `~/Library` on macOS, and `%AppData%` / `%LocalAppData%` on Windows).
+
+In particular, Kura's `rclone.conf` is **completely isolated** from any existing global `~/.config/rclone/rclone.conf` and managed privately inside Kura's configuration directory.
+
+## Directory Layout by OS
+
+<Tabs>
+  <Tab title="Linux (XDG)">
+    Respects `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR` when set.
+
+    | Purpose | Path | Permissions / Notes |
+    | --- | --- | --- |
+    | Config directory (`ConfigDir`) | `~/.config/kura/` | `0700` (`$XDG_CONFIG_HOME/kura`) |
+    | Configuration file | `~/.config/kura/config.toml` | `0600`, updated via atomic rename |
+    | Isolated `rclone.conf` | `~/.config/kura/rclone.conf` | `0600`, Kura-dedicated OAuth credentials |
+    | Data directory (`DataDir`) | `~/.local/share/kura/` | `$XDG_DATA_HOME/kura` |
+    | Run history database | `~/.local/share/kura/history.db` | SQLite (WAL mode), also stores `check` cursors |
+    | Upgrade staging directory | `~/.local/share/kura/upgrades/` | Temporary staging for verified upgrades |
+    | State & log directory (`StateDir`) | `~/.local/state/kura/` | `0700` (`$XDG_STATE_HOME/kura`) |
+    | Structured JSONL log | `~/.local/state/kura/kura.jsonl` | `0600`, English JSONL (omitted for `password-helper`) |
+    | Diagnostic log directory | `~/.local/state/kura/logs/` | Additional log files |
+    | Runtime directory (`RuntimeDir`) | `$XDG_RUNTIME_DIR/kura/` | Falls back to `/tmp/kura-<uid>/` when unset |
+    | Process locks | `$XDG_RUNTIME_DIR/kura/locks/` | Per-target overlap prevention locks |
+    | FUSE mount points | `$XDG_RUNTIME_DIR/kura/mounts/` | Read-only `restic mount` directories |
+    | OS scheduler (`systemd --user`) | `~/.config/systemd/user/kura-*.{service,timer}` | `Persistent=true` catches up on missed runs |
+    | Timer timestamps | `~/.local/share/systemd/timers/` | Managed by `systemd` |
+  </Tab>
+  <Tab title="macOS (Library)">
+    | Purpose | Path | Permissions / Notes |
+    | --- | --- | --- |
+    | Config & data directory (`ConfigDir` / `DataDir`) | `~/Library/Application Support/kura/` | `0700` |
+    | Configuration file | `~/Library/Application Support/kura/config.toml` | `0600`, updated via atomic rename |
+    | Isolated `rclone.conf` | `~/Library/Application Support/kura/rclone.conf` | `0600`, Kura-dedicated OAuth credentials |
+    | Run history database | `~/Library/Application Support/kura/history.db` | SQLite (WAL mode) |
+    | Upgrade staging directory | `~/Library/Application Support/kura/upgrades/` | Temporary staging for verified upgrades |
+    | State & log directory (`StateDir`) | `~/Library/Logs/kura/` | `0700` |
+    | Structured JSONL log | `~/Library/Logs/kura/kura.jsonl` | `0600`, English JSONL |
+    | Diagnostic log directory | `~/Library/Logs/kura/logs/` | Additional log files |
+    | Runtime directory (`RuntimeDir`) | `~/Library/Caches/kura/runtime/` | Ephemeral runtime directory |
+    | Process locks | `~/Library/Caches/kura/runtime/locks/` | Per-target overlap prevention locks |
+    | FUSE mount points | `~/Library/Caches/kura/runtime/mounts/` | `macFUSE` / `FUSE-T` mount directories |
+    | OS scheduler (`launchd`) | `~/Library/LaunchAgents/app.kura.backup.*.plist` | `StartCalendarInterval` (falls back to 3600s `StartInterval` for unparsed custom expressions) |
+  </Tab>
+  <Tab title="Windows (AppData)">
+    | Purpose | Path | Notes |
+    | --- | --- | --- |
+    | Config directory (`ConfigDir`) | `%AppData%\kura\` | Fallback: `~\AppData\Roaming\kura` |
+    | Configuration file | `%AppData%\kura\config.toml` | Updated via atomic replacement |
+    | Isolated `rclone.conf` | `%AppData%\kura\rclone.conf` | Kura-dedicated OAuth credentials |
+    | Data directory (`DataDir`) | `%LocalAppData%\kura\` | Fallback: `~\AppData\Local\kura` |
+    | Run history database | `%LocalAppData%\kura\history.db` | SQLite (WAL mode) |
+    | Upgrade staging directory | `%LocalAppData%\kura\upgrades\` | Temporary staging for verified upgrades |
+    | State & log directory (`StateDir`) | `%LocalAppData%\kura\logs\` | Structured log directory |
+    | Structured JSONL log | `%LocalAppData%\kura\logs\kura.jsonl` | English JSONL |
+    | Diagnostic log directory | `%LocalAppData%\kura\logs\logs\` | Additional log files |
+    | Runtime directory (`RuntimeDir`) | `%LocalAppData%\kura\runtime\` | Runtime workspace |
+    | Process locks | `%LocalAppData%\kura\runtime\locks\` | Per-target overlap prevention locks |
+    | FUSE mount points | `%LocalAppData%\kura\runtime\mounts\` | Path defined only (FUSE unsupported on Windows) |
+    | OS scheduler (Task Scheduler) | `\Kura\<job-id>` | Registered via `schtasks.exe` XML (`StartWhenAvailable=true`, `MultipleInstancesPolicy=IgnoreNew`, `DisallowStartIfOnBatteries=false`) |
+  </Tab>
+</Tabs>
+
+## Role of Key Files
+
+### `config.toml` & Isolated `rclone.conf`
+
+- **`config.toml`**: Single source of truth for profiles, targets, filters, and retention policies. Written to a temp file and atomically renamed so crashes mid-save never corrupt settings.
+- **`rclone.conf`**: Passed to `rclone` via `RCLONE_CONFIG=<ConfigDir>/rclone.conf`, preventing interference with your personal `rclone` remotes.
+
+### `history.db` (SQLite WAL)
+
+- Persists backup and maintenance history (status, snapshot ID, new/changed file counts, added bytes, redacted error logs) with concurrent-safe WAL mode.
+- Stores rotating `check_read_data_subset` cursors (`1/10` → `2/10` → … → `10/10`) and the 24-hour update check cache.
+
+### `kura.jsonl` (Structured Log)
+
+- Records one JSON object per line via Go's `slog.NewJSONHandler` in **fixed English** for consistent diagnostics, automatically redacted when exported via `kura diag`.
+
+### `locks/` & `mounts/`
+
+- **`locks/`**: Holds per-target process locks so overlapping GUI and scheduled runs skip cleanly (`error.process.locked`, exit code `0`).
+- **`mounts/`**: Temporary mount directories for **Mount & Browse**, cleaned up automatically on unmount or application exit.
+
+<Callout type="warning" title="Diagnostic ZIP output restriction">
+  `kura diag --out <path.zip>` rejects destinations inside Kura's `ConfigDir` or `DataDir` to prevent self-referential reads and polluting configuration directories.
+</Callout>
+
+## OS Keyring Storage
+
+Repository passwords are never written to disk; they are stored in your OS native keyring under **`kura:profile:<profile-id>:<target-id>`**:
+
+| OS | Keyring Backend |
+| --- | --- |
+| Linux | Secret Service API (GNOME Keyring, KWallet, etc.) |
+| macOS | macOS Keychain |
+| Windows | Windows Credential Manager |
+
+## Related Documentation
+
+- [config.toml Reference](/reference/config-toml) — All configuration fields
+- [Security Model & Post-Quantum Readiness](/architecture/security) — Keyring injection, memory zeroing, and redaction
+- [Disaster Recovery & Migration](/guides/disaster-recovery) — Moving machines and recovering from scratch

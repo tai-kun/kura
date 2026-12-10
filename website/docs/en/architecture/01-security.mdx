@@ -1,0 +1,136 @@
+---
+title: Security Model & Post-Quantum Readiness
+description: Learn how Kura protects backups with AES-256 encryption, post-quantum TLS, OS keyring integration, ML-DSA-87 signatures, and redacted diagnostics.
+icon: shield-check
+sidebar:
+  label: Security Model & Post-Quantum Readiness
+  order: 1
+---
+
+Kura is built on the premise that **backups stored on local external drives and Google Drive should remain confidential and tamper-evident against third parties, cloud providers, and future quantum decryption attempts**.
+
+Defenses are layered across five boundaries: encryption at rest, encryption in transit, credential management, release verification, and diagnostic output.
+
+## 1. Encryption at Rest
+
+All backup data is encrypted client-side before leaving your machine using `restic`'s standard encrypted repository format:
+
+- **Data encryption**: `AES-256-CTR`
+- **Authenticated tamper detection**: `Poly1305-AES`
+- **Key derivation function (KDF)**: `scrypt`
+
+Even against a quantum computer running Grover's algorithm, `AES-256` maintains **128-bit post-quantum security**. Because only encrypted chunks and encrypted metadata are uploaded to Google Drive, neither the cloud provider nor an attacker with account access can decrypt file contents or filenames without the repository password.
+
+<Callout type="warning" title="Password strength and loss risk">
+  Kura enforces a minimum repository password length of **12 characters** (maximum `16384` characters). Because encryption is zero-knowledge, **no one—including the Kura developers—can recover your data if you lose the password**. Always store a copy in a password manager or on paper.
+</Callout>
+
+## 2. Encryption in Transit & Post-Quantum TLS (PQ-TLS)
+
+Transfers to Google Drive run through `rclone` over HTTPS. To defend against "Harvest Now, Decrypt Later" attacks, Kura automatically verifies at startup and during environment checks whether `rclone` has **hybrid post-quantum key exchange (`X25519MLKEM768`)** enabled.
+
+### Detection logic
+
+`kura check-env` (and the GUI environment health check) reports `pq-tls=true` only when both conditions hold:
+
+1. The Go version reported by `rclone version` is **Go 1.24 or later** (where `crypto/tls` enables `X25519MLKEM768` by default).
+2. The `GODEBUG` environment variable does not disable it via `tls13=0`, `tlsmlkem=0`, or `tlssecpmlkem=0` (evaluated with last-wins semantics).
+
+### Updating when PQ-TLS is reported unavailable
+
+If `rclone` from your OS package manager (such as `apt`) was built with an older Go toolchain, update to the official build using the installer or self-updater:
+
+```bash
+# Linux / macOS: install the latest official release
+curl https://rclone.org/install.sh | sudo bash
+
+# If you already use the official rclone binary
+sudo rclone selfupdate
+
+# Verify after updating (confirm pq-tls=true)
+kura check-env
+```
+
+## 3. OS Keyring Integration & `password-helper` Design
+
+Repository passwords are never written to `config.toml`. They are stored in the native OS keyring (Linux Secret Service API, macOS Keychain, or Windows Credential Manager) under the key `kura:profile:<profile-id>:<target-id>`.
+
+Passing passwords to `restic` via CLI arguments or environment variables (`RESTIC_PASSWORD`) risks exposure through `/proc/<pid>/cmdline`, `/proc/<pid>/environ`, crash dumps, or debug logs. To avoid this, Kura always passes `--password-command` invoking its own `kura password-helper` subcommand.
+
+```mermaid
+flowchart LR
+  Kura["Kura (GUI / CLI)"] -->|"--password-command"| Restic["restic process"]
+  Restic -->|"invokes via pipe"| Helper["kura password-helper --key ..."]
+  Helper -->|"1. allowlist check"| Config["config.toml"]
+  Helper -->|"2. fetch secret"| Keyring["OS Keyring"]
+  Helper -->|"3. write raw bytes to stdout + clear(secretBytes)"| Restic
+```
+
+### `password-helper` hardening
+
+- **No argument or environment exposure**: Passwords travel solely over the anonymous `stdout` pipe between child processes.
+- **Registered-key allowlist**: The helper validates the key format (`kura:profile:<profile-id>:<target-id>`, rejecting `..`) and permits lookup only for keys belonging to profiles and targets registered in `config.toml`.
+- **Zero logging and suppressed stderr**: When invoked as `password-helper`, Kura does not open `kura.jsonl` and discards all standard error output (`io.Discard`), including flag-parsing errors.
+- **Memory zeroing**: Immediately after copying the password to `[]byte` and writing it out, `defer clear(secretBytes)` overwrites the byte slice with zeros before process exit.
+
+## 4. UI Password Protection & 45-Second Clipboard Auto-Clear
+
+Repository passwords generated or displayed in the GUI have two additional safeguards:
+
+- **High-legibility monospace font**: Password fields render in `Atkinson Hyperlegible Mono` to distinguish lookalike characters (`0/O`, `1/l/I`).
+- **45-second clipboard auto-clear**: Copying a password via the GUI copy button automatically clears the clipboard after **45 seconds**, reducing accidental paste or clipboard-history retention.
+
+## 5. Post-Quantum Release Signing (ML-DSA-87 / FIPS 204) & SLSA
+
+Kura's built-in updater (and manual download verification) uses **NIST FIPS 204 post-quantum digital signatures (`ML-DSA-87`)** via Go's `crypto/mldsa` to prevent release tampering and downgrade attacks.
+
+### Verification flow (Fail-Closed)
+
+1. Fetch `SHA256SUMS` and its signature file `SHA256SUMS.mldsa87.sig` from the release.
+2. Parse the `kura-sig-v1` envelope in `SHA256SUMS.mldsa87.sig` and strictly validate its 4-line structure:
+   ```text
+   kura-sig-v1
+   algorithm: ML-DSA-87
+   context: kura-release:<version>:<repo>
+   signature: <base64-encoded-signature>
+   ```
+3. Verify that the `context` field (max 255 bytes) binds both the **target version and repository name**, preventing cross-repository replay and downgrade attacks using valid signatures from older releases or other repositories.
+4. Verify the `ML-DSA-87` signature over `SHA256SUMS` using the official public key embedded in the Kura binary.
+5. Verify that the downloaded archive's SHA-256 digest matches `SHA256SUMS`.
+
+If any signature or checksum is missing or mismatches, the updater immediately aborts (`error.update.signature_invalid` or `error.update.checksum_mismatch`). GitHub Releases also publish **GitHub Artifact Attestations (SLSA provenance)** for verifying build origin and reproducibility.
+
+## 6. Diagnostic ZIP Redaction & Path Anonymization
+
+`kura diag` (and **Export Diagnostic ZIP** in the GUI) writes a diagnostic archive through a `0600` temporary file followed by an atomic rename, containing:
+
+- `env_health.json` (environment health check results)
+- `config.toml` (configuration file)
+- `recent_runs.json` (up to the 200 most recent runs)
+- `logs/*.jsonl` (up to 10 MiB per file, 32 MiB total)
+
+### Unconditional redaction (`RedactSecrets`)
+
+Every file in the diagnostic ZIP and all CLI/GUI error outputs pass unconditionally through `domain.RedactSecrets`, replacing detected secrets with `[REDACTED]` (and PEM private keys with `[REDACTED PEM PRIVATE KEY]`):
+
+- **Private key blocks**: From `-----BEGIN ... PRIVATE KEY-----` through `-----END ... PRIVATE KEY-----`
+- **Credentials embedded in URLs**: Username and password segments in `scheme://user:pass@host`
+- **Sensitive HTTP headers**: `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Auth-Token`, and `Authorization: Bearer/Basic`
+- **Key-value secrets**: Values for `password`, `passphrase`, `secret`, `token`, `client_secret`, `access_token`, `refresh_token`, `api_key`, `private_key`, `credential`, `restic_password`, `aws_secret_access_key`, `rclone_config_pass`, and similar keys
+- **Known token formats**: Google OAuth access and refresh tokens, GitHub personal access tokens, AWS access key IDs, and JWTs
+
+### Optional path anonymization (`--anonymize-paths`)
+
+Enabling `--anonymize-paths` (or **Anonymize usernames and local paths** in the GUI) additionally replaces:
+
+| Target | Replacement | Notes |
+| --- | --- | --- |
+| Home directory path | `<HOME>` | Replaces both leading and embedded absolute paths |
+| OS hostname | `<HOST>` | Applied when 3 or more characters long to avoid false matches |
+| OS username | `<USER>` | Applied when 3 or more characters long to avoid false matches |
+
+## Related Documentation
+
+- [Architecture & Reliability Design](/architecture/design-and-invariants) — Invariants, fail-closed matrix, and lock rank hierarchy
+- [Updates](/guides/updates) — How to check and apply signed updates
+- [Troubleshooting](/troubleshooting/common-issues) — Using diagnostic ZIPs and resolving PQ-TLS warnings

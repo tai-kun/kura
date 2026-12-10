@@ -1,0 +1,301 @@
+---
+title: config.toml Reference
+description: Complete schema for Kura's config.toml including every section, field type, default value, validation limit, and a full sample config.
+icon: file-cog
+sidebar:
+  label: config.toml Reference
+  order: 2
+---
+
+Kura stores all non-secret configuration in a single **`config.toml`** file inside your OS configuration directory. See [File & Directory Layout](/reference/file-layout) for exact per-OS paths.
+
+<Callout type="warning" title="Secrets are never stored in config.toml">
+  Repository encryption passwords and Google Drive OAuth tokens are **never written to `config.toml`**. Passwords live in your native OS keyring, and Google Drive credentials live in Kura's isolated `rclone.conf`. You can safely back up or version-control `config.toml`.
+</Callout>
+
+## Top Level
+
+| Field | Type | Required | Default | Constraints & Description |
+| --- | --- | --- | --- | --- |
+| `version` | `int` | Yes | `1` | Schema version (currently `1` only) |
+
+## `[general]`
+
+| Field | Type | Default | Constraints & Description |
+| --- | --- | --- | --- |
+| `language` | `string` | `"auto"` | UI & error language: `""`, `"auto"`, `"ja"`, `"ko"`, `"zh-TW"`, `"zh-CN"`, or `"en"` |
+| `last_synced_app_version` | `string` | `""` | Managed internally by Kura to trigger `Scheduler.Sync` once after an app upgrade |
+
+## `[updates]`
+
+Controls automatic update checks (see [Updates & Self-Upgrade](/guides/updates)).
+
+| Field | Type | Default | Constraints & Description |
+| --- | --- | --- | --- |
+| `check_enabled` | `bool` | `true` | Enable asynchronous GUI startup update checks |
+| `check_interval_hours` | `int` | `24` | Cache TTL in hours (`>= 0`) |
+| `skipped_version` | `string` | `""` | Version string skipped by the user (e.g., `"1.2.0"`) |
+
+## `[binaries]`
+
+| Field | Type | Default | Constraints & Description |
+| --- | --- | --- | --- |
+| `restic_path` | `string` | `"restic"` | `"restic"` (resolved from `PATH`) or absolute path (max 1,024 chars, no control chars) |
+| `rclone_path` | `string` | `"rclone"` | `"rclone"` (resolved from `PATH`) or absolute path (max 1,024 chars, no control chars) |
+
+## `[notifications]`
+
+| Field | Type | Default | Constraints & Description |
+| --- | --- | --- | --- |
+| `on_success` | `bool` | `false` | Send OS notification when a backup or maintenance run succeeds |
+| `on_warning` | `bool` | `true` | Send OS notification on warnings (such as unmounted skips) |
+| `on_failure` | `bool` | `true` | Send OS notification on errors |
+
+---
+
+## `[[profiles]]`
+
+Defines backup profiles (up to **100 profiles**, `MaxProfiles = 100`).
+
+| Field | Type | Required | Default | Constraints & Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | Yes | — | Unique profile identifier: `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..` |
+| `name` | `string` | Yes | — | Display name: non-empty, max 120 Unicode runes |
+| `enabled` | `bool` | No | `true` | Enables or disables the entire profile |
+| `embed_config_in_repo` | `bool` | No | `true` | Embeds a secret-free profile TOML snapshot during writable backups (disabled on `restore_only` targets) |
+| `targets` | `array` | Yes | — | Destination targets (up to **20 per profile**, `MaxTargetsPerProfile = 20`) |
+
+<Callout type="note" title="Primary target invariants">
+  Every profile must have **exactly one** target with `primary = true`. The primary target must have `enabled = true` and cannot enable `inherit_selection` or `inherit_retention`.
+</Callout>
+
+---
+
+## `[[profiles.targets]]`
+
+| Field | Type | Required | Default | Constraints & Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | Yes | — | Unique target ID within the profile (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..`) |
+| `type` | `string` | Yes | — | Provider type: `"local"` or `"gdrive"` |
+| `primary` | `bool` | Yes | — | Whether this target is the primary destination (exactly one `true` per profile) |
+| `mode` | `string` | No | `"read_write"` | `"read_write"` or `"restore_only"` (blocks writes and scheduling) |
+| `enabled` | `bool` | No | `true` (`false` for optional `gdrive` mirror) | Enables or disables the target (standalone `gdrive` profiles default `true`; optional `gdrive` mirrors default `false`) |
+| `schedule` | `string` | No | local: `"hourly"` / gdrive: `"daily"` | Schedule expression: empty (manual only) or 1–128 chars (`^[a-zA-Z0-9*:,./ -]{1,128}$`) |
+| `password_keyring_key` | `string` | No | Derived | Must match `kura:profile:<profile_id>:<target_id>` if set explicitly |
+| `inherit_selection` | `bool` | No | `true` when omitted on non-primary | Inherit `selection` from the primary target |
+| `inherit_retention` | `bool` | No | `true` when omitted on non-primary | Inherit `retention` from the primary target |
+
+---
+
+## `[profiles.targets.options]`
+
+Provider-specific options (each string value max **1,024 chars**).
+
+### For `type = "local"`
+
+| Field | Type | Required | Constraints & Description |
+| --- | --- | --- | --- |
+| `repo_path` | `string` | Yes | Absolute local path (`~` expansion allowed). URI schemes (`sftp:`, `rclone:`, `s3:`, `rest:`, `b2:`, `gs:`, `azure:`, `swift:`, `local:`) are forbidden. Must reside inside `mount_point` if set, and cannot be the same as or inside any `selection.paths` entry. |
+| `mount_point` | `string` | No | Non-root absolute mount path for removable drives or NAS |
+| `marker_file` | `string` | No | Relative path within `mount_point` (`filepath.IsLocal`) verified before writing |
+
+### For `type = "gdrive"`
+
+| Field | Type | Required | Default | Constraints & Description |
+| --- | --- | --- | --- | --- |
+| `rclone_remote` | `string` | Yes | `"kura-gdrive"` | Section name inside Kura's isolated `rclone.conf` (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..`) |
+| `repo_subpath` | `string` | Yes | `"KuraBackups/<id>"` | Relative folder path in Google Drive (no leading `-`, no `:`, `,`, `\`, no `.` or `..` segments) |
+| `custom_client_id_enabled` | `bool` | No | `false` | Indicates a custom Google Cloud OAuth Client ID is configured; auto-enables high-throughput tuning when present in `rclone.conf` |
+
+<Callout type="tip" title="Custom OAuth Client ID tuning profile">
+  When `rclone.conf` contains a custom `client_id`, Kura sets `connections=4, chunk_size=64M, tpslimit=8, burst=10, pacer_min_sleep=100ms, pacer_burst=50`. Without one (shared client), Kura uses conservative limits (`connections=2, chunk_size=32M, tpslimit=2, burst=2, pacer_min_sleep=500ms, pacer_burst=10`) to avoid rate limits.
+</Callout>
+
+---
+
+## `[profiles.targets.selection]`
+
+| Field | Type | Default | Constraints & Description |
+| --- | --- | --- | --- |
+| `paths` | `string[]` | `[]` | Target directories (max **200**, each `<= 1,024` chars, no NUL bytes) |
+| `respect_gitignore` | `bool` | `true` | Recursively evaluate `.gitignore` files |
+| `include_git_dir` | `bool` | `true` | Include `.git/` directories in backups |
+| `use_global_gitignore` | `bool` | `false` | Apply user-global `.gitignore` (`~/.config/git/ignore`) |
+| `include` | `string[]` | `["**/.env", "**/.env.local"]` | Force-include patterns overriding excludes & `.gitignore` (max **200**, each `<= 512` chars) |
+| `exclude` | `string[]` | `["**/node_modules/", "**/*.tmp", "**/target/"]` | Glob exclusion patterns (max **500**, each `<= 512` chars) |
+
+---
+
+## `[profiles.targets.retention]`
+
+| Field | Type | Default (local & standalone gdrive / optional gdrive mirror) | Constraints & Description |
+| --- | --- | --- | --- |
+| `group_by` | `string` | `"tags"` | `"none"`, or deduplicated comma-separated combination of `host`, `paths`, `tags` |
+| `keep_last` | `int` | `5` / `3` | Latest snapshots to keep (`>= 0`) |
+| `keep_daily` | `int` | `14` / `7` | Daily snapshots to keep (`>= 0`) |
+| `keep_weekly` | `int` | `8` / `4` | Weekly snapshots to keep (`>= 0`) |
+| `keep_monthly` | `int` | `12` / `6` | Monthly snapshots to keep (`>= 0`) |
+| `min_keep_guard` | `int` | `1` | Minimum kept snapshots (`>= 1`); sum of `keep_*` must be `>= min_keep_guard` |
+
+---
+
+## `[profiles.targets.maintenance]`
+
+| Field | Type | Default (local / gdrive) | Constraints & Description |
+| --- | --- | --- | --- |
+| `prune_schedule` | `string` | `"Sun *-*-* 03:00:00"` / `"Sun *-*-* 04:00:00"` | Schedule expression for `prune` (max 128 chars) |
+| `check_schedule` | `string` | `"*-*-01 04:00:00"` / `"*-*-15 04:30:00"` | Schedule expression for `check` (max 128 chars) |
+| `check_read_data_subset` | `string` | `"10%"` / `"5%"` | Passed to `restic check --read-data-subset`: empty, `1%`–`100%` (auto-rotated `1/N`..`N/N` via SQLite cursor), fraction `n/m` (`1 <= n <= m`), or size `[1-9][0-9]*[KMGTP]?` |
+
+---
+
+## `[profiles.targets.recovery]`
+
+| Field | Type | Default (local / gdrive) | Constraints & Description |
+| --- | --- | --- | --- |
+| `auto_unlock_stale_minutes` | `int` | `30` | Minimum lock age in minutes before safe auto-unlock (`0`–`10080`, max 7 days) |
+| `retry_max_attempts` | `int` | `4` / `5` | Max retries for transient errors (`0`–`100`) |
+| `retry_initial_delay_sec` | `int` | `5` / `10` | Initial exponential backoff delay in seconds (`0`–`3600`) |
+| `upload_limit_kib` | `int` | `0` / `1220` | Upload cap in KiB/s (`0` = unlimited, max `10000000`) |
+| `upload_limit_value` | `int` | omitted / `10` | Human-readable speed limit (`>= 0`), normalized into `upload_limit_kib` with `upload_limit_unit` |
+| `upload_limit_unit` | `string` | omitted / `"Mbps"` | Unit: `""`, `"kbps"`, `"Mbps"`, `"KiB"`, or `"MiB"` (e.g., `10 Mbps` → `1220 KiB/s`) |
+
+---
+
+## Validation Limits Summary
+
+| Item | Limit |
+| --- | --- |
+| Profiles (`profiles`) | Max `100` |
+| Targets per profile (`targets`) | Max `20` |
+| Profile name (`name`) | `1`–`120` runes |
+| IDs (`profile.id`, `target.id`, `rclone_remote`) | `1`–`64` chars |
+| Source paths (`selection.paths`) | Max `200` (each `<= 1024` chars) |
+| Force-include patterns (`selection.include`) | Max `200` (each `<= 512` chars) |
+| Exclude patterns (`selection.exclude`) | Max `500` (each `<= 512` chars) |
+| Repository password length (keyring) | Min `12` chars, max `16384` chars |
+
+---
+
+## Complete Sample `config.toml`
+
+Production-ready example combining a primary external SSD with a daily Google Drive encrypted mirror:
+
+```toml title="config.toml"
+version = 1
+
+[general]
+language = "en"
+
+[updates]
+check_enabled = true
+check_interval_hours = 24
+skipped_version = ""
+
+[binaries]
+restic_path = "restic"
+rclone_path = "rclone"
+
+[notifications]
+on_success = false
+on_warning = true
+on_failure = true
+
+[[profiles]]
+id = "workstation"
+name = "Workstation Backup"
+enabled = true
+embed_config_in_repo = true
+
+  [[profiles.targets]]
+  id = "external-ssd"
+  type = "local"
+  primary = true
+  mode = "read_write"
+  enabled = true
+  schedule = "hourly"
+
+    [profiles.targets.options]
+    repo_path = "/media/alice/BackupSSD/kura-repo"
+    mount_point = "/media/alice/BackupSSD"
+    marker_file = ".kura-drive-marker"
+
+    [profiles.targets.selection]
+    paths = [
+      "/home/alice/projects",
+      "/home/alice/Documents",
+    ]
+    respect_gitignore = true
+    include_git_dir = true
+    use_global_gitignore = false
+    include = [
+      "**/.env",
+      "**/.env.local",
+    ]
+    exclude = [
+      "**/node_modules/",
+      "**/*.tmp",
+      "**/target/",
+    ]
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 5
+    keep_daily = 14
+    keep_weekly = 8
+    keep_monthly = 12
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 03:00:00"
+    check_schedule = "*-*-01 04:00:00"
+    check_read_data_subset = "10%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 4
+    retry_initial_delay_sec = 5
+    upload_limit_kib = 0
+
+  [[profiles.targets]]
+  id = "gdrive-mirror"
+  type = "gdrive"
+  primary = false
+  mode = "read_write"
+  enabled = true
+  schedule = "daily"
+  inherit_selection = true
+  inherit_retention = false
+
+    [profiles.targets.options]
+    rclone_remote = "kura-gdrive"
+    repo_subpath = "KuraBackups/workstation"
+    custom_client_id_enabled = false
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 3
+    keep_daily = 7
+    keep_weekly = 4
+    keep_monthly = 6
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 04:00:00"
+    check_schedule = "*-*-15 04:30:00"
+    check_read_data_subset = "5%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 5
+    retry_initial_delay_sec = 10
+    upload_limit_kib = 1220
+    upload_limit_value = 10
+    upload_limit_unit = "Mbps"
+```
+
+## Related Documentation
+
+- [CLI Reference](/reference/cli) — Commands executing against `config.toml`
+- [File & Directory Layout](/reference/file-layout) — Exact per-OS paths for `config.toml`
+- [Architecture & Reliability](/architecture/design-and-invariants) — `Parse, don't validate` boundary types and invariants

@@ -1,0 +1,198 @@
+---
+title: 常见问题排查
+description: 汇总外接硬盘未挂载、锁冲突、Google 云端硬盘 API 错误、后量子 TLS 升级、Linux Wayland 白屏、FUSE 挂载失败及生成匿名化诊断包的排查方案。
+icon: life-buoy
+sidebar:
+  label: 常见问题排查
+  order: 1
+---
+
+遇到异常时，建议先运行 `kura check-env` 检查外部依赖与系统环境状态，再对照报错的错误码查找下方对应的解决方案。
+
+## 1. 外接硬盘未挂载（`error.target.unmounted`）
+
+### 现象
+
+本地存储位置的备份状态显示为“跳过”，并记录错误码 `error.target.unmounted`（界面提示：`外接硬盘（{mount_point}）未连接，已跳过备份。`）。
+
+### 原因与排查
+
+这是 Kura 的挂载保护（Fail-Closed）检测到 `options.mount_point` 未挂载，或 `options.marker_file` 不存在，从而阻止向内置磁盘空目录误写数据。
+
+1. 确认外接硬盘已正确连接并被操作系统挂载。
+2. 检查挂载路径是否发生变化（例如系统自动挂载名变动或 Windows 盘符变化），并核对 `config.toml` 中的 `mount_point` 与 `repo_path`。
+3. 若配置了 `marker_file`，确认硬盘根目录（或指定相对路径）下依然存在该标记文件。
+
+<Callout type="note" title="未连接时跳过属于正常行为">
+  携笔记本外出等未连接外接硬盘的场景下，定时任务被跳过时 CLI 会返回退出码 `0`，不会损坏任何数据或配置。待下次重新接上硬盘后，备份会自动恢复正常。
+</Callout>
+
+## 2. 锁冲突与进程重复运行
+
+Kura 存在“本地进程并发锁”与“restic 仓库锁”两层保护，各自对应不同的错误码：
+
+| 错误码 | 原因 | 解决方法 |
+| --- | --- | --- |
+| `error.process.locked` | 同一存储位置正有另一个 `kura` 进程运行（如 GUI 手动触发与定时任务重叠） | 等待当前运行中的任务完成即可（自动跳过，退出码 `0`）。 |
+| `error.lock.active_same_host` | 当前主机上有另一 PID 的 `restic` 进程正在锁定仓库 | 等待正在执行的 `restic`（含手动终端操作）结束。 |
+| `error.lock.active_other_host` | 另一台主机（不同主机名）正锁定同一仓库 | 等待该主机完成备份；若确认该主机已异常中止且不再访问仓库，再手动执行 `restic unlock`。 |
+| `error.lock.too_fresh` | 锁属于本机已退出进程，但距今不足 `auto_unlock_stale_minutes`（默认 30 分钟），安全保护暂缓自动解锁 | 等待超过设定分钟数后，下次执行会自动安全解锁；若急需执行，确认无其他进程后可手动 `restic unlock`。 |
+| `error.engine.repo_locked` | 获取或释放仓库锁本身失败 | 检查网络连接、存储权限及上述锁状态。 |
+
+关于三条件安全自动解锁的详细规则，请参阅 [架构与可靠性设计](/architecture/design-and-invariants)。
+
+## 3. Google 云端硬盘 API 错误
+
+针对 Google 云端硬盘存储位置（`type = "gdrive"`），Kura 会解析 `rclone` 输出并归类为精确错误码：
+
+| 错误码 | 含义与原因 | 解决方法 |
+| --- | --- | --- |
+| `error.engine.gdrive_auth_failed` | OAuth 令牌过期、被撤销或凭据损坏 | 在 GUI 的存储位置设置中点击 **“重新授权”**（或执行 `rclone --config <ConfigDir>/rclone.conf config reconnect <remote>:`）。 |
+| `error.engine.gdrive_daily_limit` | 触及 Google 云端硬盘每日上传配额上限（通常为 750 GB/天） | 等待次日配额重置后重试；首次大容量上传建议通过 `upload_limit_value` 限速以保持稳定。 |
+| `error.engine.gdrive_storage_full` | Google 账号云端存储空间不足 | 清空 Google 云端硬盘回收站、清理冗余文件、升级存储套餐或适当缩减 `retention` 保留周期。 |
+| `error.engine.gdrive_item_limit` | 触及文件夹内项目数或网盘文件总数上限 | 对 **本地主要存储位置** 执行 `kura maintain --mode prune`，待下次镜像同步时将精简后的状态同步到云端。 |
+| `error.engine.gdrive_permission` | 对目标文件夹缺少访问权限（共享云端硬盘权限变更或授权范围不足） | 核对目标文件夹权限及 Google 账号的 OAuth 授权范围。 |
+| `error.engine.gdrive_not_found` | 指定的 `repo_subpath` 或父文件夹不存在或已被删除 | 检查 Google 云端硬盘中的实际目录与 `config.toml` 的 `repo_subpath`。 |
+| `error.engine.gdrive_bad_request` | 请求格式错误或包含非法参数 | 检查 `rclone_remote` 与 `repo_subpath` 是否含非法字符，并将 `rclone` 升级至最新版本。 |
+| `error.engine.rate_limited` | 短时间内 API 请求频率超限（HTTP 429 / 403 rateLimitExceeded） | Kura 会通过指数退避加抖动自动重试；若频繁触发，请按 [存储位置与云端联动](/guides/destinations) 配置 **自定义 Google Cloud OAuth 客户端 ID**。 |
+| `error.engine.circuit_open` | 同一仓库 URI 连续失败 3 次，熔断器已开启并冷却 60 秒 | 先修复根本原因（认证、网络或配额），等待 60 秒后再重试。 |
+
+## 4. `rclone` 不支持 PQ-TLS 警告
+
+### 现象
+
+运行 `kura check-env` 时显示 `pq-tls=false`，或在 GUI 中看到 `不支持后量子加密通信` 警告。
+
+### 原因
+
+通常由以下两种情况之一引起：
+
+1. 当前 `rclone` 由 **低于 Go 1.24** 的版本编译（Linux 发行版自带软件源中较常见）。
+2. 环境变量 `GODEBUG` 中设置了 `tls13=0`、`tlsmlkem=0` 或 `tlssecpmlkem=0`。
+
+### 解决方法
+
+<Tabs>
+  <Tab title="Linux / macOS">
+    使用官方安装脚本或 `rclone selfupdate` 更新至 Go 1.24+ 编译的最新版：
+
+    ```bash
+    # 使用官方脚本更新
+    curl https://rclone.org/install.sh | sudo bash
+
+    # 若已使用官方版本
+    sudo rclone selfupdate
+    ```
+
+    同时确认 `GODEBUG` 未包含禁用标志：
+
+    ```bash
+    echo "$GODEBUG"
+    kura check-env
+    ```
+
+    看到输出 `pq-tls=true` 即表示问题已解决。
+  </Tab>
+  <Tab title="Windows">
+    在 PowerShell 中通过 `winget`、`scoop` 或官方版 `rclone selfupdate` 更新：
+
+    ```powershell
+    # 使用 winget 升级
+    winget upgrade Rclone.Rclone
+
+    # 核验结果
+    kura check-env
+    ```
+
+    如环境变量 `GODEBUG` 中存在 `tls13=0`、`tlsmlkem=0` 或 `tlssecpmlkem=0`，请将其移除。
+  </Tab>
+</Tabs>
+
+## 5. Linux Wayland 环境下窗口全白
+
+### 现象
+
+在 Linux Wayland 桌面环境（尤其是 NVIDIA 显卡或部分 Intel/AMD 驱动组合）下启动 `kura` GUI 时，窗口内呈纯白且无法渲染内容。
+
+### 原因与解决
+
+这是 WebKitGTK 6.0 的 DMA-BUF 硬件合成与显卡驱动兼容性问题。请在启动时附加环境变量 `WEBKIT_DISABLE_DMABUF_RENDERER=1`：
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+若不想每次手动输入，可编辑 `~/.local/share/applications/kura.desktop` 的 `Exec=` 行，或将该变量写入登录 Shell 配置文件：
+
+```ini
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/local/bin/kura
+```
+
+<Callout type="note" title="不影响 CLI 模式">
+  `kura run`、`kura maintain` 等 CLI 子命令完全不初始化 WebKitGTK，因此无需设置此环境变量。
+</Callout>
+
+## 6. FUSE 挂载失败（`error.mount.not_supported`）
+
+### 现象
+
+在 GUI 点击 **“作为文件夹打开”** 时返回 `error.mount.not_supported` 或挂载失败。
+
+### 各平台原因与解决
+
+<Tabs>
+  <Tab title="Linux">
+    系统缺少 `fusermount3` 或 `fusermount`。请使用发行版包管理器安装 FUSE 3：
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt install fuse3
+
+    # Fedora
+    sudo dnf install fuse3
+
+    # Arch Linux
+    sudo pacman -S fuse3
+    ```
+
+    安装完成后运行 `kura check-env`，确认显示 `fuse: supported=true available=true (...)`。
+  </Tab>
+  <Tab title="macOS">
+    macOS 需要安装 `/Library/Filesystems/macfuse.fs`（macFUSE）或 `/Library/Filesystems/fuse-t.fs`（FUSE-T）之一：
+
+    - 若希望免去内核扩展（kext），推荐安装 **FUSE-T**。
+    - 安装后运行 `kura check-env`，确认显示 `fuse: supported=true available=true (...)`。
+  </Tab>
+  <Tab title="Windows">
+    Windows 平台不支持 `restic mount`（FUSE 挂载）。请直接使用 GUI 中的 **文件树浏览与选择恢复**（或终端 `restic restore`）。
+  </Tab>
+</Tabs>
+
+## 7. 其他常见错误码
+
+| 错误码 | 原因 | 解决方法 |
+| --- | --- | --- |
+| `error.secret.not_found` | 操作系统密钥环中未找到仓库密码 | 在 GUI 存储位置设置中重新录入密码；Linux 无头环境下请确认密钥环守护进程（如 `gnome-keyring-daemon`）已解锁。 |
+| `error.engine.repo_not_found` | 指定路径或云端子路径下不存在已初始化的 restic 仓库 | 核对路径拼写，或在 GUI 中初始化仓库 / 加载现有备份。 |
+| `error.backup.interrupted` | 备份中途被中断（强杀、休眠或断网等） | 确认网络与硬盘连接后重新运行，此前已上传的数据块会自动复用。 |
+| `error.profile.disabled` / `error.target.disabled` | 对已禁用（`enabled = false`）的配置或存储位置执行了操作 | 在 GUI 或 `config.toml` 中将其启用（`enabled = true`）。 |
+| `error.target.restore_only` | 对只读模式（`mode = "restore_only"`）的存储位置尝试执行备份或 `prune` | 如确需写入，请先切换为 `mode = "read_write"`。 |
+| `error.retention.min_keep_guard` | 保留世代数总和低于 `min_keep_guard` | 调整 `keep_last` / `keep_daily` / `keep_weekly` / `keep_monthly`，使其总和不少于 `min_keep_guard`（最小为 1）。 |
+| `error.update.blocked_active_job` | 备份或维护任务运行期间尝试更新应用 | 等待当前任务结束后再重试更新。 |
+| `error.update.blocked_active_mount` | 仍有已打开的 FUSE 挂载时尝试更新应用 | 点击状态栏 **“全部关闭”** 卸载所有历史文件夹后再更新。 |
+| `error.update.checksum_mismatch` | 下载的安装包 SHA-256 与 `SHA256SUMS` 不一致 | 可能是下载传输损坏，请稍后重试。 |
+| `error.update.signature_invalid` | `SHA256SUMS.mldsa87.sig` 的 `ML-DSA-87` 签名校验失败 | 存在篡改或发布不一致风险，系统已中止应用；请前往官方 Releases 页面核实。 |
+
+## 8. 生成匿名化诊断 ZIP 包
+
+提交 Issue 或深入排障时，建议生成已自动脱敏的诊断 ZIP 压缩包：
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+- `--out` 必须是以 `.zip` 结尾的绝对路径（禁止指向符号链接或 Kura 自身的配置/数据目录内部）。
+- 打包时会对全部文件无条件执行 `RedactSecrets`（自动遮蔽密码、OAuth 令牌、私钥与 Authorization 头等敏感信息）。
+- 附加 `--anonymize-paths` 后，还会自动将主目录替换为 `<HOME>`、主机名替换为 `<HOST>`、用户名替换为 `<USER>`。
+
+关于诊断包内部结构与脱敏规则详见 [安全模型与后量子加密](/architecture/security)；更多设计原理与使用疑问请参阅 [常见问题（FAQ）](/troubleshooting/faq)。

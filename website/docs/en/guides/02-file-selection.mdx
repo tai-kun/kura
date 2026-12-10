@@ -1,0 +1,92 @@
+---
+title: File Selection & Exclusions
+description: Master Kura's 3-tier precedence (include > exclude > recursive .gitignore), .git/ protection, circular backup prevention, and Dry-Run File Preview.
+icon: filter
+sidebar:
+  label: File Selection & Exclusions
+  order: 2
+---
+
+Rather than handing raw directory paths directly to `restic`, Kura's **built-in Go scanner (`internal/core/scanner`)** recursively walks your target directories, resolves all rules into an exact file list, and passes it to `restic backup --files-from-raw`.
+
+This design accurately reproduces nested `.gitignore` files (including `!` negation rules) and guarantees **100% parity** between **Dry-Run File Preview** in the GUI and actual backup execution.
+
+## 3-Tier Precedence Model
+
+When multiple rules match the same file or directory, higher-priority tiers always win:
+
+```mermaid
+flowchart TD
+  A["File or directory inside target folders"] --> B{"Tier 1: Matches Force-include\n(include)?"}
+  B -->|Yes| INC1["Included in backup\n(reason: include)"]
+  B -->|No| C{"Tier 2: Matches Exclusion\n(exclude)?"}
+  C -->|Yes| EXC1["Excluded\n(reason: exclude)"]
+  C -->|No| D{"Tier 3: Matches .gitignore\n(respect_gitignore = true)?"}
+  D -->|Yes| EXC2["Excluded\n(reason: gitignore)"]
+  D -->|No| INC2["Included in backup\n(reason: default)"]
+```
+
+| Tier | Rule Type | Default | Typical Use Case |
+| :--- | :--- | :--- | :--- |
+| **1 (Highest)** | **Force-include patterns (`include`)** | `**/.env`, `**/.env.local` | Critical local secrets or config files ignored by `.gitignore` |
+| **2** | **Exclusion patterns (`exclude`)** | `**/node_modules/`, `**/*.tmp`, `**/target/` | Dependencies, temp files, build artifacts, large ISO images |
+| **3** | **`.gitignore` rules (`respect_gitignore`)** | Enabled (`true`) | Per-directory `.gitignore` rules (including `!` negations) |
+| **4 (Default)** | **Remaining files** | All included | Every remaining file inside your configured target folders |
+
+<Callout type="tip" title="Why .env and .env.local are force-included by default">
+Most developer repositories list `.env` and `.env.local` in `.gitignore`, meaning they are never pushed to Git remotes. If a backup tool only followed `.gitignore`, those files would be lost when a laptop fails. Kura defaults `include` to `**/.env` and `**/.env.local` so untracked local environment files remain safely backed up.
+</Callout>
+
+## Input Format & Limits
+
+Under **Profiles → Target folders & exclusions**, enter one entry per line:
+
+- **Target folders (`paths`)**: Exact directory paths, one per line (`~` expansion supported). **Glob patterns (`*`, `**`) are not allowed here.** Blank lines and `#`-prefixed comments are ignored (max 200 entries, 1,024 chars each).
+- **Exclusion patterns (`exclude`)**: One glob pattern per line (`*` matches within a segment; `**` matches across nested folders; max 500 entries, 512 chars each). Click **Save as default** to apply your list as the default for new profiles.
+- **Force-include patterns (`include`)**: Located under **Advanced settings** (max 200 entries, 512 chars each).
+
+```text
+# Example exclusion patterns (lines starting with # are comments)
+**/node_modules/
+**/target/
+**/.venv/
+**/*.tmp
+**/*.iso
+```
+
+## Default Edge-Case Policies
+
+### Protecting `.git/` Directories (`include_git_dir = true`)
+
+Kura **includes `.git/` directories by default** so unpushed branches, local commit history, tags, and stashes are never lost. If you want to exclude `.git/` to save space, set `include_git_dir = false` under `[profiles.targets.selection]` in `config.toml` (see [config.toml Reference](/reference/config-toml)).
+
+### Global `.gitignore` (`use_global_gitignore = false`)
+
+User-global ignore files (`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`) are **ignored by default (`false`)** to prevent machine-specific settings from silently omitting files. Set `use_global_gitignore = true` in `config.toml` if you want them applied (requires `respect_gitignore = true`).
+
+### Symbolic Links
+
+Symbolic links are **preserved as symlinks** without following their targets, matching standard `restic` behavior. This avoids infinite directory loops and duplicate data expansion. Directory traversal is also capped at 256 levels deep.
+
+### Circular Backup Prevention
+
+A local destination's `repo_path` **cannot be the same as or inside any source folder** in `selection.paths`. Kura resolves symlinks and normalizes paths during validation and rejects any self-referential destination before saving.
+
+```text
+Rejected:
+  Target folder:    ~/Documents
+  Destination path: ~/Documents/kura-backup  (inside source folder)
+
+Allowed:
+  Target folder:    ~/Documents
+  Destination path: ~/Backups/kura/docs      (separate directory)
+```
+
+## Dry-Run File Preview
+
+After editing folders or exclusion rules, click **Dry-Run File Preview** before running a backup:
+
+- Runs the exact same Go core scanner used during real backups and displays:
+  - `Included: <N> (<bytes>) | Excluded: <N> | Skipped: <N>`
+- Unreadable files or missing paths appear under `Skipped`, making it easy to catch typos or permission issues early.
+- If unexpected build outputs or caches show up in the included total, refine your exclusion patterns and re-run the preview.

@@ -1,0 +1,197 @@
+---
+title: 安装指南
+description: 详解 Linux、macOS 与 Windows 平台前置工具安装、GitHub Releases 官方包下载、SHA256SUMS 与 ML-DSA-87 签名验证及源码构建方法。
+icon: download
+sidebar:
+  label: 安装指南
+  order: 2
+---
+
+Kura 以单二进制文件（同时包含桌面 GUI 与无头 CLI）的形式发布，并在运行时调用操作系统中安装的 **`restic`** 与 **`rclone`** 作为备份引擎。请先安装前置工具，再从 GitHub Releases 获取 Kura 主程序。
+
+## 1. 安装前置工具
+
+使用 Kura 必须安装 `restic`。如需启用 Google 云端硬盘镜像同步，请安装 `rclone`；如需通过文件管理器直接浏览历史记录（“作为文件夹打开”功能），请同时安装 FUSE（Linux：`fuse3`，macOS：`macFUSE` 或 `FUSE-T`）。
+
+<Tabs>
+  <Tab title="Linux（Debian / Ubuntu）">
+```bash
+sudo apt update
+sudo apt install -y restic fuse3
+```
+
+如需使用 Google 云端硬盘加密镜像，强烈建议安装**使用 Go 1.24 或更高版本构建的官方版 `rclone`**（发行版 `apt` 仓库中的版本可能由旧版 Go 构建，不支持后量子加密通信 PQ-TLS）。
+
+```bash
+# rclone 官方安装脚本（Go 1.24+ / 支持后量子混合 TLS）
+curl https://rclone.org/install.sh | sudo bash
+
+# 若已安装官方版，可直接执行自更新
+sudo rclone selfupdate
+```
+  </Tab>
+  <Tab title="macOS">
+使用 Homebrew 安装前置工具：
+
+```bash
+brew install restic rclone
+```
+
+如需在 Finder 中将历史记录作为文件夹打开（FUSE 挂载），请额外安装 `macFUSE` 或 `FUSE-T`：
+
+```bash
+# macFUSE 示例（可能需要在系统设置中允许内核扩展）
+brew install --cask macfuse
+```
+  </Tab>
+  <Tab title="Windows">
+使用 `winget` 安装 `restic` 与 `rclone`，完成后重启终端以刷新 `PATH`：
+
+```powershell
+winget install --id restic.restic -e
+winget install --id Rclone.Rclone -e
+```
+
+<Callout type="note" title="关于 Windows 上的 FUSE 挂载">
+在 Windows 环境下，历史记录的 FUSE 挂载功能会自动隐藏，请使用内置的文件树恢复功能（“恢复与比较”标签页）。备份、恢复、Google 云端硬盘同步与差异比较等所有核心功能在 Windows 上均可正常使用。
+</Callout>
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="检查后量子加密通信（PQ-TLS）支持状态">
+Kura 启动时会自动解析 `rclone version`，检查其是否由 Go 1.24 或更高版本构建（是否默认启用 `X25519MLKEM768` 后量子混合密钥交换）。安装完成后，请运行 `kura check-env` 或在 GUI 的 **记录与诊断 → 运行环境与诊断** 中确认显示 `已支持后量子加密通信`。
+</Callout>
+
+## 2. 从 GitHub Releases 获取与校验
+
+[GitHub Releases](https://github.com/tai-kun/kura/releases) 为各操作系统提供以下安装包：
+
+| 操作系统 | 分发包格式 | 说明 |
+| :--- | :--- | :--- |
+| **Linux** | `.deb` 安装包 / 独立 `.tar.gz` | `.deb` 包含 `.desktop` 桌面入口与应用图标 |
+| **macOS** | `.dmg`（`.app` 应用包） | 拖拽至 `Applications` 文件夹即可安装 |
+| **Windows** | 安装程序 `.exe` / 便携版 `.zip` | 安装版与便携版均支持自动更新 |
+
+### 校验和（SHA256SUMS）与后量子签名（ML-DSA-87）验证
+
+每个官方发布版本均附带以下验证文件：
+
+- `SHA256SUMS` — 所有分发归档的 SHA-256 哈希清单
+- `SHA256SUMS.mldsa87.sig` — 后量子数字签名算法 **ML-DSA-87（FIPS 204）** 生成的签名文件
+- GitHub Artifact Attestations — 构建来源（SLSA Provenance）证明
+
+<Steps>
+  <Step title="校验归档的 SHA-256 哈希值">
+    将 `SHA256SUMS` 放在已下载安装包所在的同一目录，执行校验确保哈希完全一致：
+
+    ```bash
+    # Linux
+    sha256sum -c --ignore-missing SHA256SUMS
+
+    # macOS
+    shasum -a 256 -c --ignore-missing SHA256SUMS
+    ```
+  </Step>
+  <Step title="验证 GitHub Artifact Attestations（推荐）">
+    如果已安装 GitHub CLI（`gh`），可验证下载的安装包或 `SHA256SUMS` 确实由官方仓库的发布工作流构建：
+
+    ```bash
+    gh attestation verify ./kura_*.deb --repo tai-kun/kura
+    ```
+  </Step>
+  <Step title="安装应用包">
+    验证通过后，按下方对应操作系统的步骤完成安装。使用 Kura 内置的自动更新功能时，程序会自动执行 `SHA256SUMS` 哈希校验以及内置公钥对 `SHA256SUMS.mldsa87.sig`（ML-DSA-87）的双重验证。详情请参阅 [更新与自动升级](/guides/updates)。
+  </Step>
+</Steps>
+
+### 各操作系统安装步骤
+
+<Tabs>
+  <Tab title="Linux（.deb / tar.gz）">
+```bash
+# .deb 安装包（推荐用于 Debian 13 / Ubuntu）
+sudo apt install ./kura_*.deb
+
+# 独立二进制文件
+tar -xzf kura_linux_amd64.tar.gz
+install -m 0755 kura ~/.local/bin/kura
+```
+  </Tab>
+  <Tab title="macOS（.dmg）">
+1. 打开下载的 `.dmg` 镜像文件。
+2. 将 `Kura.app` 拖拽到 `Applications` 文件夹。
+3. 如需在终端调用 CLI 子命令（如 `kura check-env`），请为 `Kura.app/Contents/MacOS/kura` 创建符号链接或将其加入 `PATH`。
+  </Tab>
+  <Tab title="Windows（.exe / .zip）">
+- **安装程序版**：运行下载的 `.exe` 文件，按向导提示完成安装。
+- **便携版**：将 `.zip` 解压到任意可写目录（例如 `C:\Users\<用户名>\Tools\kura\`），直接运行 `kura.exe`。
+  </Tab>
+</Tabs>
+
+## 3. 从源码构建
+
+如需体验开发版或构建专用二进制文件（例如面向无头服务器的纯 CLI 版本），可使用 `mise` 从源码构建。
+
+### 构建依赖（Linux：GTK4 + WebKitGTK 6.0）
+
+在 Debian 13（Trixie）或 Ubuntu 上构建包含 GUI 的二进制文件，需要安装 C 编译器以及 GTK4 / WebKitGTK 6.0 开发头文件：
+
+```bash
+sudo apt update
+sudo apt install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
+```
+
+### 使用 `mise` 构建
+
+仓库根目录的 `mise.toml` 已定义 Go 1.27.4、Node.js 24、pnpm 等工具链版本及构建任务：
+
+```bash
+git clone https://github.com/tai-kun/kura.git
+cd kura
+
+# 安装工具链与项目依赖
+mise install
+mise run setup
+
+# 检查系统构建与运行依赖（GTK4 / WebKitGTK 6.0 / restic / rclone）
+mise run doctor
+
+# 构建 GUI + CLI 单二进制文件（输出路径：dist/kura）
+mise run build
+```
+
+### 构建无头 CLI 专用二进制文件（`build:headless`）
+
+针对没有桌面环境的 Linux 服务器或容器，可构建完全不包含 GTK4 / WebKitGTK 与前端资源的纯 Go 二进制文件（`CGO_ENABLED=0`）：
+
+```bash
+mise run build:headless
+# 输出路径：dist/kura-headless
+```
+
+无头版本仅用于运行 `kura run`、`kura maintain`、`kura check-env`、`kura diag`、`kura password-helper` 等 CLI 子命令。详见 [CLI 参考](/reference/cli)。
+
+## 4. 验证安装与 Linux Wayland 注意事项
+
+安装完成后，在终端运行环境检查命令以确认所有外部依赖已被正确识别：
+
+```bash
+kura version
+kura check-env
+```
+
+不带参数直接运行 `kura` 即可启动桌面 GUI。
+
+<Callout type="warning" title="Linux Wayland 环境下窗口白屏的解决方法">
+在 Linux Wayland 环境中，部分显卡驱动与 WebKitGTK 6.0 的 DMA-BUF 合成器存在兼容性问题，可能导致应用窗口显示空白。遇到此情况时，请设置环境变量 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 后启动：
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+若不想每次手动输入，可将该环境变量写入桌面入口文件或 Shell 配置文件（如 `~/.profile`）。
+</Callout>
+
+## 下一步
+
+安装与环境检查通过后，请前往 [快速入门](/getting-started/quick-start)，通过首次设置向导完成您的第一份加密备份。

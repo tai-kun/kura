@@ -1,0 +1,67 @@
+---
+title: Kura 文档
+description: 基于 restic 与 rclone 构建的加密去重跨平台备份客户端 Kura 官方文档，全面涵盖桌面 GUI 与无头 CLI 安装配置及灾难恢复指南。
+---
+
+<div className="flex flex-wrap items-center gap-2 mb-4">
+  <Badge variant="accent" shape="pill">restic + rclone</Badge>
+  <Badge variant="success" shape="pill">本地优先</Badge>
+  <Badge variant="default" shape="pill">客户端加密</Badge>
+  <Badge variant="default" shape="pill">单二进制 GUI / CLI</Badge>
+</div>
+
+**Kura** 是一款基于 `restic` 与 `rclone` 构建的跨平台加密去重备份客户端。它以单个可执行二进制文件的形式，同时提供基于 Wails v3 的轻量级桌面 GUI，以及可直接由 systemd / cron 等调度器调用的无头 CLI。
+
+<Frame caption="Kura 首页界面 — 一览管理本地存储位置与 Google 云端硬盘加密镜像的状态、下次计划及一键备份">
+  <img src="/images/dashboard.png" alt="Kura 首页界面" width="2560" height="1640" />
+</Frame>
+
+<Callout type="tip" title="不依赖应用的灾难恢复">
+  Kura 原生采用标准 `restic` 仓库与 `rclone` 镜像架构。即使手头没有 Kura 客户端，只要保留导出的紧急恢复指南、加密密码以及标准的 `restic` / `rclone` 命令，即可随时完整恢复数据。
+</Callout>
+
+## 开始使用
+
+首次部署 Kura 时，建议按顺序阅读架构概述、完成安装并执行首次加密备份。
+
+<CardGroup cols={3}>
+  <Card title="概述与设计理念" icon="book-open" href="/getting-started/overview">
+    了解本地优先架构、云端加密镜像方案以及支持的操作系统平台。
+  </Card>
+  <Card title="安装指南" icon="download" href="/getting-started/installation">
+    准备前置依赖（restic / rclone / fuse3），并安装桌面 GUI 或无头 CLI。
+  </Card>
+  <Card title="快速入门" icon="rocket" href="/getting-started/quick-start">
+    通过首次设置向导创建备份配置，并完成第一份加密快照。
+  </Card>
+</CardGroup>
+
+## 核心功能与指南
+
+涵盖从日常自动备份、单文件筛选恢复到极端故障下的云端灾难恢复全流程。
+
+<CardGroup cols={2}>
+  <Card title="界面操作指南" icon="layout-dashboard" href="/guides/ui-overview">
+    首页、恢复与比较、备份设置、记录与诊断四大视图的功能详解与实用技巧。
+  </Card>
+  <Card title="灾难恢复（Disaster Recovery）" icon="shield-alert" href="/guides/disaster-recovery">
+    本地存储损坏时，从 Google 云端硬盘拉取加密仓库并安全恢复数据的完整步骤。
+  </Card>
+  <Card title="CLI 参考" icon="terminal" href="/reference/cli">
+    `kura run` / `maintain` / `check-env` / `diag` / `password-helper` 命令与参数规范。
+  </Card>
+  <Card title="安全设计" icon="lock" href="/architecture/security">
+    AES-256-CTR + Poly1305 加密、PQ-TLS 诊断、Fail-Closed 保护机制与 ML-DSA-87 签名验证。
+  </Card>
+</CardGroup>
+
+## 故障排除
+
+<CardGroup cols={2}>
+  <Card title="常见问题与解决方案" icon="wrench" href="/troubleshooting/common-issues">
+    锁文件残留、rclone PQ-TLS 警告、FUSE 挂载异常及 Google 云端硬盘同步故障排查。
+  </Card>
+  <Card title="常见问题解答（FAQ）" icon="circle-help" href="/troubleshooting/faq">
+    解答许可协议、加密密码管理、本地存储与云端镜像协同运作等常见疑问。
+  </Card>
+</CardGroup>

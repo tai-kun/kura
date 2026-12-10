@@ -1,0 +1,212 @@
+---
+title: 문제 해결
+description: 드라이브 미연결, 잠금 충돌, Google 드라이브 API 오류, PQ-TLS 지원 rclone 업데이트, Linux Wayland 화면, FUSE, 진단 ZIP 생성을 안내합니다.
+icon: life-buoy
+sidebar:
+  label: 문제 해결
+  order: 1
+---
+
+문제가 발생하면 먼저 `kura check-env`로 외부 바이너리와 OS 환경 상태를 확인하고, 표시된 오류 코드에 해당하는 항목을 참고하세요.
+
+## 1. 외장 드라이브 미연결(`error.target.unmounted`)
+
+### 증상
+
+로컬 타깃 백업이 「건너뜀」으로 처리되고 `error.target.unmounted`가 기록됩니다.
+
+### 원인과 해결 방법
+
+Kura 마운트 가드(Fail-Closed)가 `options.mount_point`가 마운트되지 않았거나 `options.marker_file`이 존재하지 않음을 감지해 로컬 디스크 빈 디렉터리에 잘못 기록되는 사고를 방지하고 있습니다.
+
+1. 외장 드라이브가 정상적으로 연결・마운트되어 있는지 확인합니다.
+2. 마운트 경로가 바뀌지 않았는지(OS 자동 마운트 이름 변경이나 드라이브 문자 변경) `config.toml`의 `mount_point`와 `repo_path`를 확인합니다.
+3. `marker_file`을 설정한 경우 드라이브 루트(또는 지정한 상대 경로)에 마커 파일이 남아 있는지 확인합니다.
+
+<Callout type="note" title="미연결 시 건너뜀은 정상 동작입니다">
+  노트북을 휴대해 이동 중인 경우 등 드라이브가 연결되지 않은 상태에서 정기 실행이 건너뛰어져도 CLI 종료 코드는 `0`을 반환하며 데이터나 설정에는 아무 영향이 없습니다. 다음에 드라이브를 연결하면 정상적으로 백업이 재개됩니다.
+</Callout>
+
+---
+
+## 2. 잠금 충돌・프로세스 중복 실행
+
+Kura에는 「로컬 중복 실행 잠금」과 「restic 저장소 잠금」 두 계층이 있으며 각각 오류 코드가 구분됩니다.
+
+| 오류 코드 | 원인 | 해결 방법 |
+| --- | --- | --- |
+| `error.process.locked` | 같은 타깃에서 다른 `kura` 프로세스가 실행 중(예: GUI 수동 실행과 정기 실행 중복) | 진행 중인 작업이 끝날 때까지 기다립니다(자동 건너뜀, 종료 코드 `0`). |
+| `error.lock.active_same_host` | 동일 호스트에서 다른 PID의 `restic` 프로세스가 저장소를 잠금 중 | 실행 중인 `restic`(수동 작업 포함)이 끝날 때까지 기다립니다. |
+| `error.lock.active_other_host` | 다른 PC(호스트명이 다른 머신)가 같은 저장소를 잠금 중 | 다른 호스트의 백업 완료를 기다립니다. 다른 호스트가 비정상 종료되어 남은 잠금이라면 해당 호스트가 중지되었음을 확실히 확인한 뒤 수동으로 `restic unlock`을 실행합니다. |
+| `error.lock.too_fresh` | 동일 호스트의 종료된 프로세스가 남긴 잠금이지만 `auto_unlock_stale_minutes`(기본 30분) 미만이라 안전 가드가 자동 해제를 보류 | 지정 분(기본 30분)이 지난 뒤 다음 실행 시 자동으로 안전 잠금 해제됩니다. 급한 경우 다른 프로세스가 없음을 확인하고 `restic unlock`을 실행합니다. |
+| `error.engine.repo_locked` | 저장소 잠금 획득・해제 자체에 실패 | 네트워크 연결과 스토리지 권한 및 위 잠금 상태를 확인합니다. |
+
+자동 잠금 해제 3조건 상세는 [아키텍처와 신뢰성 설계](/architecture/design-and-invariants)를 참고하세요.
+
+---
+
+## 3. Google 드라이브 API 오류 모음
+
+Google 드라이브 타깃(`type = "gdrive"`)에서는 `rclone` 출력을 분석해 구체적인 오류 코드로 분류합니다.
+
+| 오류 코드 | 의미・원인 | 해결 방법 |
+| --- | --- | --- |
+| `error.engine.gdrive_auth_failed` | OAuth 토큰 만료・취소 또는 인증 정보 손상 | GUI 저장 위치 설정에서 Google 드라이브를 **다시 인증**합니다(또는 `RCLONE_CONFIG=<ConfigDir>/rclone.conf rclone config reconnect <remote>:`). |
+| `error.engine.gdrive_daily_limit` | Google 드라이브 일일 업로드 한도(보통 750 GB/일) 또는 일일 API 한도 도달 | 24시간 후 할당량 초기화를 기다려 다시 실행합니다. 대용량 초기 백업 시 `upload_limit_value`로 속도 상한을 설정하면 안정적입니다. |
+| `error.engine.gdrive_storage_full` | Google 계정 저장 공간 부족 | Google 드라이브 휴지통을 비우거나 불필요한 파일 삭제・요금제 확장・보관 정책(`retention`) 단축을 진행합니다. |
+| `error.engine.gdrive_item_limit` | 폴더 내 항목 수 또는 드라이브 전체 파일 수 한도 도달 | **기본 로컬 타깃**에 `kura maintain --mode prune`을 실행해 오래된 스냅샷을 정리하고 다음 미러 동기화로 Google 드라이브에 반영합니다. |
+| `error.engine.gdrive_permission` | 대상 폴더 접근 권한 부족(공유 드라이브 권한 변경, 도메인 정책, 스코프 부족) | 대상 폴더 권한과 Google 계정 인증 스코프, Drive API 활성화 설정을 확인합니다. |
+| `error.engine.gdrive_not_found` | 지정한 `repo_subpath`나 상위 폴더가 없거나 삭제됨 | Google 드라이브 폴더와 `config.toml`의 `repo_subpath`를 확인합니다. |
+| `error.engine.gdrive_bad_request` | 잘못된 요청 형식 또는 유효하지 않은 파라미터 | `rclone_remote`・`repo_subpath`에 잘못된 문자가 없는지 확인하고 `rclone`을 최신 버전으로 업데이트합니다. |
+| `error.engine.rate_limited` | 단시간 API 요청 초과(HTTP 429 / 403 rateLimitExceeded) | Kura가 지수 백오프 + 지터로 자동 재시도합니다. 자주 발생하면 [저장 위치와 클라우드 연동](/guides/destinations)을 참고해 **사용자 지정 Google Cloud OAuth 클라이언트 ID**를 등록하세요. |
+| `error.engine.circuit_open` | 동일 저장소 URI에서 3회 연속 실패해 서킷 브레이커가 60초간 차단 중 | 근본 원인(인증・네트워크・할당량)을 해결한 뒤 60초 이상 기다렸다가 다시 시도하세요. |
+
+---
+
+## 4. PQ-TLS 미지원 `rclone` 경고
+
+### 증상
+
+`kura check-env`에서 `pq-tls=false`로 표시되거나 GUI에 양자 내성 암호화 통신 미지원 경고가 나타납니다.
+
+### 원인
+
+아래 두 가지 중 하나에 해당합니다.
+
+1. `rclone`이 **Go 1.24 미만**으로 빌드됨(Linux 배포판 기본 패키지에 흔함).
+2. 환경 변수 `GODEBUG`에 `tls13=0`, `tlsmlkem=0`, `tlssecpmlkem=0` 중 하나가 지정됨.
+
+### 해결 방법
+
+<Tabs>
+  <Tab title="Linux / macOS">
+    공식 설치 스크립트 또는 `rclone selfupdate`로 Go 1.24+ 빌드의 최신 버전으로 업데이트합니다.
+
+    ```bash
+    # 공식 설치 스크립트로 업데이트
+    curl https://rclone.org/install.sh | sudo bash
+
+    # 이미 공식 버전을 사용 중인 경우
+    sudo rclone selfupdate
+    ```
+
+    `GODEBUG`에 비활성화 플래그가 들어 있지 않은지도 확인합니다.
+
+    ```bash
+    echo "$GODEBUG"
+    kura check-env
+    ```
+
+    출력에 `pq-tls=true`가 표시되면 해결됩니다.
+  </Tab>
+  <Tab title="Windows">
+    PowerShell에서 공식 바이너리를 업데이트합니다(`winget`・`scoop` 또는 공식 버전 `rclone selfupdate`).
+
+    ```powershell
+    # winget 사용 시
+    winget upgrade Rclone.Rclone
+
+    # 업데이트 확인
+    kura check-env
+    ```
+
+    환경 변수 `GODEBUG`에 `tls13=0` / `tlsmlkem=0` / `tlssecpmlkem=0`이 설정되어 있다면 제거하세요.
+  </Tab>
+</Tabs>
+
+---
+
+## 5. Linux Wayland에서 창이 하얗게 표시됨
+
+### 증상
+
+Linux Wayland 환경(특히 NVIDIA GPU나 일부 Intel/AMD 드라이버 구성)에서 `kura` GUI를 실행하면 창 내부가 하얀 화면으로만 표시됩니다.
+
+### 원인과 해결 방법
+
+WebKitGTK 6.0의 DMA-BUF 하드웨어 합성과 GPU 드라이버 간 호환성 문제입니다. 환경 변수 `WEBKIT_DISABLE_DMABUF_RENDERER=1`을 붙여 실행하세요.
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+매번 지정하기 번거롭다면 `~/.local/share/applications/kura.desktop`의 `Exec=` 줄을 아래와 같이 수정하거나 로그인 셸 프로필에 추가합니다.
+
+```ini
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/local/bin/kura
+```
+
+<Callout type="note" title="CLI 실행에는 영향이 없습니다">
+  `kura run`이나 `kura maintain` 같은 CLI 하위 명령은 WebKitGTK를 전혀 초기화하지 않으므로 이 설정이 필요하지 않습니다.
+</Callout>
+
+---
+
+## 6. FUSE 마운트 오류(`error.mount.not_supported`)
+
+### 증상
+
+GUI에서 **「폴더로 열기」**를 실행하면 `error.mount.not_supported` 또는 마운트 실패가 발생합니다.
+
+### OS별 원인과 해결 방법
+
+<Tabs>
+  <Tab title="Linux">
+    `fusermount3` 또는 `fusermount`를 찾지 못할 때 발생합니다. 배포판 패키지 관리자로 FUSE 3를 설치하세요.
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt install fuse3
+
+    # Fedora
+    sudo dnf install fuse3
+
+    # Arch Linux
+    sudo pacman -S fuse3
+    ```
+
+    설치 후 `kura check-env`에서 `fuse: supported=true available=true (...)`로 표시되는지 확인하세요.
+  </Tab>
+  <Tab title="macOS">
+    macOS에서는 `/Library/Filesystems/macfuse.fs`(macFUSE) 또는 `/Library/Filesystems/fuse-t.fs`(FUSE-T) 중 하나가 필요합니다.
+
+    - 커널 확장(kext)을 피하고 싶다면 **FUSE-T** 설치를 권장합니다.
+    - 설치 후 `kura check-env`에서 `fuse: supported=true available=true (...)`로 표시되는지 확인하세요.
+  </Tab>
+  <Tab title="Windows">
+    Windows 환경에서는 `restic mount`(FUSE 마운트)를 지원하지 않습니다. 대신 GUI의 **파일 트리 탐색・선택 복원**(또는 `restic restore`)을 사용하세요.
+  </Tab>
+</Tabs>
+
+---
+
+## 7. 기타 주요 오류 코드
+
+| 오류 코드 | 원인 | 해결 방법 |
+| --- | --- | --- |
+| `error.secret.not_found` | OS 비밀번호 보관함에서 저장소 비밀번호를 찾지 못함 | GUI 타깃 설정에서 비밀번호를 다시 등록합니다. Linux 헤드리스 환경에서는 키링 데몬(`gnome-keyring-daemon` 등)이 잠금 해제되어 있는지 확인하세요. |
+| `error.engine.repo_not_found` | 지정 경로・하위 경로에 초기화된 restic 저장소가 없음 | 경로 오타를 확인하거나 GUI에서 저장소를 초기화(또는 기존 백업 불러오기)합니다. |
+| `error.backup.interrupted` | 이전 백업 작업이 완료 전에 중단됨(앱 강제 종료・절전・통신 단절 등) | 네트워크와 드라이브 연결을 확인한 뒤 다시 실행합니다. 이전에 업로드된 청크는 자동 재사용됩니다. |
+| `error.profile.disabled` / `error.target.disabled` | 비활성화(`enabled = false`)된 프로필 또는 타깃을 실행함 | GUI 또는 `config.toml`에서 대상을 활성화(`enabled = true`)로 전환합니다. |
+| `error.target.restore_only` | `mode = "restore_only"` 타깃에 백업이나 `prune`을 실행함 | 쓰기를 허용하려면 `mode = "read_write"`로 변경합니다. |
+| `error.retention.min_keep_guard` | 보관 설정 합계가 `min_keep_guard` 미만 | `keep_last` / `keep_daily` / `keep_weekly` / `keep_monthly` 합계가 `min_keep_guard`(최소 1) 이상이 되도록 조정합니다. |
+| `error.update.blocked_active_job` | 백업 또는 유지 관리 작업 실행 중 앱 업데이트를 시도함 | 실행 중인 작업이 완료된 후 업데이트를 다시 실행합니다. |
+| `error.update.blocked_active_mount` | FUSE 마운트가 열린 상태에서 앱 업데이트를 시도함 | 열려 있는 기록 폴더를 모두 닫은 뒤 업데이트를 다시 실행합니다. |
+| `error.update.checksum_mismatch` | 다운로드한 업데이트 패키지의 SHA-256이 `SHA256SUMS`와 불일치 | 다운로드 손상 가능성이 있습니다. 잠시 후 다시 시도하세요. |
+| `error.update.signature_invalid` | `SHA256SUMS.mldsa87.sig`의 `ML-DSA-87` 서명 검증 실패 | 위변조 또는 배포 불일치 가능성이 있어 적용이 중단됩니다. 공식 릴리스 페이지를 확인하세요. |
+
+---
+
+## 8. 익명화 진단 ZIP 생성 방법
+
+버그 보고나 상세 조사가 필요할 때는 민감 정보를 자동 마스킹한 진단 ZIP 번들을 생성하세요.
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+- 출력 대상 `--out`에는 확장자 `.zip`의 절대 경로를 지정해야 합니다(Kura 설정・데이터 디렉터리 하위 및 심볼릭 링크는 지정 불가).
+- 모든 파일에 `RedactSecrets`(비밀번호・OAuth 토큰・개인 키・Authorization 헤더 마스킹)가 무조건 적용됩니다.
+- `--anonymize-paths`를 추가하면 홈 디렉터리(`<HOME>`)・호스트명(`<HOST>`)・사용자명(`<USER>`)도 자동으로 익명화됩니다.
+
+ZIP 구성과 마스킹 대상 상세는 [보안 모델과 양자 내성 대응](/architecture/security)을, 설계 사양과 운영상 궁금증은 [자주 묻는 질문(FAQ)](/troubleshooting/faq)도 함께 참고하세요.

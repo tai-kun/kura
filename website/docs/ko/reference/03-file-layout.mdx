@@ -1,0 +1,112 @@
+---
+title: 파일 배치・디렉터리 구성
+description: Linux・macOS・Windows별 config.toml, 전용 rclone.conf, 실행 기록 DB, 로그, 잠금, FUSE 마운트, OS 스케줄러 경로를 정리합니다.
+icon: folder-tree
+sidebar:
+  label: 파일 배치・디렉터리 구성
+  order: 3
+---
+
+Kura는 각 OS의 표준 디렉터리 규약(Linux XDG Base Directory, macOS `~/Library`, Windows `%AppData%` / `%LocalAppData%`)에 따라 파일을 분리 배치합니다.
+
+특히 `rclone.conf`는 사용자의 기존 전역 설정(`~/.config/rclone/rclone.conf` 등)과 **완전히 격리**되어 Kura 전용 설정 디렉터리 안에서 관리됩니다.
+
+## OS별 디렉터리 배치 목록
+
+<Tabs>
+  <Tab title="Linux(XDG)">
+    환경 변수 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`가 설정되어 있으면 해당 값을 우선 사용합니다.
+
+    | 용도 | 경로 | 퍼미션 / 비고 |
+    | --- | --- | --- |
+    | 설정 디렉터리(`ConfigDir`) | `~/.config/kura/` | `0700`(`$XDG_CONFIG_HOME/kura`) |
+    | 설정 파일 | `~/.config/kura/config.toml` | `0600`, 원자적 이름 변경으로 갱신 |
+    | 전용 `rclone.conf` | `~/.config/kura/rclone.conf` | `0600`, Kura 전용 OAuth 설정 |
+    | 데이터 디렉터리(`DataDir`) | `~/.local/share/kura/` | `$XDG_DATA_HOME/kura` |
+    | 실행 기록 데이터베이스 | `~/.local/share/kura/history.db` | SQLite(WAL 모드), `check` 커서도 저장 |
+    | 업그레이드 작업 디렉터리 | `~/.local/share/kura/upgrades/` | 검증된 다운로드 바이너리 임시 압축 해제 위치 |
+    | 상태・로그 디렉터리(`StateDir`) | `~/.local/state/kura/` | `0700`(`$XDG_STATE_HOME/kura`) |
+    | 구조화 JSONL 로그 | `~/.local/state/kura/kura.jsonl` | `0600`, 영문 고정 JSONL(`password-helper` 제외) |
+    | 진단용 로그 디렉터리 | `~/.local/state/kura/logs/` | 추가 로그 파일 저장 위치 |
+    | 런타임 디렉터리(`RuntimeDir`) | `$XDG_RUNTIME_DIR/kura/` | 미설정 시 `/tmp/kura-<uid>/`로 폴백 |
+    | 프로세스 잠금 | `$XDG_RUNTIME_DIR/kura/locks/` | 타깃 단위 중복 실행 방지 잠금 파일 |
+    | FUSE 마운트 경로 | `$XDG_RUNTIME_DIR/kura/mounts/` | `restic mount` 스냅샷 탐색 위치 |
+    | OS 스케줄러(`systemd --user`) | `~/.config/systemd/user/kura-*.{service,timer}` | `Persistent=true`로 절전 중 놓친 실행 보완 |
+    | 타이머 타임스탬프 | `~/.local/share/systemd/timers/` | `systemd`가 자동 관리하는 영속 타이머 상태 |
+  </Tab>
+  <Tab title="macOS(Library)">
+    | 용도 | 경로 | 퍼미션 / 비고 |
+    | --- | --- | --- |
+    | 설정・데이터 디렉터리(`ConfigDir` / `DataDir`) | `~/Library/Application Support/kura/` | `0700` |
+    | 설정 파일 | `~/Library/Application Support/kura/config.toml` | `0600`, 원자적 이름 변경으로 갱신 |
+    | 전용 `rclone.conf` | `~/Library/Application Support/kura/rclone.conf` | `0600`, Kura 전용 OAuth 설정 |
+    | 실행 기록 데이터베이스 | `~/Library/Application Support/kura/history.db` | SQLite(WAL 모드) |
+    | 업그레이드 작업 디렉터리 | `~/Library/Application Support/kura/upgrades/` | 검증된 업데이터 임시 저장 위치 |
+    | 상태・로그 디렉터리(`StateDir`) | `~/Library/Logs/kura/` | `0700` |
+    | 구조화 JSONL 로그 | `~/Library/Logs/kura/kura.jsonl` | `0600`, 영문 고정 JSONL |
+    | 진단용 로그 디렉터리 | `~/Library/Logs/kura/logs/` | 추가 로그 파일 저장 위치 |
+    | 런타임 디렉터리(`RuntimeDir`) | `~/Library/Caches/kura/runtime/` | 캐시 하위 휘발성 런타임 영역 |
+    | 프로세스 잠금 | `~/Library/Caches/kura/runtime/locks/` | 타깃 단위 중복 실행 방지 잠금 파일 |
+    | FUSE 마운트 경로 | `~/Library/Caches/kura/runtime/mounts/` | `macFUSE` / `FUSE-T` 탐색 위치 |
+    | OS 스케줄러(`launchd`) | `~/Library/LaunchAgents/app.kura.backup.*.plist` | `StartCalendarInterval`(미지원 식은 3600초 `StartInterval`) |
+  </Tab>
+  <Tab title="Windows(AppData)">
+    | 용도 | 경로 | 비고 |
+    | --- | --- | --- |
+    | 설정 디렉터리(`ConfigDir`) | `%AppData%\kura\` | 미설정 시 `~\AppData\Roaming\kura` |
+    | 설정 파일 | `%AppData%\kura\config.toml` | 원자적 교체로 갱신 |
+    | 전용 `rclone.conf` | `%AppData%\kura\rclone.conf` | Kura 전용 OAuth 설정 |
+    | 데이터 디렉터리(`DataDir`) | `%LocalAppData%\kura\` | 미설정 시 `~\AppData\Local\kura` |
+    | 실행 기록 데이터베이스 | `%LocalAppData%\kura\history.db` | SQLite(WAL 모드) |
+    | 업그레이드 작업 디렉터리 | `%LocalAppData%\kura\upgrades\` | 검증된 업데이터 임시 저장 위치 |
+    | 상태・로그 디렉터리(`StateDir`) | `%LocalAppData%\kura\logs\` | 구조화 로그 저장 위치 |
+    | 구조화 JSONL 로그 | `%LocalAppData%\kura\logs\kura.jsonl` | 영문 고정 JSONL |
+    | 진단용 로그 디렉터리 | `%LocalAppData%\kura\logs\logs\` | 추가 로그 파일 저장 위치 |
+    | 런타임 디렉터리(`RuntimeDir`) | `%LocalAppData%\kura\runtime\` | 런타임 작업 영역 |
+    | 프로세스 잠금 | `%LocalAppData%\kura\runtime\locks\` | 타깃 단위 중복 실행 방지 잠금 파일 |
+    | FUSE 마운트 경로 | `%LocalAppData%\kura\runtime\mounts\` | Windows는 FUSE 마운트 미지원(디렉터리 정의만 존재) |
+    | OS 스케줄러(Task Scheduler) | `\Kura\<job-id>` | `schtasks.exe`로 XML 등록(`StartWhenAvailable=true`, `MultipleInstancesPolicy=IgnoreNew`, `DisallowStartIfOnBatteries=false`) |
+  </Tab>
+</Tabs>
+
+## 주요 파일의 역할
+
+### `config.toml`과 전용 `rclone.conf`
+
+- **`config.toml`**: 프로필・타깃・필터・보관 정책의 단일 정보원(Single Source of Truth)입니다. 기록 시 임시 파일에 먼저 쓴 뒤 원자적 이름 변경을 수행하므로 쓰기 도중 충돌이 발생해도 설정이 손상되지 않습니다.
+- **`rclone.conf`**: `rclone` 실행 시 환경 변수 `RCLONE_CONFIG=<ConfigDir>/rclone.conf`로 주입됩니다. 사용자가 별도로 운영하는 `rclone` 원격이나 설정에 간섭하지 않으며, 외부 `rclone` 설정 변경으로 인해 Kura 백업이 깨지는 일도 없습니다.
+
+### `history.db`(SQLite WAL)
+
+- 백업 및 유지 관리 실행 기록(상태, 스냅샷 ID, 신규/변경 파일 수, 추가 바이트 수, 마스킹된 오류 상세)을 영속화합니다.
+- `check_read_data_subset`에 백분율 표기(예: `10%`)를 설정한 경우, 다음 무결성 검사에서 확인할 부분 집합 커서(`1/10` → `2/10` → … → `10/10`)도 `history.db`에 저장됩니다.
+
+### `kura.jsonl`(구조화 로그)
+
+- Go 표준 `slog.NewJSONHandler`로 타임스탬프・레벨・컴포넌트・메시지・구조화 속성을 한 줄당 하나의 JSON으로 기록합니다.
+- 로그는 문제 분석 재현성을 우선해 **영문 고정**으로 기록되며, `kura diag` 실행 시 자동으로 마스킹되어 진단 ZIP에 포함됩니다.
+
+### `locks/`와 `mounts/`
+
+- **`locks/`**: 타깃별 프로세스 잠금 파일을 저장합니다. GUI 수동 실행과 OS 스케줄러 정기 실행이 동시에 겹치면 후발 프로세스가 안전하게 건너뜁니다(`error.process.locked`, 종료 코드 `0`).
+- **`mounts/`**: GUI의 **「폴더로 열기」** 기능으로 스냅샷을 읽기 전용 마운트할 때 사용하는 임시 디렉터리입니다. 마운트 해제 또는 앱 종료 시 정리됩니다.
+
+<Callout type="warning" title="진단 ZIP 출력 경로 제한">
+  `kura diag --out <path.zip>` 출력 경로에는 Kura의 `ConfigDir`이나 `DataDir` 하위를 지정할 수 없습니다. 설정과 로그를 읽으면서 같은 디렉터리에 기록하는 자기 참조나 설정 영역 오염을 방지하기 위한 가드입니다.
+</Callout>
+
+## OS 비밀번호 보관함 저장 위치
+
+저장소 암호화 비밀번호는 파일 시스템에 저장되지 않고 각 OS 기본 비밀번호 보관함에 **`kura:profile:<profile-id>:<target-id>`** 키 이름으로 저장됩니다.
+
+| OS | 사용 비밀번호 보관함 |
+| --- | --- |
+| Linux | Secret Service API(GNOME Keyring / KWallet 등) |
+| macOS | macOS 키체인(Keychain) |
+| Windows | Windows 자격 증명 관리자(Credential Manager) |
+
+## 관련 문서
+
+- [설정 파일 `config.toml` 레퍼런스](/reference/config-toml) — `config.toml` 전체 설정 항목
+- [보안 모델과 양자 내성 대응](/architecture/security) — 키링 연동・메모리 초기화・마스킹 상세
+- [재해 복구(DR) 가이드](/guides/disaster-recovery) — 기기 이전・클린 설치 시 복구 절차

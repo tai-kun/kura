@@ -1,0 +1,267 @@
+---
+title: CLI Reference
+description: Complete CLI reference for kura subcommands, flags, exit codes, stdout/stderr behavior, and systemd/cron integration examples.
+icon: terminal
+sidebar:
+  label: CLI Reference
+  order: 1
+---
+
+Kura ships as a **single binary (combined GUI + CLI)**. Running `kura` with no arguments launches the desktop GUI (Wails v3); passing any subcommand runs immediately in headless CLI mode without initializing Wails, GTK4, Wayland, or WebView.
+
+This makes `kura` fast and reliable when invoked by native OS schedulers (`systemd`, `launchd`, Windows Task Scheduler) or over SSH on headless machines.
+
+## Command Summary
+
+| Command | Summary | Primary Use |
+| --- | --- | --- |
+| `kura` (no args) | Launch the desktop GUI | Day-to-day management, restore, diff, configuration |
+| `kura run` | Run a backup for a profile and target | Manual runs & native OS scheduler jobs |
+| `kura maintain` | Run repository `prune` or `check` | Scheduled maintenance & manual integrity checks |
+| `kura password-helper` | Write a repository password from the OS keyring to stdout | Internal `restic --password-command` helper |
+| `kura diag` | Generate a secret-redacted diagnostic ZIP bundle | Troubleshooting & bug reports |
+| `kura check-env` | Check `restic`, `rclone` (including PQ-TLS), FUSE, and scheduler | Environment verification |
+| `kura version` | Print version, commit SHA, and build date | Version check (`--version` / `-v` aliases) |
+| `kura help` | Print usage to stderr | Usage help (`--help` / `-h` aliases) |
+
+## Exit Codes
+
+All CLI subcommands follow these exit code conventions:
+
+| Exit Code | Meaning | Typical Cases |
+| --- | --- | --- |
+| `0` | Success or safe skip | Backup/maintenance succeeded, skipped due to unmounted drive or active process lock, `check-env` `healthy: true`, `version` / `help` |
+| `1` | Runtime error | Config load failure, `restic` / `rclone` failure, missing keyring secret, diagnostic ZIP write failure, `check-env` missing required tools |
+| `2` | Argument / validation error | Unknown subcommand, invalid flag, missing required flag, invalid profile ID / target ID / trigger / idempotency key / output path |
+
+<Callout type="note" title="Why skipped runs return exit code 0">
+  When an external drive is unplugged (`error.target.unmounted`) or another job already holds the target lock (`error.process.locked`), `kura run` and `kura maintain` record status **`skipped`** and exit **`0`**. This prevents `systemd` timers or `cron` from firing false failure alerts every time a laptop is undocked. The skip reason is still printed to `stderr`.
+</Callout>
+
+## Stdout, Stderr, and Structured Logs
+
+- **Stdout (`stdout`)**: Emits only clean command output (run summary, JSON, version info, or raw password bytes for `password-helper`).
+- **Stderr (`stderr`)**: Emits error messages, skip notices, and `help` usage. Messages are localized from `LC_ALL` → `LC_MESSAGES` → `LANG`, and all output passes through `RedactSecrets`.
+- **Structured logs (`kura.jsonl`)**: Every CLI invocation except `password-helper` appends English JSONL entries (`0600`) to `kura.jsonl` in the OS state directory. See [File & Directory Layout](/reference/file-layout).
+
+---
+
+## Subcommands
+
+### `kura run`
+
+Executes a backup (or Google Drive mirror sync) for the specified profile and target.
+
+```bash
+kura run --profile <profile-id> --target <target-id> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### Flags
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--profile <id>` | Yes | — | Target profile ID (starts with alphanumeric, 1–64 chars, `[a-zA-Z0-9._-]`, no `..`) |
+| `--target <id>` | Yes | — | Target ID (same validation rules as profile ID) |
+| `--trigger <source>` | No | `schedule` | Trigger source: `manual` or `schedule` |
+| `--idempotency-key <key>` | No | `""` | Deduplication key (max 128 chars, alphanumeric plus `._:/-`) |
+
+#### Example Output
+
+```text
+backup success: snapshot=8f3a1c92 new=14 changed=3 bytes_added=4829184
+```
+
+<Callout type="tip" title="Using --idempotency-key">
+  When invoking `kura run` from scripts, CI, or external orchestrators with retries, pass a unique `--idempotency-key` (e.g., `nightly-2026-05-01`) so Kura's `IdempotencyGuard` suppresses duplicate execution for the same key.
+</Callout>
+
+---
+
+### `kura maintain`
+
+Runs decoupled repository maintenance (`prune` or rotating-subset `check`).
+
+```bash
+kura maintain --profile <profile-id> --target <target-id> --mode <prune|check> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### Flags
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--profile <id>` | Yes | — | Target profile ID |
+| `--target <id>` | Yes | — | Target ID |
+| `--mode <mode>` | Yes | — | Maintenance mode: `prune` or `check` |
+| `--trigger <source>` | No | `schedule` | Trigger source: `manual` or `schedule` |
+| `--idempotency-key <key>` | No | `""` | Deduplication key |
+
+#### Example Output
+
+```text
+maintain (prune) success
+```
+
+<Callout type="note" title="Maintenance on Google Drive targets">
+  For `type = "gdrive"` targets, `RunMaintenance` unconditionally records **`skipped` (exit code `0`)**. `prune` and `check` run against the primary local repository, and pruned state propagates to Google Drive on the next mirror sync.
+</Callout>
+
+---
+
+### `kura password-helper`
+
+Retrieves a repository password from the OS keyring and writes **raw bytes with no trailing newline** to `stdout`. Invoked internally via `restic --password-command`.
+
+```bash
+kura password-helper --key <keyring-key>
+```
+
+#### Flags
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--key <keyring-key>` | Yes | — | Keyring key (`kura:profile:<profile-id>:<target-id>`) |
+
+#### Security Guarantees
+
+- **Zero logging**: Never opens `kura.jsonl` and discards all `stderr` output (including flag errors).
+- **Config allowlist check**: Verifies the requested key belongs to a profile/target registered in `config.toml`; unregistered keys exit `1`.
+- **Primary key fallback**: If a secondary target has no dedicated keyring entry, falls back to the profile's primary target keyring key.
+- **Memory zeroing**: Zeroes the secret byte slice with `defer clear(secretBytes)` before exiting.
+
+---
+
+### `kura diag`
+
+Exports environment health, `config.toml`, recent runs (up to 200), and structured logs (up to 10 MiB per file, 32 MiB total) into a redacted ZIP archive.
+
+```bash
+kura diag --out <path/to/bundle.zip> [--anonymize-paths]
+```
+
+#### Flags
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--out <path>` | Yes | — | Absolute output path (`~` expansion supported, `.zip` extension required). Symlinks and paths inside Kura's config/data directories are rejected. |
+| `--anonymize-paths` | No | `false` | Replaces home directory with `<HOME>`, hostname with `<HOST>`, and username with `<USER>`. |
+
+#### Example
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+```text
+diagnostic bundle written to /home/alice/Desktop/kura-diag.zip
+```
+
+---
+
+### `kura check-env`
+
+Inspects required external binaries and OS capabilities.
+
+```bash
+kura check-env [--json]
+```
+
+#### Flags
+
+| Flag | Required | Default | Description |
+| --- | --- | --- | --- |
+| `--json` | No | `false` | Print formatted JSON to stdout |
+
+#### Checks & Health Criteria
+
+- **restic**: Binary availability and version string
+- **rclone**: Binary availability, version, Go build version, and PQ-TLS readiness (`Go 1.24+` with `GODEBUG` not disabling `tls13`, `tlsmlkem`, or `tlssecpmlkem`)
+- **fuse**: FUSE mount support (Linux: `fusermount3`/`fusermount`, macOS: `macFUSE`/`FUSE-T`, Windows: unsupported)
+- **scheduler**: Native OS scheduler availability (`systemd --user` / `launchd` / Task Scheduler)
+
+`healthy` is `true` (exit code `0`) whenever **`restic` and the OS scheduler are both available**. Missing `rclone` or `fuse` does not mark a local-only setup unhealthy.
+
+#### Example Output
+
+```text
+Kura 1.0.0 (linux/amd64)
+  restic:    available=true (restic 0.17.3 compiled with go1.24.1 on linux/amd64)
+  rclone:    available=true (v1.69.1, go=go1.24.1, pq-tls=true)
+  fuse:      supported=true available=true (fusermount3)
+  scheduler: ok=true (systemd --user)
+```
+
+---
+
+### `kura version` / `kura help`
+
+```bash
+kura version
+# kura 1.0.0 (commit=abc1234 built=2026-05-01T00:00:00Z)
+
+kura help
+```
+
+`version` also accepts `--version` / `-v`; `help` also accepts `--help` / `-h`.
+
+---
+
+## `systemd` & `cron` Examples
+
+Normally, Kura syncs native OS timers automatically when you save in the GUI (see [Scheduling, Retention & Maintenance](/guides/scheduling-and-retention)). For manual server deployments, use these templates:
+
+<Tabs>
+  <Tab title="systemd user timer (Linux)">
+    Kura's auto-generated units emit `Type=oneshot`, `ExecStart`, `OnCalendar`, and `Persistent=true`. `Nice`, `IOSchedulingClass`, and `RandomizedDelaySec` below are optional tuning additions for manual setups.
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.service"
+    [Unit]
+    Description=Kura Backup (work / local)
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/bin/kura run --profile work --target local --trigger schedule
+    Nice=10
+    IOSchedulingClass=idle
+    ```
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.timer"
+    [Unit]
+    Description=Kura Backup Timer (work / local)
+
+    [Timer]
+    OnCalendar=hourly
+    Persistent=true
+    RandomizedDelaySec=180
+
+    [Install]
+    WantedBy=timers.target
+    ```
+
+    Enable the timer with:
+
+    ```bash
+    systemctl --user daemon-reload
+    systemctl --user enable --now kura-backup-work-local.timer
+    ```
+  </Tab>
+  <Tab title="cron (Linux / macOS)">
+    `cron` runs with minimal `PATH` and session environment variables. Always invoke `kura` by absolute path with `--trigger schedule`:
+
+    ```text title="crontab -e"
+    # Hourly local backup at :15
+    15 * * * * /usr/local/bin/kura run --profile work --target local --trigger schedule
+
+    # Weekly prune on Sunday at 03:00
+    0 3 * * 0 /usr/local/bin/kura maintain --profile work --target local --mode prune --trigger schedule
+
+    # Monthly rotating integrity check on the 1st at 04:00
+    0 4 1 * * /usr/local/bin/kura maintain --profile work --target local --mode check --trigger schedule
+    ```
+  </Tab>
+</Tabs>
+
+## Related Documentation
+
+- [config.toml Reference](/reference/config-toml) — Complete schema referenced by `kura run` and `kura maintain`
+- [File & Directory Layout](/reference/file-layout) — Locations of logs, locks, and OS scheduler definitions
+- [Common Issues](/troubleshooting/common-issues) — Resolving exit code `1` and coded errors

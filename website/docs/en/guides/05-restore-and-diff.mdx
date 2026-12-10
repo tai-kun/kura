@@ -1,0 +1,70 @@
+---
+title: Restore, Diff & Mount
+description: Recover files safely with non-destructive restores, 3-mode file filtering, numbered 2-snapshot diff dialogs, and auto-unmounting FUSE mounts.
+icon: history
+sidebar:
+  label: Restore, Diff & Mount
+  order: 5
+---
+
+A backup is only as good as your ability to recover from it quickly and safely. Kura's **Restore & Diff** tab reads directly from your local repository—giving you instant browsing, diffing, and restoration without hitting Google Drive API limits.
+
+## Standard Restore Workflow (Non-Destructive by Default)
+
+To avoid accidentally clobbering current work, Kura defaults to **non-destructive restore** into a separate folder. When you choose a destination directory, Kura automatically creates a private `0700` subfolder (`restored_YYYYMMDD_HHMMSS-<random>`) inside it and extracts your selected files there.
+
+<Steps>
+  <Step title="Select plan & destination and load snapshots">
+    In the **Restore & Diff** toolbar, choose your profile and destination, then click **Load Snapshots**. The left pane populates with snapshots (`ID`, `Time`, `Size`).
+  </Step>
+  <Step title="Pick a snapshot and select files">
+    Click a snapshot in the left pane to load its file tree in the right pane. Check the specific files or folders you want to recover (leave all unchecked to restore the entire snapshot).
+  </Step>
+  <Step title="Choose a restore folder and run">
+    Enter a **Destination folder path** (e.g., `~/kura-restore`) and click **Restore to Folder**. Once complete, Kura notifies you with `Restored to <path>`.
+  </Step>
+</Steps>
+
+### Overwrite Original Path (Advanced Restore Options)
+
+To restore files directly back to their original locations, expand **Advanced restore options** and check **Overwrite Original Path**.
+
+<Callout type="warning" title="Overwrite restores require explicit confirmation">
+Overwriting original paths replaces existing files with their historical versions. Kura always prompts for confirmation before proceeding, but we strongly recommend restoring to a separate folder first so you can verify file contents before replacing anything in place.
+</Callout>
+
+## 3-Mode File Filtering
+
+The right-hand file list supports **three filter modes** to pinpoint items inside snapshots containing tens of thousands of files, with middle-ellipsis path truncation so filenames remain visible:
+
+| Filter Mode | Example Input | Behavior |
+| :--- | :--- | :--- |
+| **File name** | `report`, `invoice` | Substring match across paths and filenames |
+| **Extension** | `pdf, jpg, md` | Comma-separated extension filter |
+| **Glob pattern** | `**/*.md, ~/Documents/*.pdf` | Flexible `*` and `**` glob matching |
+
+## Comparing Two Snapshots (Snapshot Diff)
+
+To see what changed between two points in time or locate when a file was deleted:
+
+1. In the left snapshot list, check the **Compare** boxes on any two snapshots (numbered badges **`1`** and **`2`** appear in selection order).
+2. Once **`2 of 2 selected`** is reached, click **Show diff**.
+3. The virtualized diff tree dialog (`restic diff`) opens with all changes grouped by directory.
+
+### Diff Dialog Capabilities
+
+- **Change-type filters**: Filter by `All`, `Added` (`+`), `Modified` (`M`), `Removed` (`-`), or `Other`, with per-category counts.
+- **Path filter**: Narrow the diff tree to a specific folder or filename substring.
+- **Copy diff**: Click **Copy diff** to copy the diff summary to your clipboard.
+
+## Mount & Browse (On-Demand FUSE Mount)
+
+On Linux (with `fuse3`) and macOS (with `macFUSE` or `FUSE-T`), you can mount a snapshot read-only and browse it directly in your native file manager (Files, Finder, etc.):
+
+1. Select a snapshot in the left pane and click **Mount & Browse**.
+2. Once mounted, the bottom status bar shows **`1 mounted`** in the center.
+3. When finished, click **Unmount** in **Restore & Diff** or **Unmount All** in the bottom status bar.
+
+<Callout type="tip" title="Automatic unmount on app exit">
+Kura tracks every active FUSE mount centrally and automatically unmounts (`fusermount3 -u` / `umount`) and terminates child processes on window close (`WindowClosing`) as well as `SIGINT` / `SIGTERM`, preventing stale ghost mounts. In-app self-upgrades also block safely until all active mounts are closed.
+</Callout>

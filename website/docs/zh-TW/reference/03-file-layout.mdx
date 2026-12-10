@@ -1,0 +1,112 @@
+---
+title: 檔案配置與目錄結構
+description: 整理 Linux、macOS 與 Windows 各自的 config.toml、隔離式 rclone.conf、紀錄資料庫、日誌、鎖定、FUSE 掛載與系統排程器檔案位置一覽。
+icon: folder-tree
+sidebar:
+  label: 檔案配置與目錄結構
+  order: 3
+---
+
+Kura 遵循各作業系統的標準目錄規範（Linux 的 XDG Base Directory、macOS 的 `~/Library`、Windows 的 `%AppData%` / `%LocalAppData%`）來分離存放不同用途的檔案。
+
+其中，`rclone.conf` 與使用者既有的全域設定（如 `~/.config/rclone/rclone.conf`）**完全隔離**，獨立管理於 Kura 專用設定目錄內。
+
+## 各作業系統目錄配置一覽
+
+<Tabs>
+  <Tab title="Linux（XDG）">
+    若已設定環境變數 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_RUNTIME_DIR`，將優先採用其指定路徑。
+
+    | 用途 | 路徑 | 權限 / 備註 |
+    | --- | --- | --- |
+    | 設定目錄（`ConfigDir`） | `~/.config/kura/` | `0700`（`$XDG_CONFIG_HOME/kura`） |
+    | 設定檔 | `~/.config/kura/config.toml` | `0600`，以原子性重新命名更新 |
+    | 隔離式 `rclone.conf` | `~/.config/kura/rclone.conf` | `0600`，Kura 專用 OAuth 設定 |
+    | 資料目錄（`DataDir`） | `~/.local/share/kura/` | `$XDG_DATA_HOME/kura` |
+    | 執行紀錄資料庫 | `~/.local/share/kura/history.db` | SQLite（WAL 模式），亦保存 `check` 游標 |
+    | 升級作業目錄 | `~/.local/share/kura/upgrades/` | 已驗證下載執行檔的暫時展開位置 |
+    | 狀態與紀錄目錄（`StateDir`） | `~/.local/state/kura/` | `0700`（`$XDG_STATE_HOME/kura`） |
+    | 結構化 JSONL 紀錄 | `~/.local/state/kura/kura.jsonl` | `0600`，固定英文 JSONL（不含 `password-helper`） |
+    | 診斷用紀錄目錄 | `~/.local/state/kura/logs/` | 額外紀錄檔存放處 |
+    | 執行階段目錄（`RuntimeDir`） | `$XDG_RUNTIME_DIR/kura/` | 未設定時回退至 `/tmp/kura-<uid>/` |
+    | 程序鎖定 | `$XDG_RUNTIME_DIR/kura/locks/` | 目標層級的防重複啟動鎖定檔 |
+    | FUSE 掛載點 | `$XDG_RUNTIME_DIR/kura/mounts/` | `restic mount` 瀏覽快照的掛載目錄 |
+    | 系統排程器（`systemd --user`） | `~/.config/systemd/user/kura-*.{service,timer}` | 啟用 `Persistent=true`，睡眠錯過時自動補執行 |
+    | 計時器時間戳記 | `~/.local/share/systemd/timers/` | 由 `systemd` 自動管理的永續計時器狀態 |
+  </Tab>
+  <Tab title="macOS（Library）">
+    | 用途 | 路徑 | 權限 / 備註 |
+    | --- | --- | --- |
+    | 設定與資料目錄（`ConfigDir` / `DataDir`） | `~/Library/Application Support/kura/` | `0700` |
+    | 設定檔 | `~/Library/Application Support/kura/config.toml` | `0600`，以原子性重新命名更新 |
+    | 隔離式 `rclone.conf` | `~/Library/Application Support/kura/rclone.conf` | `0600`，Kura 專用 OAuth 設定 |
+    | 執行紀錄資料庫 | `~/Library/Application Support/kura/history.db` | SQLite（WAL 模式） |
+    | 升級作業目錄 | `~/Library/Application Support/kura/upgrades/` | 已驗證更新檔暫存位置 |
+    | 狀態與紀錄目錄（`StateDir`） | `~/Library/Logs/kura/` | `0700` |
+    | 結構化 JSONL 紀錄 | `~/Library/Logs/kura/kura.jsonl` | `0600`，固定英文 JSONL |
+    | 診斷用紀錄目錄 | `~/Library/Logs/kura/logs/` | 額外紀錄檔存放處 |
+    | 執行階段目錄（`RuntimeDir`） | `~/Library/Caches/kura/runtime/` | 快取目錄下的揮發性執行階段區域 |
+    | 程序鎖定 | `~/Library/Caches/kura/runtime/locks/` | 目標層級的防重複啟動鎖定檔 |
+    | FUSE 掛載點 | `~/Library/Caches/kura/runtime/mounts/` | 供 `macFUSE` / `FUSE-T` 瀏覽的掛載目錄 |
+    | 系統排程器（`launchd`） | `~/Library/LaunchAgents/app.kura.backup.*.plist` | `StartCalendarInterval`（不支援的語法回退為 3600 秒 `StartInterval`） |
+  </Tab>
+  <Tab title="Windows（AppData）">
+    | 用途 | 路徑 | 備註 |
+    | --- | --- | --- |
+    | 設定目錄（`ConfigDir`） | `%AppData%\kura\` | 未設定時為 `~\AppData\Roaming\kura` |
+    | 設定檔 | `%AppData%\kura\config.toml` | 以原子性替換更新 |
+    | 隔離式 `rclone.conf` | `%AppData%\kura\rclone.conf` | Kura 專用 OAuth 設定 |
+    | 資料目錄（`DataDir`） | `%LocalAppData%\kura\` | 未設定時為 `~\AppData\Local\kura` |
+    | 執行紀錄資料庫 | `%LocalAppData%\kura\history.db` | SQLite（WAL 模式） |
+    | 升級作業目錄 | `%LocalAppData%\kura\upgrades/` | 已驗證更新檔暫存位置 |
+    | 狀態與紀錄目錄（`StateDir`） | `%LocalAppData%\kura\logs\` | 結構化紀錄存放處 |
+    | 結構化 JSONL 紀錄 | `%LocalAppData%\kura\logs\kura.jsonl` | 固定英文 JSONL |
+    | 診斷用紀錄目錄 | `%LocalAppData%\kura\logs\logs\` | 額外紀錄檔存放處 |
+    | 執行階段目錄（`RuntimeDir`） | `%LocalAppData%\kura\runtime\` | 執行階段作業區域 |
+    | 程序鎖定 | `%LocalAppData%\kura\runtime\locks\` | 目標層級的防重複啟動鎖定檔 |
+    | FUSE 掛載點 | `%LocalAppData%\kura\runtime\mounts\` | Windows 不支援 FUSE 掛載（僅保留目錄定義） |
+    | 系統排程器（工作排程器） | `\Kura\<job-id>` | 透過 `schtasks.exe` 匯入 XML 登錄（`StartWhenAvailable=true`、`MultipleInstancesPolicy=IgnoreNew`、`DisallowStartIfOnBatteries=false`） |
+  </Tab>
+</Tabs>
+
+## 主要檔案的職責
+
+### `config.toml` 與隔離式 `rclone.conf`
+
+- **`config.toml`**：備份設定、目標、篩選規則與保留原則的單一事實來源（Single Source of Truth）。更新時先寫入暫存檔再執行原子性重新命名，即使寫入途中當機也不會造成設定檔損毀。
+- **`rclone.conf`**：執行 `rclone` 時會透過環境變數 `RCLONE_CONFIG=<ConfigDir>/rclone.conf` 注入。不會干擾使用者另外維護的 `rclone` 遠端設定，反之外部修改也不會破壞 Kura 的備份。
+
+### `history.db`（SQLite WAL）
+
+- 永續儲存備份與維護作業的執行紀錄（狀態、快照 ID、新增／修改檔案數、增加位元組數、已完成遮罩的錯誤詳情）。
+- 若 `check_read_data_subset` 設定為百分比格式（例如 `10%`），下次完整性檢查應驗證的子集游標（`1/10` → `2/10` → … → `10/10`）亦會保存在 `history.db` 中。
+
+### `kura.jsonl`（結構化紀錄）
+
+- 透過 Go 標準函式庫的 `slog.NewJSONHandler`，以每行一筆 JSON 的形式記錄時間戳記、層級、元件、訊息與結構化屬性。
+- 為確保問題分析的可重現性，紀錄內容**固定採用英文**；執行 `kura diag` 時會自動套用遮罩並打包至診斷 ZIP 中。
+
+### `locks/` 與 `mounts/`
+
+- **`locks/`**：存放各目標的程序鎖定檔。當 GUI 手動執行與系統排程器定期執行同時觸發時，較晚啟動的一方會安全略過（`error.process.locked`，結束碼 `0`）。
+- **`mounts/`**：透過 GUI「以資料夾開啟」功能以唯讀方式掛載快照時的暫時目錄，於卸載或結束應用程式時自動清理。
+
+<Callout type="warning" title="診斷 ZIP 的輸出位置限制">
+  `kura diag --out <path.zip>` 的輸出目標不可指定於 Kura 的 `ConfigDir` 或 `DataDir` 目錄之下。此防護旨在避免一邊讀取設定與紀錄又寫入同一目錄造成自我參照，或意外汙染設定區域。
+</Callout>
+
+## 作業系統鑰匙圈儲存位置
+
+儲存庫的加密密碼絕不存放於檔案系統，而是以鍵名 **`kura:profile:<profile-id>:<target-id>`** 儲存於各作業系統原生鑰匙圈中：
+
+| 作業系統 | 使用的鑰匙圈 |
+| --- | --- |
+| Linux | Secret Service API（GNOME Keyring / KWallet 等） |
+| macOS | macOS 鑰匙圈（Keychain） |
+| Windows | Windows 認證管理員（Credential Manager） |
+
+## 相關文件
+
+- [設定檔 `config.toml` 參考手冊](/reference/config-toml) — `config.toml` 的完整設定項目
+- [安全模型與後量子防護](/architecture/security) — 鑰匙圈整合、記憶體清零與機密遮罩詳情
+- [災難復原與換機指南](/guides/disaster-recovery) — 更換電腦與系統重灌時的復原步驟

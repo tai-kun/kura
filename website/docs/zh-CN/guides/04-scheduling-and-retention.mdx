@@ -1,0 +1,96 @@
+---
+title: 运行计划、世代管理与维护
+description: 说明无需常驻守护进程的操作系统原生调度器、OnCalendar 语法、GFS 世代保留策略与安全保护（MinKeepGuard）、forget 与 prune/check 分离维护。
+icon: clock
+sidebar:
+  label: 运行计划与世代管理
+  order: 4
+---
+
+为了让自动备份无需常驻 GUI 即可可靠运行，Kura 直接集成各操作系统的原生定时调度器。同时，为了兼顾日常备份速度与仓库空间健康，Kura 将轻量的历史清理（`forget`）与高负载维护（`prune`、`check`）分离调度。
+
+## 无需常驻守护进程的操作系统原生调度器
+
+在 **备份设置** 界面保存配置时，Kura 会自动为所有已启用且可写的存储位置（`enabled = true` 且 `mode = "read_write"`）生成并同步系统原生定时器/计划任务：
+
+| 操作系统 | 使用的调度器 | 生成的任务定义位置 |
+| :--- | :--- | :--- |
+| **Linux** | `systemd --user`（`Persistent=true`） | `~/.config/systemd/user/kura-*.{service,timer}` |
+| **macOS** | `launchd`（LaunchAgents） | `~/Library/LaunchAgents/app.kura.backup.*.plist` |
+| **Windows** | 任务计划程序（Task Scheduler） | 当前用户作用域下的计划任务 |
+
+- **零待机内存**：即使完全关闭 GUI，到达计划时间后系统调度器也会直接以无头 CLI 模式启动 `kura run --profile <id> --target <id>`（或 `kura maintain ...`），全程不初始化 GTK4 或 WebView，资源占用极低。
+- **休眠补偿执行**：若错过计划时间时电脑处于休眠或关机状态，下次开机唤醒后会自动补执行。
+- **并发防重入（`ProcessLocker`）**：若前一次任务尚未结束而下一次定时触发，按配置粒度的文件锁（Linux/macOS 使用 `flock`，Windows 使用 `LockFileEx`）会安全跳过重复触发。
+- **只读模式保护（`restore_only`）**：设为 `mode = "restore_only"`（仅限恢复）的存储位置绝不会注册任何备份或维护定时任务。
+
+<Callout type="note" title="Google 云端硬盘存储位置的任务构成">
+主要存储位置（本地）会注册 `backup`、`prune`、`check` 三类定时任务。而作为辅助存储位置的 `gdrive` 仅负责镜像同步本地仓库，因此只注册 `backup`（实际执行 `rclone sync`）任务；本地执行 `prune` 后的空间清理结果会在下次同步时自动反映到云端。
+</Callout>
+
+## 预设与 `OnCalendar` 语法
+
+在 GUI 的 **“运行计划与世代管理”** 中，既可直接选择常用预设，也可选择 **“自定义”** 后在 **“自定义计划（OnCalendar 格式）”** 中直接编写 `systemd` `OnCalendar` 兼容表达式。Kura 内置解析器（`ParseStructuredSchedule`）会将其转换为跨平台统一的结构化日程，再分发到 Linux、macOS 和 Windows 调度器。
+
+| 预设 / 格式 | 表达式示例 | 运行规则 |
+| :--- | :--- | :--- |
+| **仅手动** | `""`（空字符串） | 不自动运行，仅支持手动触发 |
+| **每小时（推荐）** | `hourly` 或 `*-*-* *:15:00` | 每小时 00 分（或指定分钟）运行 |
+| **每天** | `daily`、`daily 03:00`、`*-*-* 03:00:00` | 每天指定时刻运行（仅填 `daily` 时为 00:00） |
+| **每周** | `weekly`、`weekly Sun 02:30`、`Sun *-*-* 02:30:00` | 每周指定星期与时刻运行（仅填 `weekly` 时为周一 00:00） |
+| **每月** | `*-*-01 04:00:00` | 每月指定日期（1–31 日）与时刻运行 |
+
+星期标记支持 3 字母缩写（`Sun`、`Mon`、`Tue`、`Wed`、`Thu`、`Fri`、`Sat`）及完整英文单词（不区分大小写）。
+
+<Callout type="note" title="macOS / Windows 下的自定义 OnCalendar 回退策略">
+在 macOS（`launchd`）和 Windows（任务计划程序）上，如果输入的自定义 `OnCalendar` 表达式无法通过 `ParseStructuredSchedule` 解析为结构化日程，系统会采用保守的安全回退策略，按 **每 1 小时一次** 进行注册（macOS 为 `StartInterval = 3600`，Windows 为每小时 `:00`）。
+</Callout>
+
+## GFS 世代管理与安全保护（`MinKeepGuard`）
+
+Kura 采用经典的 **GFS（Grandfather-Father-Son，祖父-父-子）策略** 保留快照，并自动淘汰过期记录：
+
+| 界面项目 | 配置键 | 本地默认值 | 作用说明 |
+| :--- | :--- | :--- | :--- |
+| **最近记录** | `keep_last` | `5` 份 | 无条件保留最近的快照数量 |
+| **每日** | `keep_daily` | `14` 天份 | 最近 14 天内，每天保留最新 1 份快照 |
+| **每周** | `keep_weekly` | `8` 周份 | 最近 8 周内，每周保留最新 1 份快照 |
+| **每月** | `keep_monthly` | `12` 个月份 | 最近 12 个月内，每月保留最新 1 份快照 |
+| **分组方式** | `group_by` | `"tags"` | 按 `profile:<id>` 标签分组（更换电脑或主机名变更时历史不断裂） |
+| **安全保护** | `min_keep_guard` | `1`（最小为 1） | 即使规则配置失误，也强制保留至少 1 份最新快照 |
+
+### 预览旧记录清理计划（Dry-Run）
+
+在 **备份设置** 标签页点击 **“预览旧记录清理计划”** 按钮，即可执行 `restic forget --dry-run` 提前查看即将被清理的快照：
+
+- 显示示例：`保留：18 份 | 预计删除：4 份 | 安全保护：待机`
+- 若因规则设置导致所有快照都将面临删除，`min_keep_guard >= 1` 会立即介入并显示 `安全保护：触发`，确保最后一份快照不被误删。
+
+## `forget` 与 `prune` / `check` 的分离运行
+
+在 restic 中，将过期快照移出索引的 **`forget`** 是仅耗时数秒的轻量操作；但真正回收废弃物理数据块以释放磁盘空间的 **`prune`**，以及读取数据校验损坏的 **`check`**，均属于高 I/O 负载任务。
+
+因此，Kura 将维护流程清晰拆分为三个节奏：
+
+```mermaid
+flowchart LR
+  B["每小时 / 每天备份\n(kura run)"] --> F["紧随其后执行轻量 forget\n（仅整理元数据）"]
+  P["每周维护\n(kura maintain --mode prune)\n默认：Sun *-*-* 03:00:00"] --> PR["回收废弃物理数据块\n释放磁盘空间"]
+  C["每月维护\n(kura maintain --mode check)\n默认：*-*-01 04:00:00"] --> CH["轮询完整性检查\n--read-data-subset 1/10 → 2/10 …"]
+```
+
+### 轮询完整性检查（`--read-data-subset`）
+
+如果每次检查都全量读取整个仓库，大体积备份将带来漫长的磁盘 I/O 压力。Kura 的定期 `check` 利用 `check_read_data_subset`（本地默认：`10%`）对仓库进行分片轮询校验，并将进度游标（如 `1/10` → `2/10` → … → `10/10` → `1/10`）持久化存储在 SQLite（`history.db` 的 `cursors` 表）中。
+
+这样既能将单次维护负载控制在较低水平，又能在 10 个周期内 **100% 全覆盖校验所有数据块**。
+
+<Callout type="tip" title="残留仓库锁的安全自动解除">
+若备份或维护过程中因断电等异常导致仓库遗留陈旧锁，Kura 会解析 `restic list locks --json`，**仅当同时满足以下全部 3 个条件** 时才自动执行 `restic unlock`（绝不使用 `--remove-all`）：
+
+1. 锁记录中的 `hostname` 与当前主机一致；
+2. 锁记录中的 `pid` 对应进程在操作系统中确已终止；
+3. 锁的创建时间已超过阈值（`auto_unlock_stale_minutes`，默认 30 分钟）。
+
+若检测到其他主机的锁或仍在运行中的进程锁，Kura 会中止自动解锁并给出警告。
+</Callout>

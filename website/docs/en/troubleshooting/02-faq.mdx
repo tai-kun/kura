@@ -1,0 +1,100 @@
+---
+title: Frequently Asked Questions (FAQ)
+description: Answers to common questions on Kura-free recovery, lost passwords, local-only use, supported OSes, existing restic repos, .git files, and sleep catch-up.
+icon: help-circle
+sidebar:
+  label: FAQ
+  order: 2
+---
+
+Answers to common questions about operating Kura, its design decisions, and disaster recovery.
+
+## Recovery, Passwords & Data Safety
+
+<Accordion>
+  <AccordionItem title="If Kura is unavailable, can I restore my backups without Kura?">
+    Yes, **completely**. Kura uses no proprietary formats or vendor lock-in—it creates standard `restic` repositories (and standard `restic` repositories over an `rclone` backend for Google Drive).
+
+    As long as you have your repository password, you can list snapshots and restore files directly from any OS using only `restic` and `rclone`. See the [Disaster Recovery Guide](/guides/disaster-recovery) for step-by-step commands.
+  </AccordionItem>
+
+  <AccordionItem title="I lost my repository password. Can it be recovered?">
+    No, **it cannot be recovered**. Kura (via `restic`) uses client-side zero-knowledge encryption (`AES-256-CTR + Poly1305-AES + scrypt`) with no password reset mechanism or backdoor.
+
+    If Kura is still configured on another machine, you may be able to retrieve the entry `kura:profile:<profile-id>:<target-id>` from that machine's OS keyring (macOS Keychain, GNOME Keyring, or Windows Credential Manager). Always back up your password in a password manager or on paper.
+  </AccordionItem>
+
+  <AccordionItem title="Can I connect Kura to an existing restic repository?">
+    Yes. Specify the path to your existing local restic repository (or `rclone_remote` + `repo_subpath` for Google Drive) and enter the existing repository password to adopt it directly.
+
+    If you want to browse or verify restores first without any risk of writing new snapshots or running `prune`, connect the target with `mode = "restore_only"`.
+  </AccordionItem>
+</Accordion>
+
+## Platforms, Destinations & Accounts
+
+<Accordion>
+  <AccordionItem title="Can I use Kura with a local external drive only, without Google Drive?">
+    Yes. If your profiles only contain local targets (`type = "local"`), `kura check-env` reports `healthy: true` even when `rclone` is not installed, and all backup, scheduling, restore, and maintenance features work normally.
+  </AccordionItem>
+
+  <AccordionItem title="Which operating systems and prerequisites are supported?">
+    Kura supports Linux, macOS, and Windows:
+
+    - **Required**: `restic`, your OS native scheduler (Linux: `systemd --user`, macOS: `launchd`, Windows: Task Scheduler), and your OS keyring
+    - **For Google Drive targets**: `rclone` (**built with Go 1.24 or later** recommended for `X25519MLKEM768` post-quantum TLS)
+    - **Optional (for FUSE mounting)**: Linux `fuse3` (`fusermount3` / `fusermount`), macOS `macFUSE` or `FUSE-T` (Windows does not support FUSE mounting; use the GUI tree browser and selective restore instead)
+
+    See the [Installation Guide](/getting-started/installation) for setup instructions.
+  </AccordionItem>
+
+  <AccordionItem title="Can I use multiple Google accounts?">
+    Yes. Assign a distinct `rclone_remote` name per target (for example, `kura-gdrive-personal` and `kura-gdrive-work`) and authorize each account separately inside Kura's isolated `rclone.conf`.
+
+    Because Kura's `rclone.conf` is completely isolated from your global `rclone.conf`, remotes never collide with other `rclone` configurations on your machine.
+  </AccordionItem>
+
+  <AccordionItem title="Why does Kura use rclone instead of writing to Google Drive directly from restic?">
+    `restic` has no native Google Drive backend; routing through `rclone` (`rclone:<remote>:<subpath>`) is the official approach. Using `rclone` also gives Kura three practical advantages:
+
+    1. **Post-quantum TLS (PQ-TLS)**: `rclone` built with Go 1.24+ secures Google Drive traffic with `X25519MLKEM768`.
+    2. **Fine-grained API rate-limit tuning**: Kura automatically tunes `connections`, `chunk_size`, `tpslimit`, and `pacer` depending on whether you supply a custom OAuth Client ID.
+    3. **Isolated configuration**: Setting `RCLONE_CONFIG=<ConfigDir>/rclone.conf` keeps OAuth tokens completely separate from your existing `rclone` setup.
+  </AccordionItem>
+</Accordion>
+
+## File Selection & Scheduling
+
+<Accordion>
+  <AccordionItem title="How are .git/ directories and .env files handled?">
+    Defaults are tuned to protect developers from common backup omissions:
+
+    - **`include_git_dir = true`**: `.git/` directories are **included by default** to preserve local commit history, stashes, and unpushed branches.
+    - **`respect_gitignore = true`**: Dependencies and build outputs like `node_modules/` are automatically excluded according to each project's `.gitignore`.
+    - **`include = ["**/.env", "**/.env.local"]`**: `.env` and `.env.local` files—commonly listed in `.gitignore`—are **force-included by default** so local configuration is not lost.
+
+    You can customize all of these per profile or target in the GUI or [`config.toml`](/reference/config-toml).
+  </AccordionItem>
+
+  <AccordionItem title="What happens if a scheduled time passes while my computer is asleep or powered off?">
+    Each OS scheduler's catch-up mechanism automatically runs missed jobs **after the computer wakes or boots**:
+
+    - **Linux (`systemd --user`)**: Timer units set `Persistent=true`, running missed timers on next boot/login.
+    - **macOS (`launchd`)**: `StartCalendarInterval` coalesces missed runs during sleep into a single catch-up execution on wake.
+    - **Windows (Task Scheduler)**: Task XML sets `StartWhenAvailable=true` for catch-up on wake/boot (and `DisallowStartIfOnBatteries=false` so laptops still run on battery).
+
+    If your external drive is unplugged upon waking, the mount guard skips the run safely with exit code `0`.
+  </AccordionItem>
+
+  <AccordionItem title="Why aren't periodic prune and check jobs for Google Drive registered in the OS scheduler?">
+    Running `prune` or full `check` directly against Google Drive generates heavy API traffic and download bandwidth, frequently triggering daily quota limits or rate-limit errors.
+
+    Kura intentionally excludes `type = "gdrive"` targets from scheduled `prune` and `check` registration, and running `kura maintain` directly on a `gdrive` target unconditionally skips (`skipped`). Instead, run `prune` and `check` on your primary local target and let the next mirror sync propagate the compacted repository to Google Drive.
+  </AccordionItem>
+</Accordion>
+
+## Related Documentation
+
+- [Troubleshooting](/troubleshooting/common-issues) — Specific error codes and step-by-step fixes
+- [CLI Reference](/reference/cli) — Headless commands and diagnostic options
+- [Security Model & Post-Quantum Readiness](/architecture/security) — Encryption, PQ-TLS, and signature verification

@@ -1,0 +1,100 @@
+---
+title: 常见问题（FAQ）
+description: 解答脱离 Kura 手动恢复、忘记密码、纯本地运行、支持系统、接入已有 restic 仓库、多 Google 账号、.git 处理及休眠补偿等常见问题。
+icon: help-circle
+sidebar:
+  label: 常见问题（FAQ）
+  order: 2
+---
+
+以下整理了关于 Kura 日常使用、架构设计与灾难恢复的高频疑问。
+
+## 恢复、密码与数据安全
+
+<Accordion>
+  <AccordionItem title="如果未来无法使用 Kura，还能不借助 Kura 恢复备份吗？">
+    可以，**完全支持独立恢复**。Kura 不采用任何专有格式，也没有供应商锁定，底层创建的是 100% 标准的 `restic` 仓库（Google 云端硬盘场景下为经由 `rclone` 后端同步的标准 `restic` 仓库）。
+
+    只要您保留了仓库加密密码，在任意操作系统上直接使用标准 `restic` 与 `rclone` 命令即可列出快照并还原全部文件。具体命令请参阅 [灾难恢复、更换设备与加载现有仓库](/guides/disaster-recovery)。
+  </AccordionItem>
+
+  <AccordionItem title="忘记了仓库加密密码，还能找回或重置吗？">
+    不能，**无法找回**。Kura（以及底层 `restic`）在客户端采用 `AES-256-CTR + Poly1305-AES + scrypt` 实施零知识加密，不存在密码重置功能或任何后门。
+
+    如果另一台电脑上仍有正常运行中的 Kura，您可以尝试在该系统的密钥环（macOS 钥匙串 / GNOME Keyring / Windows 凭据管理器）中查找 `kura:profile:<profile-id>:<target-id>` 条目。日常使用请务必通过密码管理器或纸质记录妥善备份密码。
+  </AccordionItem>
+
+  <AccordionItem title="可以把已有的 restic 仓库直接接入 Kura 使用吗？">
+    可以。通过 **“加载现有备份”** 向导指定现有本地 restic 仓库路径（或 Google 云端硬盘的 `rclone_remote` + `repo_subpath`），并输入原仓库密码即可无缝接管。
+
+    如果只想先安全浏览或提取文件，建议将存储位置的 `mode` 设为 `"restore_only"`（`仅限恢复（只读）`），从根源上杜绝误写入或误执行 `prune`。
+  </AccordionItem>
+</Accordion>
+
+## 支持环境、存储位置与账号配置
+
+<Accordion>
+  <AccordionItem title="不使用 Google 云端硬盘，只用本地外接硬盘可以吗？">
+    完全可以。只需创建仅包含本地存储位置（`type = "local"`）的备份配置，即使系统未安装 `rclone`，`kura check-env` 仍会返回 `healthy: true`，备份、定时计划、恢复与维护等全部功能均可正常使用。
+  </AccordionItem>
+
+  <AccordionItem title="支持哪些操作系统和前置依赖？">
+    全面支持 Linux、macOS 和 Windows 三大桌面平台：
+
+    - **必需依赖**：`restic`，以及各平台原生调度器（Linux：`systemd --user`、macOS：`launchd`、Windows：任务计划程序）与系统密钥环。
+    - **使用 Google 云端硬盘时需要**：`rclone`（为支持后量子 TLS `X25519MLKEM768`，推荐使用 **Go 1.24 及以上编译版本**）。
+    - **使用 FUSE 挂载浏览时需要（可选）**：Linux 需要 `fuse3`（`fusermount3` / `fusermount`），macOS 需要 `macFUSE` 或 `FUSE-T`（Windows 不支持 FUSE，可直接使用 GUI 文件树选择恢复）。
+
+    详细安装步骤请参阅 [安装指南](/getting-started/installation)。
+  </AccordionItem>
+
+  <AccordionItem title="可以同时使用多个 Google 账号吗？">
+    可以。为不同存储位置分别指定不同的 `rclone_remote` 名称（例如 `kura-gdrive-personal`、`kura-gdrive-work`），即可在隔离的专属 `rclone.conf` 中分别授权并绑定多个 Google 账号。
+
+    由于 Kura 专属 `rclone.conf` 与用户全局 `rclone.conf` 完全隔离，不会与您其他用途的 rclone 远程配置产生任何冲突。
+  </AccordionItem>
+
+  <AccordionItem title="为什么不让 restic 直接写入 Google 云端硬盘，而是通过 rclone？">
+    `restic` 本体并不内置 Google 云端硬盘原生后端，官方同样将 `rclone`（`rclone:<remote>:<subpath>`）作为标准集成方案。在此基础上，Kura 借助 `rclone` 还获得了以下关键优势：
+
+    1. **后量子 TLS（PQ-TLS）**：依托 Go 1.24+ 编译的 `rclone`，在通往 Google 云端硬盘的传输链路中启用 `X25519MLKEM768`。
+    2. **精细的 API 速率优化**：根据是否配置自定义 OAuth 客户端 ID，自动调优 `connections`、`chunk_size`、`tpslimit` 与 `pacer` 参数。
+    3. **彻底的配置隔离**：通过环境变量 `RCLONE_CONFIG=<ConfigDir>/rclone.conf` 独立管理 OAuth 令牌，完全不污染用户原有的 rclone 环境。
+  </AccordionItem>
+</Accordion>
+
+## 文件筛选与调度行为
+
+<Accordion>
+  <AccordionItem title=".git/ 目录和 .env 文件默认如何处理？">
+    Kura 的默认策略专为开发者防事故而调校：
+
+    - **`include_git_dir = true`**：默认 **包含 `.git/` 目录**，完整保护本地未推送提交、stash 与分支历史。
+    - **`respect_gitignore = true`**：遵循各项目中的 `.gitignore`，自动排除 `node_modules/` 与构建产物。
+    - **`include = ["**/.env", "**/.env.local"]`**：通常被 `.gitignore` 忽略的 `.env` 和 `.env.local` 默认 **强制包含**，避免关键环境配置遗漏。
+
+    以上规则均可在 GUI 或 [config.toml](/reference/config-toml) 中按配置/存储位置自由调整。
+  </AccordionItem>
+
+  <AccordionItem title="电脑处于休眠或关机状态错过了备份计划时间怎么办？">
+    借助各操作系统原生调度器的补偿机制，**下次开机或唤醒后会自动补执行**：
+
+    - **Linux（`systemd --user`）**：定时器配置了 `Persistent=true`，下次启动后自动补跑错过的任务。
+    - **macOS（`launchd`）**：采用 `StartCalendarInterval`，休眠期间错过的调度会在唤醒后合并补执行一次。
+    - **Windows（任务计划程序）**：任务 XML 启用了 `StartWhenAvailable=true`，开机或唤醒后自动延迟补跑（同时配置 `DisallowStartIfOnBatteries=false`，电池供电下同样照常执行）。
+
+    若唤醒瞬间外接硬盘尚未接上，挂载保护会将其安全跳过（退出码 `0`）。
+  </AccordionItem>
+
+  <AccordionItem title="为什么不会在系统调度器中为 Google 云端硬盘注册定期 prune / check？">
+    直接在 Google 云端硬盘上频繁自动运行 `prune` 或大规模 `check` 会消耗海量 API 请求与下载流量，极易触发每日配额限制或 HTTP 429 速率限制。
+
+    因此，Kura 有意将 `type = "gdrive"` 的 `prune` / `check` 排除在系统调度器自动注册之外，即便手动对其运行 `kura maintain` 也会无条件记录为跳过（`skipped`）。`prune` 与 `check` 统一在本地主要存储位置执行，清理后的精简仓库状态会在下一次镜像同步时自动反映到 Google 云端硬盘。
+  </AccordionItem>
+</Accordion>
+
+## 相关文档
+
+- [常见问题排查](/troubleshooting/common-issues) — 各类错误码与具体排障步骤
+- [CLI 参考](/reference/cli) — 无头命令行与诊断工具说明
+- [安全模型与后量子加密](/architecture/security) — 加密方案、PQ-TLS 与签名校验机制

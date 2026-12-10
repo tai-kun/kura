@@ -1,0 +1,92 @@
+---
+title: Scheduling, Retention & Maintenance
+description: Learn zero-daemon native OS scheduling, OnCalendar syntax, GFS retention with MinKeepGuard, decoupled prune/check, and rotating subset verification.
+icon: clock
+sidebar:
+  label: Scheduling & Retention
+  order: 4
+---
+
+Kura runs automated backups without keeping a GUI daemon resident in memory by delegating directly to your operating system's native scheduler. It also separates lightweight snapshot pruning (`forget`) from heavy maintenance (`prune` and `check`) so daily backups stay fast.
+
+## Zero-Daemon Native OS Schedulers
+
+Whenever you save settings in **Profiles**, Kura automatically generates and synchronizes native scheduler entries for every active writable destination (`enabled = true` and `mode = "read_write"`):
+
+| OS | Native Scheduler | Generated Definition Location |
+| :--- | :--- | :--- |
+| **Linux** | `systemd --user` (`Persistent=true`) | `~/.config/systemd/user/kura-*.{service,timer}` |
+| **macOS** | `launchd` (LaunchAgents) | `~/Library/LaunchAgents/app.kura.backup.*.plist` |
+| **Windows** | Task Scheduler | User-scoped tasks under `\Kura\<job-id>` |
+
+- **Zero idle memory**: Even when the GUI is closed, the OS scheduler invokes `kura run --profile <id> --target <id>` (or `kura maintain ...`) in headless CLI mode without initializing GTK4 or WebView.
+- **Catch-up after sleep**: Missed runs while your machine is asleep or powered off automatically catch up on the next wake or boot.
+- **Overlap prevention (`ProcessLocker`)**: Per-target file locks (Linux/macOS: `flock`, Windows: `LockFileEx`) safely skip overlapping runs if a previous job is still active.
+- **Restore-only protection**: Destinations in `mode = "restore_only"` never have backup or maintenance timers registered.
+
+<Callout type="note" title="Google Drive scheduler jobs">
+Primary local destinations register three jobs: `backup`, `prune`, and `check`. Optional `gdrive` mirror destinations register only the `backup` job (which runs `rclone sync`), because local `prune` results automatically propagate to Google Drive on the next sync.
+</Callout>
+
+## Presets & `OnCalendar` Syntax
+
+Choose a preset in **Backup schedule** or select **Custom** to enter a `systemd` `OnCalendar`-compatible expression. Kura's `ParseStructuredSchedule` translates supported expressions across Linux, macOS, and Windows:
+
+| Preset / Format | Example | Behavior |
+| :--- | :--- | :--- |
+| **Manual only** | `""` (empty) | No automatic schedule (manual runs only) |
+| **Hourly** | `hourly` or `*-*-* *:15:00` | Every hour at `:00` (or the specified minute) |
+| **Daily** | `daily`, `daily 03:00`, `*-*-* 03:00:00` | Daily at the specified time (`daily` alone = `00:00`) |
+| **Weekly** | `weekly`, `weekly Sun 02:30`, `Sun *-*-* 02:30:00` | Weekly on the specified weekday and time (`weekly` alone = Monday `00:00`) |
+| **Monthly** | `*-*-01 04:00:00` | Monthly on the specified day (`1`–`31`) and time |
+
+Weekday tokens accept 3-letter abbreviations (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`) or full names (case-insensitive).
+
+<Callout type="note" title="macOS & Windows fallback for custom OnCalendar expressions">
+On macOS (`launchd`) and Windows (Task Scheduler), if a custom `OnCalendar` expression cannot be parsed by `ParseStructuredSchedule`, Kura falls back safely to a **1-hour interval** (`StartInterval = 3600` on macOS, hourly at `:00` on Windows).
+</Callout>
+
+## GFS Retention & Safety Guard (`MinKeepGuard`)
+
+Kura manages snapshot history using a **GFS (Grandfather-Father-Son)** retention policy:
+
+| Setting | Config Key | Local Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Latest snapshots** | `keep_last` | `5` runs | Always keep the N most recent snapshots |
+| **Daily** | `keep_daily` | `14` days | Keep the latest snapshot per day for the past 14 days |
+| **Weekly** | `keep_weekly` | `8` weeks | Keep the latest snapshot per week for the past 8 weeks |
+| **Monthly** | `keep_monthly` | `12` months | Keep the latest snapshot per month for the past 12 months |
+| **Group by** | `group_by` | `"tags"` | Groups by `profile:<id>` tag so history stays unified across hostname changes or machine migrations |
+| **Safety guard** | `min_keep_guard` | `1` (min `1`) | Guarantees at least 1 latest snapshot is always protected |
+
+### Retention Dry-Run Preview
+
+Click **Retention Dry-Run Preview** in **Profiles** to run `restic forget --dry-run` before any snapshots are removed:
+
+- Example summary: `Keep: 18 | Remove: 4 | Guard: false`
+- If a misconfiguration would delete every snapshot, `min_keep_guard >= 1` triggers (`Guard: true`) and preserves at least the latest snapshot.
+
+## Decoupled `forget` vs. `prune` / `check`
+
+In `restic`, removing old snapshot references (`forget`) takes seconds, whereas reclaiming physical data packs (`prune`) and verifying repository integrity (`check`) are I/O-intensive. Kura decouples them:
+
+```mermaid
+flowchart LR
+  B["Hourly / Daily Backup\n(kura run)"] --> F["Immediate lightweight forget\n(metadata cleanup only)"]
+  P["Weekly Maintenance\n(kura maintain --mode prune)\nDefault: Sun *-*-* 03:00:00"] --> PR["Reclaim unused pack files\nand free disk space"]
+  C["Monthly Maintenance\n(kura maintain --mode check)\nDefault: *-*-01 04:00:00"] --> CH["Rotating integrity check\n--read-data-subset 1/10 -> 2/10 ..."]
+```
+
+### Rotating Subset Integrity Verification (`--read-data-subset`)
+
+Reading 100% of a large repository on every check can be slow. Scheduled `check` runs use `check_read_data_subset` (local default: `10%`) and persist a rotation cursor (`1/10` → `2/10` → … → `10/10` → `1/10`) in SQLite (`history.db`'s `cursors` table). Over 10 cycles, **100% of stored data blocks are verified** while keeping each run lightweight.
+
+<Callout type="tip" title="Safe 3-condition auto-unlock for stale locks">
+If a power loss or crash leaves a stale lock behind, Kura inspects `restic list locks --json` and runs `restic unlock` (never `--remove-all`) **only when all three conditions hold**:
+
+1. The lock's `hostname` matches the current machine.
+2. The lock's `pid` is no longer running on the OS.
+3. The lock age exceeds `auto_unlock_stale_minutes` (default: 30 minutes).
+
+If any condition fails (e.g., another host or an active process holds the lock), auto-unlock aborts safely and raises a warning.
+</Callout>

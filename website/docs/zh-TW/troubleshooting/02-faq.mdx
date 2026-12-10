@@ -1,0 +1,100 @@
+---
+title: 常見問答（FAQ）
+description: 解答不靠 Kura 還原、遺失密碼、僅用本機外接硬碟、支援系統、連結現有 restic、多 Google 帳戶、.git 處理與睡眠補執行的疑問。
+icon: help-circle
+sidebar:
+  label: 常見問答（FAQ）
+  order: 2
+---
+
+本頁彙整關於 Kura 日常運作、設計架構與災難復原最常見的問題與解答。
+
+## 還原、密碼與資料安全性
+
+<Accordion>
+  <AccordionItem title="如果以後無法使用 Kura，可以不靠 Kura 還原備份嗎？">
+    可以，**完全能獨立還原**。Kura 絕不使用私有格式或廠商綁定，建立的是標準的 `restic` 儲存庫（Google 雲端硬碟亦為透過 `rclone` 同步的標準 `restic` 儲存庫）。
+
+    只要手邊保有儲存庫密碼，在任何作業系統上單獨使用 `restic` 與 `rclone` 即可直接列出快照並還原。詳細步驟請參閱 [災難復原與換機指南](/guides/disaster-recovery)。
+  </AccordionItem>
+
+  <AccordionItem title="遺失儲存庫密碼了，有辦法找回來嗎？">
+    沒辦法，**無法復原**。Kura（及 `restic`）在用戶端採用 `AES-256-CTR + Poly1305-AES + scrypt` 零知識加密，沒有任何密碼重設機制或後門。
+
+    如果另一台電腦上的 Kura 仍可運作，也許還能從該電腦的作業系統鑰匙圈（macOS 鑰匙圈 / GNOME Keyring / Windows 認證管理員）查閱 `kura:profile:<profile-id>:<target-id>` 項目。平時務必將密碼妥善保存於密碼管理員或紙本備份。
+  </AccordionItem>
+
+  <AccordionItem title="可以將既有的 restic 儲存庫連結到 Kura 使用嗎？">
+    可以。只需指定既有本機 restic 儲存庫路徑（或 Google 雲端硬碟的 `rclone_remote` 與 `repo_subpath`）並登錄原本的儲存庫密碼，就能直接沿用。
+
+    若想先確認讀取與還原功能，建議以 `mode = "restore_only"`（僅限還原）模式連結，即可徹底排除誤寫快照或誤執行 `prune` 的風險。
+  </AccordionItem>
+</Accordion>
+
+## 支援環境、儲存位置與帳戶組態
+
+<Accordion>
+  <AccordionItem title="可以不使用 Google 雲端硬碟，僅用本機或外接式硬碟嗎？">
+    可以，完全沒問題。只要建立僅含本機目標（`type = "local"`）的備份設定，即使未安裝 `rclone`，`kura check-env` 仍會回報 `healthy: true`，所有備份、排程、還原與維護功能皆可正常運作。
+  </AccordionItem>
+
+  <AccordionItem title="支援哪些作業系統與前置套件？">
+    支援 Linux、macOS 與 Windows 三大平台：
+
+    - **必備**：`restic`，以及各作業系統標準排程器（Linux：`systemd --user`、macOS：`launchd`、Windows：工作排程器）與作業系統鑰匙圈
+    - **使用 Google 雲端硬碟時**：`rclone`（建議使用 **Go 1.24 以上建置版**，以支援後量子 TLS `X25519MLKEM768`）
+    - **使用 FUSE 掛載瀏覽功能時（選用）**：Linux 需 `fuse3`（`fusermount3` / `fusermount`）、macOS 需 `macFUSE` 或 `FUSE-T`（Windows 不支援 FUSE，請使用 GUI 檔案樹狀選擇還原）
+
+    詳細安裝步驟請參閱 [安裝指南](/getting-started/installation)。
+  </AccordionItem>
+
+  <AccordionItem title="可以同時區分多個 Google 帳戶使用嗎？">
+    可以。只要為不同目標指定各自的 `rclone_remote` 名稱（例如 `kura-gdrive-personal`、`kura-gdrive-work`），即可在隔離的 `rclone.conf` 中分別授權並登錄不同的 Google 帳戶。
+
+    由於 Kura 專用的 `rclone.conf` 與使用者既有的全域 `rclone.conf` 完全隔離，不會與其他用途的 rclone 遠端設定產生衝突。
+  </AccordionItem>
+
+  <AccordionItem title="為什麼不讓 restic 直接寫入 Google 雲端硬碟，而是透過 rclone？">
+    `restic` 本身並未內建 Google 雲端硬碟原生後端，官方標準架構即是透過 `rclone`（`rclone:<remote>:<subpath>`）。此外，Kura 透過 `rclone` 還能獲得以下實務優勢：
+
+    1. **後量子 TLS（PQ-TLS）**：搭配 Go 1.24+ 建置的 `rclone`，可在連線至 Google 雲端硬碟時啟用 `X25519MLKEM768`。
+    2. **細緻的 API 速率限制調校**：可依據是否設定自訂 OAuth 用戶端 ID，自動調整 `connections`、`chunk_size`、`tpslimit` 與 `pacer`。
+    3. **設定檔完全隔離**：透過環境變數 `RCLONE_CONFIG=<ConfigDir>/rclone.conf`，獨立管理 OAuth 權杖而不汙染使用者既有的 rclone 環境。
+  </AccordionItem>
+</Accordion>
+
+## 檔案篩選與排程行為
+
+<Accordion>
+  <AccordionItem title=".git/ 目錄與 .env 檔案會如何處理？">
+    預設值針對開發者常見的遺漏事故取得了理想平衡：
+
+    - **`include_git_dir = true`**：`.git/` 目錄預設**納入備份**（保護本機提交紀錄、stash 與分支資訊）。
+    - **`respect_gitignore = true`**：`node_modules/` 與建置產物會依各專案的 `.gitignore` 自動排除。
+    - **`include = ["**/.env", "**/.env.local"]`**：常被寫入 `.gitignore` 的 `.env` 與 `.env.local` 預設會**強制包含**，防止遺漏重要環境設定。
+
+    這些規則皆可針對各個備份設定與目標，透過 GUI 或 [config.toml](/reference/config-toml) 自由調整。
+  </AccordionItem>
+
+  <AccordionItem title="如果電腦在預定時間處於睡眠或關機狀態，會發生什麼事？">
+    透過各作業系統排程器的補執行機制，**下次喚醒或開機後會自動補執行備份**：
+
+    - **Linux（`systemd --user`）**：計時器單元啟用 `Persistent=true`，開機後會自動補執行錯過的排程。
+    - **macOS（`launchd`）**：採用 `StartCalendarInterval`，睡眠期間錯過的作業會在喚醒時合併執行一次。
+    - **Windows（工作排程器）**：工作 XML 設定 `StartWhenAvailable=true`，開機或喚醒後會延遲補執行（同時設 `DisallowStartIfOnBatteries=false`，使用電池時也能運作）。
+
+    此外，若喚醒當下外接式硬碟未接上，掛載防護會將其安全略過（結束碼 `0`）。
+  </AccordionItem>
+
+  <AccordionItem title="為何 Google 雲端硬碟的定期 prune / check 不會登錄到系統排程器？">
+    在 Google 雲端硬碟上頻繁自動執行 `prune` 或大規模 `check`，會耗費龐大的 API 請求與下載頻寬，極易觸發單日配額上限或速率限制。
+
+    因此 Kura 刻意將 `type = "gdrive"` 的 `prune` / `check` 排除於作業系統排程器的自動登錄對象之外；即使直接對 `gdrive` 目標執行 `kura maintain`，也會無條件記錄為略過（`skipped`）。`prune` 與 `check` 均在主要本機目標執行，整理後的結果再由下次鏡像同步自動反映至 Google 雲端硬碟。
+  </AccordionItem>
+</Accordion>
+
+## 相關文件
+
+- [常見問題與排解](/troubleshooting/common-issues) — 具體錯誤代碼與排除步驟
+- [CLI 參考手冊](/reference/cli) — 無介面執行與診斷指令規格
+- [安全模型與後量子防護](/architecture/security) — 加密、PQ-TLS 與簽章驗證機制

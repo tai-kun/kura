@@ -1,0 +1,255 @@
+---
+title: CLI 参考
+description: 详细说明 kura 命令的全部子命令、参数标志、退出码规范、标准输出与标准错误行为，以及 systemd 用户定时器和 cron 的集成配置示例。
+icon: terminal
+sidebar:
+  label: CLI 参考
+  order: 1
+---
+
+Kura 采用 **单二进制文件（GUI + CLI 一体化）** 设计。不带参数直接运行 `kura` 时会启动桌面 GUI（Wails v3）；只要传入至少一个参数，程序便会立即以无头 CLI 模式运行，全程不初始化 Wails、GTK4、Wayland 或 WebView。
+
+因此，无论是操作系统调度器（`systemd`、`launchd`、任务计划程序）还是通过 SSH 连接的无桌面服务器环境，都能轻量、安全地执行备份与维护。
+
+## 命令一览
+
+| 命令 | 简介 | 主要用途 |
+| --- | --- | --- |
+| `kura`（无参数） | 启动桌面 GUI | 日常操作、配置管理、恢复与差异比较 |
+| `kura run` | 对指定配置与存储位置执行备份 | 手动备份、操作系统调度器定时运行 |
+| `kura maintain` | 对仓库执行 `prune`（空间清理）或 `check`（完整性校验） | 定期维护、手动校验 |
+| `kura password-helper` | 从系统密钥环读取仓库密码并输出至标准输出 | 供 `restic --password-command` 内部调用 |
+| `kura diag` | 生成已自动脱敏的诊断 ZIP 压缩包 | 故障排查、提交问题反馈 |
+| `kura check-env` | 检查 `restic`、`rclone`（含 PQ-TLS 支持）、FUSE 与调度器状态 | 环境诊断、安装核验 |
+| `kura version` | 显示版本号、提交哈希与构建时间 | 查看版本（等同于 `--version` / `-v`） |
+| `kura help` | 将用法说明输出到标准错误 | 查看帮助（等同于 `--help` / `-h`） |
+
+## 退出码规范
+
+所有 CLI 子命令均严格遵循以下退出码约定：
+
+| 退出码 | 含义 | 典型场景 |
+| --- | --- | --- |
+| `0` | 正常结束，或安全跳过 | 备份/维护成功、因外接硬盘未挂载或进程锁而跳过、`check-env` 返回 `healthy: true`、显示 `version` / `help` |
+| `1` | 运行时错误 | 配置读取失败、`restic` / `rclone` 执行报错、密钥环缺少密码、诊断 ZIP 写入失败、`check-env` 缺少必需组件 |
+| `2` | 参数或输入校验错误 | 未知子命令、非法标志、缺少必填标志、非法的配置 ID / 存储位置 ID / 触发类型 / 幂等键 / 输出路径 |
+
+<Callout type="note" title="为什么安全跳过时退出码仍为 0？">
+  当外接硬盘未连接（`error.target.unmounted`）或同一存储位置已有其他进程运行（`error.process.locked`）时，`kura run` 与 `kura maintain` 会将其记录为 **跳过（`skipped`）** 而非异常失败，并返回 **退出码 `0`**。这可以避免 `systemd` 定时器或 `cron` 在每次拔出外接硬盘时反复触发失败告警。具体的跳过原因仍会输出到标准错误（`stderr`）。
+</Callout>
+
+## 标准输出、标准错误与日志行为
+
+- **标准输出（`stdout`）**：仅输出命令的正常结果（执行摘要、JSON、版本信息或 `password-helper` 的原始密码字节流）。
+- **标准错误（`stderr`）**：输出错误信息、跳过原因以及 `help` 用法说明。错误信息按 `LC_ALL` → `LC_MESSAGES` → `LANG` 顺序识别系统区域设置并自动本地化，且所有输出均经过敏感信息脱敏（`RedactSecrets`）。
+- **结构化日志（`kura.jsonl`）**：除 `password-helper` 外，所有 CLI 运行都会在各平台状态目录下的 `kura.jsonl` 中追加英文固定的 JSONL 日志（权限 `0600`）。具体路径请参阅 [文件布局与目录结构](/reference/file-layout)。
+
+## 子命令详解
+
+### `kura run`
+
+对指定的备份配置与存储位置执行备份。
+
+```bash
+kura run --profile <profile-id> --target <target-id> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### 参数标志
+
+| 标志 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--profile <id>` | 必填 | — | 目标配置 ID（以字母或数字开头，1–64 字符，仅允许 `[a-zA-Z0-9._-]`，禁止 `..`） |
+| `--target <id>` | 必填 | — | 目标存储位置 ID（校验规则与配置 ID 相同） |
+| `--trigger <source>` | 可选 | `schedule` | 触发来源，仅允许 `manual` 或 `schedule` |
+| `--idempotency-key <key>` | 可选 | `""` | 防止重复执行的幂等键（最多 128 字符，仅允许字母、数字及 `._:/-`） |
+
+#### 输出示例
+
+成功时，标准输出打印一行执行摘要：
+
+```text
+backup success: snapshot=8f3a1c92 new=14 changed=3 bytes_added=4829184
+```
+
+<Callout type="tip" title="合理使用 --idempotency-key">
+  在脚本、CI 或外部编排系统中使用带重试逻辑的 `kura run` 时，传入唯一执行 ID（例如 `nightly-2026-05-01`）作为 `--idempotency-key`，Kura 内置的幂等性保护（`IdempotencyGuard`）即可防止同一批次被重复执行。
+</Callout>
+
+### `kura maintain`
+
+对指定仓库执行维护操作（清理废弃快照数据块并压缩，或执行数据完整性校验）。
+
+```bash
+kura maintain --profile <profile-id> --target <target-id> --mode <prune|check> [--trigger manual|schedule] [--idempotency-key <key>]
+```
+
+#### 参数标志
+
+| 标志 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--profile <id>` | 必填 | — | 目标配置 ID |
+| `--target <id>` | 必填 | — | 目标存储位置 ID |
+| `--mode <mode>` | 必填 | — | 维护模式：`prune`（应用保留策略并清理空间）或 `check`（完整性校验） |
+| `--trigger <source>` | 可选 | `schedule` | 触发来源，仅允许 `manual` 或 `schedule` |
+| `--idempotency-key <key>` | 可选 | `""` | 防止重复执行的幂等键 |
+
+#### 输出示例
+
+```text
+maintain (prune) success
+```
+
+<Callout type="note" title="Google 云端硬盘存储位置的维护行为">
+  针对 Google 云端硬盘存储位置（`type = "gdrive"`），`RunMaintenance` 会无条件记录为 **跳过（`skipped`，退出码 `0`）**。`prune` 与 `check` 仅在本地主要存储位置上执行，清理后的仓库状态会在下一次镜像同步时自动同步至 Google 云端硬盘。
+</Callout>
+
+### `kura password-helper`
+
+从操作系统密钥环读取仓库加密密码，并以 **不含换行符的原始字节流** 输出到标准输出。该命令由 Kura 在调用 `restic --password-command` 时内部自动触发。
+
+```bash
+kura password-helper --key <keyring-key>
+```
+
+#### 参数标志
+
+| 标志 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--key <keyring-key>` | 必填 | — | 密钥环键名（格式：`kura:profile:<profile-id>:<target-id>`） |
+
+#### 安全机制
+
+- **完全禁止日志输出**：执行 `password-helper` 时绝不写入 `kura.jsonl`，也不会向标准错误输出任何内容（包括参数解析错误）。
+- **配置文件白名单校验**：仅当传入的键名对应 `config.toml` 中已注册的配置与存储位置时才允许读取；未注册的键名直接返回退出码 `1` 并拒绝。
+- **辅助存储位置回退**：若辅助存储位置专属键名下未找到密码，会自动回退读取同一配置中主要存储位置的密钥环键名。
+- **内存清零**：输出完毕后，立即通过 `defer clear(secretBytes)` 将保存密码的字节切片清零后再退出进程。
+
+### `kura diag`
+
+将环境诊断结果、配置文件、近期运行记录（最多 200 条）与结构化日志（单文件上限 10 MiB，总计上限 32 MiB）打包导出为一个 ZIP 文件。所有内容都会自动经过敏感信息脱敏处理。
+
+```bash
+kura diag --out <path/to/bundle.zip> [--anonymize-paths]
+```
+
+#### 参数标志
+
+| 标志 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--out <path>` | 必填 | — | 输出文件的绝对路径（支持 `~` 展开，必须以 `.zip` 结尾）；禁止指向符号链接或 Kura 自身的配置/数据目录内部 |
+| `--anonymize-paths` | 可选 | `false` | 将用户主目录替换为 `<HOME>`、主机名替换为 `<HOST>`、用户名替换为 `<USER>` 以实现路径匿名化 |
+
+#### 运行示例
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+```text
+diagnostic bundle written to /home/alice/Desktop/kura-diag.zip
+```
+
+### `kura check-env`
+
+检测 Kura 运行所依赖的外部二进制程序及操作系统特性是否就绪。
+
+```bash
+kura check-env [--json]
+```
+
+#### 参数标志
+
+| 标志 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--json` | 可选 | `false` | 以格式化 JSON 形式输出检测结果到标准输出 |
+
+#### 检测项与健康判定标准
+
+- **restic**：二进制文件是否存在、可执行性及版本字符串
+- **rclone**：二进制文件是否存在、版本号、编译所用的 Go 版本，以及后量子 TLS（`pq-tls`：要求 Go 1.24 及以上且 `GODEBUG` 未禁用 ML-KEM 或 TLS 1.3）
+- **fuse**：仓库挂载功能可用性（Linux：`fusermount3` / `fusermount`；macOS：`macFUSE` / `FUSE-T`；Windows：不支持）
+- **scheduler**：操作系统原生调度器（`systemd --user` / `launchd` / 任务计划程序）的可用性
+
+当且仅当 **`restic` 可用且操作系统调度器可用** 时，`healthy` 为 `true`（退出码 `0`）。对于仅使用本地备份或不依赖 FUSE 挂载的场景，`rclone` 与 `fuse` 并非必需项，未安装时 `healthy` 依然可以为 `true`。
+
+#### 文本输出示例
+
+```text
+Kura 1.0.0 (linux/amd64)
+  restic:    available=true (restic 0.17.3 compiled with go1.24.1 on linux/amd64)
+  rclone:    available=true (v1.69.1, go=go1.24.1, pq-tls=true)
+  fuse:      supported=true available=true (fusermount3)
+  scheduler: ok=true (systemd --user)
+```
+
+### `kura version` / `kura help`
+
+```bash
+kura version
+# kura 1.0.0 (commit=abc1234 built=2026-05-01T00:00:00Z)
+
+kura help
+```
+
+`version` 也可写作 `--version` / `-v`，`help` 也可写作 `--help` / `-h`。
+
+## systemd 与 cron 集成示例
+
+常规情况下，定时任务由 Kura GUI 在保存配置时自动同步注册（详见 [运行计划、世代管理与维护](/guides/scheduling-and-retention)）。在服务器或自定义运维场景下需要手动配置时，可参考以下范例：
+
+<Tabs>
+  <Tab title="systemd 用户定时器（Linux）">
+    Kura 自动生成的单元包含 `Type=oneshot`、`ExecStart`、`OnCalendar` 和 `Persistent=true`。下方示例中的 `Nice`、`IOSchedulingClass` 与 `RandomizedDelaySec` 为手动部署时用于平滑系统负载的可选调优项。
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.service"
+    [Unit]
+    Description=Kura Backup (work / local)
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/bin/kura run --profile work --target local --trigger schedule
+    Nice=10
+    IOSchedulingClass=idle
+    ```
+
+    ```ini title="~/.config/systemd/user/kura-backup-work-local.timer"
+    [Unit]
+    Description=Kura Backup Timer (work / local)
+
+    [Timer]
+    OnCalendar=hourly
+    Persistent=true
+    RandomizedDelaySec=180
+
+    [Install]
+    WantedBy=timers.target
+    ```
+
+    创建单元文件后，执行以下命令启用：
+
+    ```bash
+    systemctl --user daemon-reload
+    systemctl --user enable --now kura-backup-work-local.timer
+    ```
+  </Tab>
+  <Tab title="cron（Linux / macOS）">
+    在 `cron` 环境中，`PATH` 与密钥环所需的桌面会话环境变量通常极度精简。请务必使用 `kura` 的绝对路径，并显式传入 `--trigger schedule`。
+
+    ```text title="crontab -e"
+    # 每小时第 15 分钟执行本地备份
+    15 * * * * /usr/local/bin/kura run --profile work --target local --trigger schedule
+
+    # 每周日 03:00 执行 prune 清理
+    0 3 * * 0 /usr/local/bin/kura maintain --profile work --target local --mode prune --trigger schedule
+
+    # 每月 1 日 04:00 执行完整性检查
+    0 4 1 * * /usr/local/bin/kura maintain --profile work --target local --mode check --trigger schedule
+    ```
+  </Tab>
+</Tabs>
+
+## 相关文档
+
+- [配置文件 `config.toml` 参考](/reference/config-toml) — `kura run` / `kura maintain` 读取的全部配置字段
+- [文件布局与目录结构](/reference/file-layout) — 日志与操作系统调度器文件的存放路径
+- [常见问题排查](/troubleshooting/common-issues) — 遇到退出码 `1` 或各类错误码时的处理方法

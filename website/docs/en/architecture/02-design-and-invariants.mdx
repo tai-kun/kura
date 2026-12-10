@@ -1,0 +1,174 @@
+---
+title: Architecture & Reliability Design
+description: Explore Kura's hexagonal architecture, boundary types, 3-condition safe auto-unlock, resilience controls, lock rank hierarchy, and fail-closed matrix.
+icon: cpu
+sidebar:
+  label: Architecture & Reliability Design
+  order: 2
+---
+
+The highest priorities for a backup tool are **never corrupting data, never deleting snapshots by mistake, and always failing on the safe side when something goes wrong**. Kura combines Go's type system with distributed-systems resilience patterns to enforce safety structurally.
+
+## Hexagonal Architecture (Ports & Adapters)
+
+Kura isolates its core business logic (`internal/core/`) from external technologies (Wails GUI, OS schedulers, `restic`, `rclone`, and SQLite). All dependency arrows point inward toward `port` interfaces.
+
+```mermaid
+flowchart TB
+  subgraph In["Inbound Adapters (adapter.in)"]
+    Wails["Wails v3 GUI (internal/app/wails)"]
+    CLI["Headless CLI (internal/app/cli)"]
+  end
+
+  subgraph Core["Core Layer (internal/core)"]
+    Usecase["Use Cases (usecase)"]
+    Domain["Domain Models & Invariants (domain)"]
+    Config["Config Validation & Normalization (config)"]
+    Scanner["File Scanner (scanner)"]
+    Resilience["Resilience Controls (resilience)"]
+    Port["Port Interfaces (port)"]
+  end
+
+  subgraph Out["Outbound Adapters (adapter.out)"]
+    Engine["Backup Engine restic / rclone (engine)"]
+    Dest["Destination Adapters local / gdrive (destination)"]
+    Platform["OS Abstraction, Keyring & Scheduler (platform)"]
+    Store["SQLite Run History Store (store)"]
+    Updater["Updater ML-DSA-87 (updater)"]
+    I18n["Localization Catalog (i18n)"]
+  end
+
+  Wails --> Usecase
+  CLI --> Usecase
+  Usecase --> Domain
+  Usecase --> Config
+  Usecase --> Scanner
+  Usecase --> Resilience
+  Usecase --> Port
+  Engine -.->|implements| Port
+  Dest -.->|implements| Port
+  Platform -.->|implements| Port
+  Store -.->|implements| Port
+  Updater -.->|implements| Port
+  I18n -.->|implements| Port
+```
+
+Because of this separation, the GUI and CLI share the exact same use cases, validation logic, and resilience mechanisms, while the core layer can be unit-tested quickly without external binaries or OS dependencies.
+
+---
+
+## `Parse, don't validate` Boundary Types
+
+Rather than passing raw `string` or `int` values deep into the core layer, Kura parses inputs at the system boundary (CLI arguments, GUI RPC calls, and `config.toml` loading) into **dedicated types that enforce invariants at construction time**. Invalid values are rejected before reaching business logic.
+
+| Boundary Type | Represents | Key Validation Rules |
+| --- | --- | --- |
+| `ProfileID` | Profile ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..` |
+| `TargetID` | Target ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..` |
+| `SnapshotID` | Snapshot ID | Hexadecimal prefix or `latest` only (prevents command injection) |
+| `ScheduleExpr` | Schedule expression | Empty string, or 1–128 chars matching `^[a-zA-Z0-9*:,./ -]{1,128}$` |
+| `KeyringKey` | Keyring key | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`, no `..` |
+| `RcloneRemoteName` | rclone remote name | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..` |
+| `IdempotencyKey` | CLI idempotency key | Max 128 chars, alphanumerics and `._:/-` only |
+| `ValidatedTriggerSource` | Execution trigger | `manual` or `schedule` only |
+| `ValidatedMaintenanceMode` | Maintenance mode | `prune` or `check` only |
+| `ReadDataSubset` | `check` verification subset | Empty string, `1%`–`100%`, fraction `n/m` (`1 <= n <= m`), or size `[1-9][0-9]*[KMGTP]?` |
+| `ValidatedRetention` | Retention policy | Valid `group_by`, `min_keep_guard >= 1`, total keep counts `>= min_keep_guard` |
+| `SafePath` | File or subpath | Rejects NUL bytes, control characters, path traversal (`..`), and symlink escapes |
+
+---
+
+## 3-Condition Safe Auto-Unlock
+
+If a machine loses power or sleeps mid-backup, a stale lock can remain in the restic repository. Running `restic unlock --remove-all` blindly is dangerous because it can corrupt a repository actively being written to by another host or process.
+
+When Kura detects a repository lock conflict, it automatically runs `restic unlock` (never `--remove-all`) **only if all three conditions hold simultaneously**:
+
+1. **Same host**: The hostname recorded in the lock matches the current host (otherwise stops with `error.lock.active_other_host`).
+2. **Process is not alive**: The PID recorded in the lock no longer exists on the OS (otherwise stops with `error.lock.active_same_host`).
+3. **Sufficient age**: The lock's age is at least `recovery.auto_unlock_stale_minutes` (default **30 minutes**; otherwise stops with `error.lock.too_fresh`).
+
+```mermaid
+flowchart TD
+  Start["Repository lock detected"] --> C1{"1. lock.Hostname == current host?"}
+  C1 -- "No" --> E1["Stop: error.lock.active_other_host"]
+  C1 -- "Yes" --> C2{"2. PID process already exited?"}
+  C2 -- "No" --> E2["Stop: error.lock.active_same_host"]
+  C2 -- "Yes" --> C3{"3. Age >= auto_unlock_stale_minutes?"}
+  C3 -- "No" --> E3["Stop: error.lock.too_fresh"]
+  C3 -- "Yes" --> Unlock["Safely run restic unlock and retry"]
+```
+
+---
+
+## Resilience Mechanisms (`internal/core/resilience`)
+
+Kura includes safeguards against transient network drops, Google Drive API rate limits, duplicate executions, and high-frequency progress floods.
+
+### Exponential backoff with jitter
+
+On transient failures (`error.engine.transient` and `error.engine.rate_limited`), Kura retries automatically according to `recovery.retry_max_attempts` and `recovery.retry_initial_delay_sec`:
+
+- Exponential multiplier is capped at `2^20` (preventing overflow), with a single-wait cap of **5 minutes**.
+- Each delay adds **25% random jitter** to prevent thundering herds across multiple targets or reconnects.
+- Retries stop immediately once the overall retry time budget (`maxRetryTime`: **15 minutes** for standard transient errors, **45 minutes** for rate-limit errors) is exceeded.
+
+### Per-URI circuit breaker (`KeyedBreakers`)
+
+Each destination repository URI has an independent circuit breaker (default: **opens after 3 consecutive failures, transitions to Half-Open after 60 seconds**).
+
+- A failing destination is isolated (`error.engine.circuit_open`) to avoid futile retries and wasted API quota, while backups to other healthy destinations continue unaffected.
+
+### Idempotency guard (`IdempotencyGuard`)
+
+Prevents duplicate execution from CLI `--idempotency-key` retries or rapid GUI double-clicks:
+
+- **Singleflight**: If a request with the same key is already in flight, Kura shares the ongoing execution instead of launching a second one.
+- **Bounded FIFO cache**: Completed results are retained in a size-bounded cache so duplicate requests receive the exact same result without unbounded memory growth.
+
+### Backpressure control (`BackpressureSink`)
+
+During large scans or backups, forwarding every high-frequency `restic` progress event straight to the GUI can overwhelm the WebView and freeze the interface.
+
+- `BackpressureSink` bounds in-flight events and safely drops intermediate progress updates in favor of the latest state when consumers fall behind. The number of dropped events is recorded in `DetailLog` on completion.
+
+---
+
+## Lock Rank Hierarchy (`OrderedMutex`)
+
+To prevent deadlocks structurally across concurrent goroutines, Kura defines mutexes as **numerically ranked `OrderedMutex` locks**. Locks may only be acquired in strictly ascending rank order, enforced in both tests and runtime checks.
+
+| Rank | Constant | Lock Scope / Purpose |
+| --- | --- | --- |
+| `10` | `RankConfig` | Reading and writing configuration (`config.toml`) |
+| `20` | `RankProfile` | Profile-level operations |
+| `30` | `RankTarget` | `backup.targets` (per-target execution control) |
+| `40` | `RankRun` | `backup.runs` (active job state management) |
+| `50` | `RankIdempotency` | `idempotency.results` (idempotency cache) |
+| `60` | `RankCache` | `swr.cache` (Stale-While-Revalidate cache) |
+| `70` | `RankMount` | `restore.mounts` (FUSE mount state management) |
+| `80` | `RankBreakerRegistry` | `breakers.registry` (per-URI circuit breaker registry) |
+| `90` | `RankBreakerState` | `breakers.state` (individual breaker state transitions) |
+
+---
+
+## Fail-Closed / Fail-Open Matrix
+
+Kura explicitly classifies every safety boundary into operations that must halt on failure (**Fail-Closed**) and auxiliary operations that should not block core backup or restore workflows (**Fail-Open**).
+
+| Feature / Boundary | Policy | Failure Behavior & Design Rationale |
+| --- | --- | --- |
+| Mount guard (`mount_guard`) | **Fail-Closed** | Skips backup (`error.target.unmounted`) if `mount_point` is unmounted or `marker_file` is missing, preventing accidental writes into an empty local mount directory |
+| Release signature verification (`release_signature_verification`) | **Fail-Closed** | Immediately aborts updates if `ML-DSA-87` signature or `SHA256SUMS` verification fails or is missing |
+| Safe auto-unlock (`auto_unlock_safety`) | **Fail-Closed** | Refuses to unlock and stops if any of the 3 conditions is unmet, protecting active processes or other hosts |
+| Minimum retention guard (`retention_min_keep_guard`) | **Fail-Closed** | Rejects config saves and `prune` runs when total keep counts fall below `min_keep_guard` (minimum 1), preventing accidental deletion of all snapshots |
+| Restore & diagnostic path check (`restore_destination_and_diag_path`) | **Fail-Closed** | Rejects symlinks, path traversal (`..`), and output paths inside Kura's config or data directories |
+| Version comparison (`isNewerVersion`) | **Fail-Closed** | Treats unparseable semantic version strings as not newer, preventing erroneous upgrades |
+| Startup update check (`startup_update_check`) | **Fail-Open** | Offline environments or GitHub API failures never block app startup, backups, or restores |
+| Desktop notifications & auxiliary logs (`desktop_notifications_and_logs`) | **Fail-Open** | Missing notification daemons or delivery errors never alter a backup job's success/failure outcome |
+
+## Related Documentation
+
+- [Security Model & Post-Quantum Readiness](/architecture/security) — Encryption, keyring, and ML-DSA-87 signing details
+- [`config.toml` Reference](/reference/config-toml) — Configuration options for `recovery` and `retention`
+- [Troubleshooting](/troubleshooting/common-issues) — Handling lock conflicts and circuit breaker trips

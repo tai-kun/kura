@@ -1,0 +1,117 @@
+---
+title: Destinations & Cloud Mirroring
+description: Configure local mount guards, isolated rclone.conf with Google Drive OAuth, custom OAuth auto-tuning, and per-destination bandwidth limits.
+icon: hard-drive
+sidebar:
+  label: Destinations & Cloud
+  order: 3
+---
+
+Kura uses **Local Storage (`local`)** as the **Primary destination (`primary = true`)** and lets you add **Google Drive (`gdrive`)** as an optional encrypted offsite mirror. Depending on your needs, you can run local-only, local + Google Drive mirror, or Google Drive-only profiles.
+
+## Local Storage & External Drive Mount Guard
+
+You can point a local destination at a second internal disk, an external USB HDD/SSD, or a mounted NAS share (SMB/NFS).
+
+### Mount Check Path (`mount_point`) & Marker File (`.kura-target`)
+
+When backing up to a removable drive or NAS, scheduled jobs that fire while the drive is unplugged could accidentally write gigabytes into an empty mount-point directory on your internal disk.
+
+To prevent this, Kura enforces a **dual mount guard** before every run whenever `mount_point` is set:
+
+1. **OS mount verification**: Confirms `mount_point` is actively mounted (Linux: `/proc/self/mountinfo`, macOS: `/Volumes/` check, Windows: drive presence check). Root paths (like `/` or `C:\`) cannot be used as `mount_point`, and `repo_path` must reside inside `mount_point`.
+2. **Marker file verification**: Confirms the marker file (default: `.kura-target`) exists inside `mount_point`.
+
+<Steps>
+  <Step title="Connect your drive and note its mount path">
+    For example, `/mnt/backup` on Linux or `/Volumes/BackupHDD` on macOS.
+  </Step>
+  <Step title="Create the marker file at the drive root">
+    ```bash
+    # Linux
+    touch /mnt/backup/.kura-target
+
+    # macOS
+    touch /Volumes/BackupHDD/.kura-target
+    ```
+  </Step>
+  <Step title="Configure Destination & Mount check path">
+    - **Destination folder path**: `/mnt/backup/kura/personal`
+    - **Mount check path (optional)**: `/mnt/backup`
+  </Step>
+</Steps>
+
+If a scheduled run triggers while the drive is unplugged, Kura safely skips it with `Skipped backup because destination /mnt/backup is not mounted.` (CLI exit code `0`) and displays **Unmounted** on the Dashboard.
+
+## How Google Drive Encrypted Mirroring Works
+
+When you add Google Drive via **Add Google Drive** on a local-first profile:
+
+- Kura mirrors the entire encrypted local `restic` repository to Google Drive via `rclone sync` on an independent schedule (default: `daily`).
+- Local `backup`, `forget`, and `prune` changes propagate automatically to Google Drive on the next sync.
+- Local backup/maintenance and Google Drive sync share a **profile-level exclusive lock**, ensuring an in-progress or partially pruned repository is never uploaded mid-operation.
+- **Deletion safety guards** run before every `rclone sync`:
+  - Verifies the primary local destination is mounted and contains a valid `restic` `config` file so an empty folder can never wipe cloud backups.
+  - Enforces `--max-delete 5000` to block abnormal mass deletions.
+
+### Isolated `rclone.conf` & Least-Privilege OAuth
+
+Kura never touches your personal `~/.config/rclone/rclone.conf`. Instead, it maintains an **app-isolated `rclone.conf`** (permissions `0600`):
+
+- **Linux**: `~/.config/kura/rclone.conf`
+- **macOS**: `~/Library/Application Support/kura/rclone.conf`
+- **Windows**: `%AppData%\kura\rclone.conf`
+
+OAuth authorization requests only the least-privilege **`drive.file`** scope (restricting access to files created or managed by Kura).
+
+<Steps>
+  <Step title="Add a Google Drive destination">
+    In **Profiles**, select your plan and click **Add Google Drive** under **Additional Destinations (Optional)**.
+  </Step>
+  <Step title="Set rclone remote name and Google Drive folder path">
+    - **rclone remote name**: Keep the default `kura-gdrive` unless separating multiple Google accounts (e.g., `kura-gdrive-work`).
+    - **Google Drive folder path (`repo_subpath`)**: e.g., `KuraBackups/personal` (no leading `/`, no `.` or `..`, and no `:`, `,`, or `\`).
+  </Step>
+  <Step title="Authorize in your browser">
+    Click **Connect Google Drive** to open your browser and sign in to Google. Once granted, credentials are saved automatically to the isolated `rclone.conf` and the status changes to `Google Drive connected (kura-gdrive)`.
+  </Step>
+  <Step title="Enable and save">
+    Turn on **Enable this destination** and click **Save destination settings**. The Dashboard will now display **Est. Upload** and **Sync now**.
+  </Step>
+</Steps>
+
+## Custom OAuth Client ID & Auto-Tuning
+
+The shared default rclone OAuth client shares API quotas across all users worldwide, which can trigger HTTP 429 rate limits during large initial uploads.
+
+If you create your own Google Cloud OAuth Client ID (Desktop app type with Google Drive API enabled), enter it under **Custom OAuth credentials (optional)**, and re-authorize, Kura automatically detects the custom `client_id` in `rclone.conf` and switches to a high-throughput tuning profile:
+
+| Parameter | Default Shared Client | Custom OAuth Client ID |
+| :--- | :--- | :--- |
+| **rclone parallel connections** | `2` | `4` |
+| **Chunk size (`RCLONE_DRIVE_CHUNK_SIZE`)** | `32M` | `64M` |
+| **TPS limit (`RCLONE_TPSLIMIT`)** | `2` | `8` |
+| **TPS burst (`RCLONE_TPSLIMIT_BURST`)** | `2` | `10` |
+| **Pacer min sleep (`RCLONE_DRIVE_PACER_MIN_SLEEP`)** | `500ms` | `100ms` |
+| **Pacer burst (`RCLONE_DRIVE_PACER_BURST`)** | `10` | `50` |
+| **Low-level retries (`RCLONE_LOW_LEVEL_RETRIES`)** | `25` | `20` |
+| **Retry sleep (`RCLONE_RETRIES_SLEEP`)** | `15s` | `10s` |
+
+<Callout type="tip" title="Mirror sync (rclone sync / copy) parameters">
+During local-to-Drive mirror sync (`rclone sync`) and disaster-recovery pulls (`rclone copy`), Kura uses `--fast-list`, `--transfers 4`, `--checkers 8`, `--tpslimit 10`, `--tpslimit-burst 10`, and `--drive-pacer-min-sleep 100ms`. Restic pack size is tuned to `RESTIC_PACK_SIZE=64` (MiB).
+</Callout>
+
+## Upload Bandwidth Limits
+
+To avoid saturating your internet connection during calls or work, set **Write speed limit (0 = unlimited)** per destination. Google Drive targets default to **`10 Mbps` (approx. `1220 KiB/s`)**.
+
+Choose from four units; the UI displays the converted **Effective limit: approx. \<kib\> KiB/s** in real time (capped at `10,000,000 KiB/s`):
+
+| Unit | Basis | Conversion to `KiB/s` | Example |
+| :--- | :--- | :--- | :--- |
+| **`kbps`** | Kilobits/sec (decimal) | `floor(value × 1000 / 8192)` (min `1`) | `1000 kbps` → `122 KiB/s` |
+| **`Mbps`** | Megabits/sec (decimal) | `floor(value × 1,000,000 / 8192)` | `10 Mbps` → `1220 KiB/s` |
+| **`KiB`** | Kibibytes/sec (binary) | `value` | `2048 KiB` → `2048 KiB/s` |
+| **`MiB`** | Mebibytes/sec (binary) | `value × 1024` | `4 MiB` → `4096 KiB/s` |
+
+Kura passes the resolved KiB/s limit as `--bwlimit <KiB>k` to `rclone sync`/`copy` and `--limit-upload <KiB>` to `restic backup`.

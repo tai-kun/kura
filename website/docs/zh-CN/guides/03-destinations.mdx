@@ -1,0 +1,117 @@
+---
+title: 存储位置、外接硬盘与 Google 云端硬盘联动
+description: 说明本地存储位置的双重挂载保护、隔离的专属 rclone.conf 与 OAuth 认证、自定义 OAuth 客户端自动调优，以及写入速度上限的换算与配置。
+icon: hard-drive
+sidebar:
+  label: 存储位置与云端联动
+  order: 3
+---
+
+Kura 以 **“电脑・外接硬盘（`local`）”** 作为主要存储位置（`primary = true`），并支持按需添加 **“Google 云端硬盘（`gdrive`）”** 作为加密异地镜像。根据实际需求，您可以灵活采用纯本地、本地 + Google 云端硬盘双备份，或纯 Google 云端硬盘三种方案。
+
+## 本地存储位置与外接硬盘挂载保护
+
+本地存储位置可指向本机其他磁盘分区、外接 HDD/SSD，或已挂载的 NAS（SMB/NFS）目录。
+
+### 连接检查路径（`mount_point`）与标记文件（`.kura-target`）
+
+使用外接硬盘或 NAS 作为备份目标时，如果在硬盘拔出的情况下触发定时备份，很容易导致大量备份数据误写入空的挂载点目录（占满系统内置磁盘）。
+
+为杜绝此类事故，当本地存储位置配置了 `mount_point` 时，Kura 在每次运行前都会执行 **两级挂载保护检查**：
+
+1. **操作系统级挂载检查**：验证指定的 `mount_point` 是否处于真实挂载状态（Linux 检查 `/proc/self/mountinfo`，macOS 验证 `/Volumes/` 挂载点，Windows 检查驱动器是否存在）。注意：根目录（`/` 或 `C:\`）不可设为 `mount_point`，且 `repo_path` 必须位于 `mount_point` 之下。
+2. **标记文件存在性校验**：检查 `mount_point` 根目录下是否存在标记文件（默认为 `.kura-target`）。
+
+<Steps>
+  <Step title="连接外接硬盘并确认挂载路径">
+    例如，外接硬盘当前挂载在 `/mnt/backup`（macOS 上为 `/Volumes/BackupHDD`）。
+  </Step>
+  <Step title="在硬盘根目录创建标记文件">
+    ```bash
+    # Linux 示例
+    touch /mnt/backup/.kura-target
+
+    # macOS 示例
+    touch /Volumes/BackupHDD/.kura-target
+    ```
+  </Step>
+  <Step title="在备份设置中填写存储路径与连接检查路径">
+    - **存储文件夹路径**：`/mnt/backup/kura/personal`
+    - **连接检查路径（可选）**：`/mnt/backup`
+  </Step>
+</Steps>
+
+当定时任务触发而硬盘未连接时，Kura 不会报错中断，而是记录 **“外接硬盘（`/mnt/backup`）未连接，已跳过备份。”** 并安全跳过本次任务，同时在首页显示 `磁盘未连接` 状态。
+
+## Google 云端硬盘加密镜像机制
+
+在已配置主要存储位置（本地）的备份方案中，通过 **“添加 Google 云端硬盘”** 添加辅助存储位置后，Kura 将按以下方式运行：
+
+- 按照独立设定的同步计划（默认：`daily`），使用 `rclone sync` 将本地已加密的 restic 仓库完整镜像同步到 Google 云端硬盘。
+- 本地执行的 `backup`、`forget`、`prune` 结果，会在下一次 `rclone sync` 时自动同步到云端。
+- 本地备份/维护与 Google 云端硬盘同步受 **按配置粒度的互斥锁** 串行保护，绝不会上传写入中或清理中的半成品仓库。
+- 每次同步前均强制执行以下 **防误删保护**：
+  - 确认本地主要存储位置已正确挂载，且存在有效的 restic `config` 文件（防止因空目录同步导致云端数据被清空）。
+  - 执行 `rclone sync` 时强制附加 `--max-delete 5000`，拦截异常的大规模删除操作。
+
+### 隔离的专属 `rclone.conf` 与 OAuth 认证
+
+Kura 绝不修改用户日常使用的 `~/.config/rclone/rclone.conf`，而是独立维护一份 **应用专属的 `rclone.conf`**（文件权限严格限制为 `0600`）：
+
+- **Linux**：`~/.config/kura/rclone.conf`
+- **macOS**：`~/Library/Application Support/kura/rclone.conf`
+- **Windows**：`%AppData%\kura\rclone.conf`
+
+OAuth 授权范围严格限定为最小权限 **`drive.file`**（仅允许访问由 Kura 创建和管理的文件）。
+
+<Steps>
+  <Step title="添加 Google 云端硬盘存储位置">
+    在 **备份设置** 标签页中选择目标配置，在 **“辅助存储位置（可选）”** 区域点击 **“添加 Google 云端硬盘”**。
+  </Step>
+  <Step title="配置 rclone 远程名称与存储文件夹">
+    - **rclone 远程名称**：通常保持默认的 `kura-gdrive` 即可。仅当需要区分个人与工作等多个 Google 账号时，才修改为如 `kura-gdrive-work` 的不同名称。
+    - **Google 云端硬盘存储文件夹（`repo_subpath`）**：例如 `KuraBackups/personal`（不可包含前导 `/`，且不允许使用 `.`、`..`、`:`、`,`、`\`）。
+  </Step>
+  <Step title="在浏览器中完成 OAuth 授权">
+    点击 **“连接 Google 云端硬盘”** 后将自动打开浏览器。使用 Google 账号完成授权后，令牌会自动写入专属 `rclone.conf`，界面状态随即更新为 `已连接 Google 云端硬盘（kura-gdrive）`。
+  </Step>
+  <Step title="开启启用开关并保存">
+    打开 **“启用此辅助存储位置”** 开关并点击 **“保存此存储位置设置”**。保存后，首页即可显示 **“立即同步”** 按钮与预计上传量。
+  </Step>
+</Steps>
+
+## 自定义 OAuth 客户端 ID 与自动调优
+
+由于 rclone 内置的共享 OAuth 客户端由全球用户共用配额，首次大体积上传或高频同步时较容易触发 Google 云端硬盘的 API 速率限制（HTTP 429）。
+
+如果您在 Google Cloud Console 中创建了自己的 OAuth 客户端 ID（桌面应用类型，并启用 Google Drive API），在 Kura 的 **“自定义 OAuth 客户端设置（可选）”** 中填入 `OAuth 客户端 ID` 与 `OAuth 客户端密钥` 并点击 **“重新授权”**，Kura 会自动识别专属 `rclone.conf` 中的自定义 `client_id`，并将传输参数自动调优为高速高吞吐配置：
+
+| 参数 | 默认客户端（共享） | 配置自定义 OAuth 客户端 ID 后 |
+| :--- | :--- | :--- |
+| **rclone 并发连接数** | `2` | `4` |
+| **分块大小（`RCLONE_DRIVE_CHUNK_SIZE`）** | `32M` | `64M` |
+| **TPS 上限（`RCLONE_TPSLIMIT`）** | `2` | `8` |
+| **TPS 突发上限（`RCLONE_TPSLIMIT_BURST`）** | `2` | `10` |
+| **限速器最小等待（`RCLONE_DRIVE_PACER_MIN_SLEEP`）** | `500ms` | `100ms` |
+| **限速器突发配额（`RCLONE_DRIVE_PACER_BURST`）** | `10` | `50` |
+| **底层重试次数（`RCLONE_LOW_LEVEL_RETRIES`）** | `25` | `20` |
+| **重试间隔（`RCLONE_RETRIES_SLEEP`）** | `15s` | `10s` |
+
+<Callout type="tip" title="镜像同步（rclone sync / copy）时的传输参数">
+执行本地仓库向 Google 云端硬盘的镜像同步（`rclone sync`）或灾难恢复拉取（`rclone copy`）时，Kura 会启用 `--fast-list`、`--transfers 4`、`--checkers 8`、`--tpslimit 10`、`--tpslimit-burst 10`、`--drive-pacer-min-sleep 100ms` 高效完成增量传输，同时将 restic 打包大小优化为 `RESTIC_PACK_SIZE=64`（MiB）。
+</Callout>
+
+## 带宽限制（写入速度上限）配置
+
+为避免备份占用过多网络带宽影响视频会议或日常工作，可针对每个存储位置单独设置 **“写入速度上限（0 为不限速）”**。Google 云端硬盘存储位置的默认限速为 **`10 Mbps`（实际限速约 `1220 KiB/s`）**。
+
+支持以下 4 种单位，界面会实时换算并显示 **“实际限速：约 ○○ KiB/s”**（上限为 `10,000,000 KiB/s`）：
+
+| 单位 | 基准 | 换算为 `KiB/s` 的公式 | 示例 |
+| :--- | :--- | :--- | :--- |
+| **`kbps`** | 千比特每秒（十进制） | `floor(value × 1000 / 8192)`（最小 `1`） | `1000 kbps` → `122 KiB/s` |
+| **`Mbps`** | 兆比特每秒（十进制） | `floor(value × 1,000,000 / 8192)` | `10 Mbps` → `1220 KiB/s` |
+| **`KiB`** | 千字节每秒（二进制） | `value` | `2048 KiB` → `2048 KiB/s` |
+| **`MiB`** | 兆字节每秒（二进制） | `value × 1024` | `4 MiB` → `4096 KiB/s` |
+
+该配置在执行 `rclone sync` / `rclone copy` 时会映射为 `--bwlimit <KiB>k`，在执行 `restic backup` 时会映射为 `--limit-upload <KiB>`。

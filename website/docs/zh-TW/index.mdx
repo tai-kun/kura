@@ -1,0 +1,67 @@
+---
+title: Kura 文件
+description: 以 restic 與 rclone 為基礎的跨平台加密去重複備份用戶端 Kura 官方指南，完整涵蓋 GUI 與 CLI 安裝、設定、還原與災難復原。
+---
+
+<div className="flex flex-wrap items-center gap-2 mb-4">
+  <Badge variant="accent" shape="pill">restic + rclone</Badge>
+  <Badge variant="success" shape="pill">本機優先</Badge>
+  <Badge variant="default" shape="pill">用戶端加密</Badge>
+  <Badge variant="default" shape="pill">單一執行檔 GUI / CLI</Badge>
+</div>
+
+**Kura** 是以 `restic` 與 `rclone` 為核心的跨平台加密、去重複備份用戶端。透過單一執行檔同時提供由 Wails v3 打造的輕量桌面 GUI，以及可由 systemd / cron 等排程器直接呼叫的無頭（headless）CLI。
+
+<Frame caption="Kura 首頁畫面 — 集中管理本機儲存位置與 Google 雲端硬碟加密鏡像的狀態、下次排程與一鍵執行">
+  <img src="/images/dashboard.png" alt="Kura 首頁畫面" width="2560" height="1640" />
+</Frame>
+
+<Callout type="tip" title="不依賴應用程式的災難復原">
+  Kura 直接採用標準的 `restic` 存放庫與 `rclone` 鏡像架構。即使手邊沒有 Kura 本體，只要有匯出的緊急還原手冊、加密密碼，以及標準的 `restic` / `rclone` 指令，隨時都能完整還原資料。
+</Callout>
+
+## 快速開始
+
+初次導入 Kura 時，建議依序閱讀概念總覽、完成安裝並執行第一次加密備份。
+
+<CardGroup cols={3}>
+  <Card title="概念與特色" icon="book-open" href="/getting-started/overview">
+    了解本機優先設計、加密鏡像架構與支援的作業系統平台。
+  </Card>
+  <Card title="安裝指南" icon="download" href="/getting-started/installation">
+    前置套件（restic / rclone / fuse3）安裝，以及 GUI 與無頭 CLI 的部署步驟。
+  </Card>
+  <Card title="快速上手" icon="rocket" href="/getting-started/quick-start">
+    透過首次設定精靈建立備份設定，並完成第一份加密快照。
+  </Card>
+</CardGroup>
+
+## 主要功能與指南
+
+涵蓋日常備份維運、單一檔案還原與災難發生時的雲端復原流程。
+
+<CardGroup cols={2}>
+  <Card title="GUI 介面指南" icon="layout-dashboard" href="/guides/ui-overview">
+    首頁、還原與比較、備份設定、紀錄與診斷 4 大畫面的操作方式與實用功能。
+  </Card>
+  <Card title="災難復原（Disaster Recovery）" icon="shield-alert" href="/guides/disaster-recovery">
+    本機損毀時從 Google 雲端硬碟取回加密存放庫並安全還原資料的完整步驟。
+  </Card>
+  <Card title="CLI 參考手冊" icon="terminal" href="/reference/cli">
+    `kura run` / `maintain` / `check-env` / `diag` / `password-helper` 的指令規格。
+  </Card>
+  <Card title="安全性設計" icon="lock" href="/architecture/security">
+    AES-256-CTR + Poly1305 加密、PQ-TLS 診斷、Fail-Closed 防護與 ML-DSA-87 簽章驗證。
+  </Card>
+</CardGroup>
+
+## 疑難排解
+
+<CardGroup cols={2}>
+  <Card title="常見問題與解決方式" icon="wrench" href="/troubleshooting/common-issues">
+    鎖定檔殘留、rclone 的 PQ-TLS 警告、FUSE 掛載錯誤與 Google 雲端硬碟同步排解。
+  </Card>
+  <Card title="常見問答（FAQ）" icon="circle-help" href="/troubleshooting/faq">
+    解答授權方式、密碼管理、本機儲存位置與雲端鏡像維運等常見疑問。
+  </Card>
+</CardGroup>
