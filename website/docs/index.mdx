@@ -1,0 +1,67 @@
+---
+title: Kura ドキュメント
+description: restic と rclone を基盤にした暗号化・重複排除対応バックアップクライアント Kura の公式ガイド。GUI と CLI の導入から災害復旧まで解説します。
+---
+
+<div className="flex flex-wrap items-center gap-2 mb-4">
+  <Badge variant="accent" shape="pill">restic + rclone</Badge>
+  <Badge variant="success" shape="pill">ローカルファースト</Badge>
+  <Badge variant="default" shape="pill">クライアント側暗号化</Badge>
+  <Badge variant="default" shape="pill">単一バイナリ GUI / CLI</Badge>
+</div>
+
+**Kura** は、`restic` と `rclone` を基盤にした、暗号化・重複排除対応のクロスプラットフォームバックアップクライアントです。Wails v3 による軽量デスクトップ GUI と、systemd / cron 等のスケジューラから直接呼び出せるヘッドレス CLI を単一バイナリで提供します。
+
+<Frame caption="Kura ホーム画面 — ローカル保存先と Google ドライブ暗号化ミラーの状態・次回スケジュール・ワンクリック実行を一覧管理">
+  <img src="/images/dashboard.png" alt="Kura ホーム画面" width="2560" height="1640" />
+</Frame>
+
+<Callout type="tip" title="アプリ非依存の災害復旧">
+  Kura は標準の `restic` リポジトリと `rclone` ミラー構成をそのまま採用しています。万が一 Kura 本体が手元になくても、出力したリカバリーシートと暗号化パスワード、そして標準の `restic` / `rclone` コマンドだけでいつでもデータを復元できます。
+</Callout>
+
+## はじめる
+
+初めて Kura を導入する場合は、概要の確認からインストール、初回バックアップの実行までを順に進めてください。
+
+<CardGroup cols={3}>
+  <Card title="概要・特長" icon="book-open" href="/getting-started/overview">
+    ローカルファースト設計、暗号化ミラー構成、サポート対象プラットフォームを紹介します。
+  </Card>
+  <Card title="インストール" icon="download" href="/getting-started/installation">
+    前提パッケージ（restic / rclone / fuse3）の準備と、GUI・ヘッドレス CLI の導入手順。
+  </Card>
+  <Card title="クイックスタート" icon="rocket" href="/getting-started/quick-start">
+    初回セットアップウィザードでプロファイルを作成し、最初のスナップショットを取得します。
+  </Card>
+</CardGroup>
+
+## 主な機能とガイド
+
+日常のバックアップ運用からファイル単位の復元、災害時のクラウド復旧までを網羅しています。
+
+<CardGroup cols={2}>
+  <Card title="GUI 操作ガイド" icon="layout-dashboard" href="/guides/ui-overview">
+    ホーム、復元・比較、バックアップ設定、履歴・診断の 4 画面の使い方と便利機能。
+  </Card>
+  <Card title="災害復旧（Disaster Recovery）" icon="shield-alert" href="/guides/disaster-recovery">
+    ローカル破損時に Google ドライブから暗号化リポジトリを取得し、安全にデータを復元する手順。
+  </Card>
+  <Card title="CLI リファレンス" icon="terminal" href="/reference/cli">
+    `kura run` / `maintain` / `check-env` / `diag` / `password-helper` のコマンド仕様。
+  </Card>
+  <Card title="セキュリティ設計" icon="lock" href="/architecture/security">
+    AES-256-CTR + Poly1305 暗号化、PQ-TLS 診断、Fail-Closed ガード、ML-DSA-87 署名検証。
+  </Card>
+</CardGroup>
+
+## トラブルシューティング
+
+<CardGroup cols={2}>
+  <Card title="よくある問題と対処法" icon="wrench" href="/troubleshooting/common-issues">
+    ロックファイルの残留、rclone の PQ-TLS 警告、FUSE マウントエラー、Google ドライブ同期の解決策。
+  </Card>
+  <Card title="FAQ（よくある質問）" icon="circle-help" href="/troubleshooting/faq">
+    料金・ライセンス、パスワード管理、ローカル保存先とクラウドミラーの運用に関する疑問に回答します。
+  </Card>
+</CardGroup>

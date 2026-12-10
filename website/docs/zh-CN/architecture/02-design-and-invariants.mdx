@@ -1,0 +1,164 @@
+---
+title: 架构与可靠性设计
+description: 深入解析 Kura 的六边形架构、边界类型、三条件安全自动解锁、重试与熔断及幂等性防护、锁层级防死锁规范，以及 Fail-Closed / Fail-Open 矩阵。
+icon: cpu
+sidebar:
+  label: 架构与可靠性设计
+  order: 2
+---
+
+对备份工具而言，最重要的底线是 **“绝不损坏数据”、“绝不误删历史”、“异常时始终导向安全侧”**。Kura 结合 Go 的强类型约束与分布式系统弹性工程模式，从底层架构阶段就将安全性固化为结构性保证。
+
+## 六边形架构（端口与适配器）
+
+Kura 将核心业务逻辑（`internal/core/`）与外部技术实现（Wails GUI、操作系统调度器、`restic`、`rclone`、SQLite）彻底解耦，所有依赖方向均由外层指向内层的 `port` 接口。
+
+```mermaid
+flowchart TB
+  subgraph In["输入适配器 (adapter.in)"]
+    Wails["Wails v3 GUI (internal/app/wails)"]
+    CLI["无头 CLI (internal/app/cli)"]
+  end
+
+  subgraph Core["核心层 (internal/core)"]
+    Usecase["业务用例 (usecase)"]
+    Domain["领域模型与不变条件 (domain)"]
+    Config["配置校验与规范化 (config)"]
+    Scanner["文件扫描器 (scanner)"]
+    Resilience["弹性控制 (resilience)"]
+    Port["端口接口定义 (port)"]
+  end
+
+  subgraph Out["输出适配器 (adapter.out)"]
+    Engine["备份引擎 restic / rclone (engine)"]
+    Dest["存储位置适配器 local / gdrive (destination)"]
+    Platform["系统抽象、密钥环与调度器 (platform)"]
+    Store["SQLite 历史存储 (store)"]
+    Updater["更新器 ML-DSA-87 (updater)"]
+    I18n["多语言目录 (i18n)"]
+  end
+
+  Wails --> Usecase
+  CLI --> Usecase
+  Usecase --> Domain
+  Usecase --> Config
+  Usecase --> Scanner
+  Usecase --> Resilience
+  Usecase --> Port
+  Engine -.->|实现| Port
+  Dest -.->|实现| Port
+  Platform -.->|实现| Port
+  Store -.->|实现| Port
+  Updater -.->|实现| Port
+  I18n -.->|实现| Port
+```
+
+凭借这种分层隔离，GUI 与 CLI 完全复用同一套用例、校验与弹性防护逻辑，同时核心层能够脱离外部二进制与操作系统依赖进行高速单元测试。
+
+## `Parse, don't validate` 边界类型一览
+
+Kura 不允许未经验证的原始 `string` 或 `int` 直接穿透至核心层，而是在入口边界（CLI 参数、GUI RPC、`config.toml` 解析）即将其 **解析为满足不变条件的专用类型**，非法输入在构造阶段即被拦截。
+
+| 边界类型 | 约束对象 | 主要校验规则 |
+| --- | --- | --- |
+| `ProfileID` | 配置 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..` |
+| `TargetID` | 存储位置 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..` |
+| `SnapshotID` | 快照 ID | 仅允许十六进制前缀或 `latest`（防止命令注入） |
+| `ScheduleExpr` | 计划表达式 | 空字符串，或 1–128 字符（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
+| `KeyringKey` | 密钥环键名 | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`，禁止 `..` |
+| `RcloneRemoteName` | rclone 远程名 | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..` |
+| `IdempotencyKey` | CLI 幂等键 | 最长 128 字符，仅允许字母、数字与 `._:/-` |
+| `ValidatedTriggerSource` | 触发来源 | 仅允许 `manual` 或 `schedule` |
+| `ValidatedMaintenanceMode` | 维护模式 | 仅允许 `prune` 或 `check` |
+| `ReadDataSubset` | `check` 校验范围 | 空字符串、`1%`–`100%`、分数 `n/m`（`1 <= n <= m`）或大小 `[1-9][0-9]*[KMGTP]?` |
+| `ValidatedRetention` | 保留策略 | 校验 `group_by` 合法性、`min_keep_guard >= 1`、各保留数之和 `>= min_keep_guard` |
+| `SafePath` | 文件与子路径 | 拦截 NUL 字节、控制字符、路径穿越（`..`）与符号链接逃逸 |
+
+## 三条件安全自动解锁
+
+若备份途中电脑断电或休眠断网，restic 仓库可能会残留陈旧锁（stale lock）。但若盲目执行 `restic unlock --remove-all`，极易破坏其他主机或并发进程正在写入的仓库。
+
+当检测到锁冲突时，Kura **仅在同时满足全部以下 3 项条件时** 才自动执行普通 `restic unlock`（绝不使用 `--remove-all`）：
+
+1. **同一主机**：锁记录中的主机名与当前机器一致（不一致则以 `error.lock.active_other_host` 终止）。
+2. **进程确已退出**：锁记录中的 PID 在当前操作系统中已不存在（仍在运行则以 `error.lock.active_same_host` 终止）。
+3. **超过安全阈值时长**：锁创建时间距今已达 `recovery.auto_unlock_stale_minutes`（默认 **30 分钟**）及以上（未达阈值则以 `error.lock.too_fresh` 终止）。
+
+```mermaid
+flowchart TD
+  Start["检测到仓库锁冲突"] --> C1{"1. lock.Hostname == 当前主机？"}
+  C1 -- "否" --> E1["停止：error.lock.active_other_host"]
+  C1 -- "是" --> C2{"2. 对应 PID 进程已退出？"}
+  C2 -- "否" --> E2["停止：error.lock.active_same_host"]
+  C2 -- "是" --> C3{"3. 已过时间 >= auto_unlock_stale_minutes？"}
+  C3 -- "否" --> E3["停止：error.lock.too_fresh"]
+  C3 -- "是" --> Unlock["安全执行 restic unlock 并重试"]
+```
+
+## 弹性防护机制（`internal/core/resilience`）
+
+针对网络抖动、Google 云端硬盘 API 限流、并发重入与高频进度事件洪峰，Kura 内置了多层弹性控制。
+
+### 指数退避 + 随机抖动
+
+遇到瞬态故障（`error.engine.transient`、`error.engine.rate_limited`）时，依据 `recovery.retry_max_attempts` 与 `recovery.retry_initial_delay_sec` 自动重试：
+
+- 指数上限封顶为 `2^20`（防止溢出），单次等待上限为 **5 分钟**。
+- 每次退避叠加 **25% 随机抖动**，避免多目标并发或断网重连时的惊群效应。
+- 超出总重试时间预算（`maxRetryTime`：普通瞬态错误 **15 分钟**，速率限制错误 **45 分钟**）即刻中止。
+
+### 按 URI 隔离的熔断器（`KeyedBreakers`）
+
+为每个仓库 URI 维护独立熔断器（默认 **连续失败 3 次进入 Open 状态，60 秒后进入 Half-Open 试探**）：
+
+- 当某个目标持续故障时，熔断器会快速拦截无效重试与配额消耗（`error.engine.circuit_open`），同时完全不影响其他健康存储位置的正常备份。
+
+### 幂等性防护（`IdempotencyGuard`）
+
+防止 CLI `--idempotency-key` 重复调度或 GUI 连点引发双重执行：
+
+- **Singleflight 合并**：同一幂等键正在执行时，后续请求不会重复启动新任务，而是共享进行中的结果。
+- **有界 FIFO 缓存**：以容量受限缓存保存已完成键的结果，既避免内存无限增长，又能对重复请求直接返回一致结果。
+
+### 背压控制（`BackpressureSink`）
+
+扫描或备份海量小文件时，`restic` 会以极高频率输出进度事件；若毫无节制地直接推送到 GUI，容易造成 WebView 阻塞卡顿。
+
+- `BackpressureSink` 对在途（in-flight）事件数施加上限，处理不及时的中间进度会优先保留最新状态并安全丢弃旧帧，被丢弃的事件数量会记录到结束时的 `DetailLog` 中。
+
+## 锁层级规范（`OrderedMutex`）
+
+为了从结构上根除并发死锁，Kura 的所有互斥锁均定义为带数值层级的 **`OrderedMutex`**，并在测试和运行时强制校验加锁顺序必须严格 **由低层级向高层级递增**：
+
+| 层级 | 常量名 | 锁定对象 / 用途 |
+| --- | --- | --- |
+| `10` | `RankConfig` | 配置文件（`config.toml`）读写 |
+| `20` | `RankProfile` | 备份配置级操作 |
+| `30` | `RankTarget` | `backup.targets`（按存储位置控制执行） |
+| `40` | `RankRun` | `backup.runs`（运行中任务状态管理） |
+| `50` | `RankIdempotency` | `idempotency.results`（幂等性缓存） |
+| `60` | `RankCache` | `swr.cache`（Stale-While-Revalidate 缓存） |
+| `70` | `RankMount` | `restore.mounts`（FUSE 挂载状态管理） |
+| `80` | `RankBreakerRegistry` | `breakers.registry`（按 URI 注册的熔断器表） |
+| `90` | `RankBreakerState` | `breakers.state`（单个熔断器状态机迁移） |
+
+## Fail-Closed / Fail-Open 策略矩阵
+
+Kura 依据不同功能边界的风险影响，明确区分“失败必须阻断（Fail-Closed）”与“失败不应阻塞主流程（Fail-Open）”：
+
+| 功能与边界 | 策略 | 异常行为与设计意图 |
+| --- | --- | --- |
+| 挂载保护（`mount_guard`） | **Fail-Closed** | `mount_point` 未挂载或缺少 `marker_file` 时跳过备份（`error.target.unmounted`），彻底避免外接硬盘断开时误写内置磁盘空目录 |
+| 发布签名校验（`release_signature_verification`） | **Fail-Closed** | `ML-DSA-87` 签名或 `SHA256SUMS` 校验失败或缺失时立即中止更新 |
+| 安全自动解锁（`auto_unlock_safety`） | **Fail-Closed** | 三条件中只要有一项不满足即拒绝解锁并停止，避免破坏其他活跃进程或主机的写入 |
+| 最低保留安全保护（`retention_min_keep_guard`） | **Fail-Closed** | 保留总数小于 `min_keep_guard`（最小为 1）时拒绝保存配置与执行 `prune`，防止误删全部快照 |
+| 恢复目标与诊断包路径校验（`restore_destination_and_diag_path`） | **Fail-Closed** | 拒绝符号链接、路径穿越以及写入 Kura 配置/数据目录内部 |
+| 版本号比较（`isNewerVersion`） | **Fail-Closed** | 无法按语义化版本解析的字符串一律判定为“非新版本”，防止误升级 |
+| 启动时更新检查（`startup_update_check`） | **Fail-Open** | 离线或 GitHub API 故障导致检查失败时，丝毫不影响应用启动、备份与恢复 |
+| 桌面通知与辅助日志（`desktop_notifications_and_logs`） | **Fail-Open** | 通知服务不可用或发送异常时，不影响备份任务本身的成功/失败判定 |
+
+## 相关文档
+
+- [安全模型与后量子加密](/architecture/security) — 端到端加密、密钥环与 ML-DSA-87 签名详情
+- [配置文件 `config.toml` 参考](/reference/config-toml) — `recovery` 与 `retention` 完整参数
+- [常见问题排查](/troubleshooting/common-issues) — 锁冲突与熔断器触发时的处理办法

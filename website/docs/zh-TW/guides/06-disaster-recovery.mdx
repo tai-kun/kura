@@ -1,0 +1,96 @@
+---
+title: 災難復原、更換電腦與連結現有儲存庫
+description: 說明從 Google 雲端硬碟災難復原、載入現有儲存庫、TOML 設定檔移轉，以及不依賴 Kura 直接以標準 restic 與 rclone 手動還原的步驟。
+icon: shield-alert
+sidebar:
+  label: 災難復原與換機
+  order: 6
+---
+
+即使遭遇電腦故障、作業系統重灌或更換新電腦，只要您手邊保有**加密密碼**與**儲存位置（外接式硬碟或 Google 雲端硬碟）**，就能確實還原所有備份資料。Kura 亦提供完全不依賴本應用程式、僅靠標準指令即可復原的途徑。
+
+## 情境 1：從 Google 雲端硬碟進行災難復原
+
+即使本機電腦與外接式硬碟同時遺失或損毀，您仍可將鏡像於 Google 雲端硬碟的加密儲存庫下載至新的本機資料夾後進行還原。
+
+<Steps>
+  <Step title="從 Google 雲端硬碟取得備份">
+    點選 **「還原與比較」** 分頁工具列上的 **「從 Google 雲端硬碟取得」** 按鈕。
+  </Step>
+  <Step title="指定目標本機資料夾並開始取得">
+    在對話框中輸入 **「目標本機資料夾」**（例如 `~/Backups/kura/work-docs`），然後點選 **「開始取得」**。
+
+    Kura 會透過 `rclone copy`（啟用 `--fast-list` 與速率限制節流）將整份加密儲存庫下載至本機。
+  </Step>
+  <Step title="依一般流程從本機儲存庫還原">
+    下載完成後，直接點選 **「載入歷史紀錄」**，即可挑選並還原所需的檔案或資料夾。
+  </Step>
+</Steps>
+
+## 情境 2：在新電腦連結現有儲存庫
+
+若要在新電腦的 Kura 中匯入先前外接式硬碟或 Google 雲端硬碟上的現有儲存庫，請使用 **「載入現有備份」** 精靈。
+
+1. 在 **備份設定** 分頁的左側窗格點選 **「載入現有備份」**。
+2. 依序完成 3 步驟精靈：
+   - **步驟 1（儲存位置）**：輸入顯示名稱（例如 `移轉備份`）、選擇儲存位置類型（`電腦・外接式硬碟` 或 `Google 雲端硬碟`），並填寫現有儲存庫路徑或 Google 雲端硬碟資料夾名稱。
+   - **步驟 2（密碼）**：輸入建立該儲存庫時的**原加密密碼**。連線時系統會以 `restic snapshots` 驗證密碼是否正確，驗證通過後才會存入作業系統鑰匙圈（若密碼錯誤則不會寫入鑰匙圈並自動回滾）。
+   - **步驟 3（使用方式）**：從下列 2 種模式擇一：
+
+| 模式 | 運作方式 | 建議用途 |
+| :--- | :--- | :--- |
+| **`僅限還原（唯讀）`**（`restore_only`・建議預設） | 僅允許瀏覽、差異比較、還原與 FUSE 掛載。UI 與核心層皆嚴格封鎖 `backup`、`forget`、`prune` 與自動排程登錄 | 僅需取回舊電腦資料，或避免誤操作覆寫、刪除歷史紀錄時 |
+| **`還原與備份（允許寫入）`**（`read_write`） | 除還原外，也允許從這台電腦繼續執行備份、世代管理與排程作業 | 完整移轉至新主力電腦並繼續沿用備份時 |
+
+### 內嵌設定檔自動保存（`embed_config_in_repo`）
+
+可寫入的備份設定預設會啟用 `embed_config_in_repo = true`。每次執行備份時，系統會將備份設定架構（不含機密資訊的 TOML 快照）一併寫入加密儲存庫中；因此即使遺失原電腦的 `config.toml`，仍能查閱並還原原本的排除規則與目標資料夾結構。需注意此功能僅於可寫入備份執行時運作，以 `restore_only`（僅限還原）模式連結的儲存位置將自動停用（`embed_config_in_repo = false`）。
+
+## 情境 3：透過 TOML 匯出／匯入完成換機
+
+若希望將多組備份設定原封不動移轉至另一台電腦，可透過 **備份設定** 分頁的 **「匯出設定」** 以 TOML 格式匯出與匯入：
+
+- **絕不含機密資訊**：匯出的 TOML 檔不包含加密密碼或 Google 雲端硬碟的 OAuth 權杖，可安心攜帶至其他電腦。
+- **跨作業系統路徑重新對應**：匯入預覽階段會自動偵測目標電腦上不存在的資料夾路徑（例如從 Linux 的 `/home/alice/Documents` 移轉至 macOS 的 `/Users/alice/Documents`），讓您替換路徑後再匯入。
+
+## 情境 4：不依賴 Kura，僅用標準指令手動還原
+
+Kura 的備份資料為 100% 標準 restic 儲存庫。即使身處無法執行 Kura 的環境（例如救援作業系統或其他平台伺服器），仍可單獨透過標準的 **`restic`** 與 **`rclone`** 完整解密並還原。
+
+請先備妥事前從 **紀錄與診斷 → 執行環境與診斷 → 緊急還原手冊** 儲存的復原指南。
+
+<Tabs>
+  <Tab title="從本機 / 外接式硬碟還原">
+```bash
+# 1. 檢視快照清單（系統會提示輸入加密密碼）
+restic -r '/mnt/backup/kura/personal' snapshots
+
+# 2. 將最新快照還原至其他資料夾
+restic -r '/mnt/backup/kura/personal' restore latest --target ./restored
+
+# 3. 僅從特定快照還原指定資料夾
+restic -r '/mnt/backup/kura/personal' restore <快照ID> \
+  --include '/home/user/Documents' \
+  --target ./restored
+```
+  </Tab>
+  <Tab title="從 Google 雲端硬碟還原">
+請先以 `rclone copy` 將加密儲存庫下載至本機，再以 `restic` 解密還原（若仍保留 Kura 專用的 `rclone.conf`，可透過 `RCLONE_CONFIG` 指定；若在新電腦操作，請先以 `rclone config` 建立 Google 雲端硬碟遠端）。
+
+```bash
+# 1. 從 Google 雲端硬碟下載加密儲存庫至本機
+# （若使用 Kura 的 rclone.conf，請於指令開頭加上 RCLONE_CONFIG=~/.config/kura/rclone.conf）
+rclone copy 'kura-gdrive:KuraBackups/personal' ./recovered-repo --fast-list --progress
+
+# 2. 檢視已下載本機儲存庫的快照清單
+restic -r ./recovered-repo snapshots
+
+# 3. 將最新快照還原至 ./restored
+restic -r ./recovered-repo restore latest --target ./restored
+```
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="建議每年至少執行一次測試還原">
+為了確認備份隨時處於可正常還原的狀態，建議定期至 **「還原與比較」** 分頁挑選一個重要檔案，以 **「還原至其他資料夾」** 測試展開至暫存資料夾。
+</Callout>

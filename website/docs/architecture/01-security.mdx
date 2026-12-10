@@ -1,0 +1,136 @@
+---
+title: セキュリティモデルと耐量子対応
+description: 保存時暗号化、耐量子 TLS（PQ-TLS）、OS キーリングと password-helper、クリップボード自動消去、ML-DSA-87 署名、診断 ZIP リダクションを解説します。
+icon: shield-check
+sidebar:
+  label: セキュリティモデルと耐量子対応
+  order: 1
+---
+
+Kura は **「ローカル外付けドライブや Google ドライブ上に保存されるバックアップは、第三者やクラウド事業者、さらには将来の量子コンピューターによる解読試行に対しても安全であるべき」** という前提で設計されています。
+
+保存時暗号化・通信時暗号化・認証情報管理・リリース検証・診断出力の 5 層すべてに防御を組み込んでいます。
+
+## 1. 保存時暗号化（At-Rest Encryption）
+
+すべてのバックアップデータは、送信前（クライアント側）に `restic` の標準暗号化フォーマットで暗号化されます。
+
+- **データ暗号化**: `AES-256-CTR`
+- **認証付き改ざん検知**: `Poly1305-AES`
+- **鍵導出関数（KDF）**: `scrypt`
+
+`AES-256` は量子コンピューターによる Grover のアルゴリズムを仮定しても **128 ビット相当の耐量子安全性** を維持します。Google ドライブ上には暗号化済みのチャンクとメタデータのみが保存されるため、クラウド事業者やアカウント侵害者がリポジトリパスワードなしにファイル内容やファイル名を復号することはできません。
+
+<Callout type="warning" title="パスワードの強度と紛失リスク">
+  Kura はリポジトリパスワードの最小長を **12 文字**（最大 `16384` 文字）に制限しています。ゼロ知識暗号化のため、パスワードを紛失すると Kura 開発者を含め **誰もデータを復元できません**。必ずパスワードマネージャーや紙のバックアップへ控えてください。
+</Callout>
+
+## 2. 通信時暗号化と耐量子 TLS（PQ-TLS）
+
+Google ドライブへの転送は `rclone` が HTTPS 経由で行います。「今傍受して将来量子コンピューターで復号する（Harvest Now, Decrypt Later）」脅威に対抗するため、Kura は `rclone` が **ハイブリッド耐量子鍵交換（`X25519MLKEM768`）** を有効にしているかを起動時・環境診断時に自動検証します。
+
+### 判定ロジック
+
+`kura check-env`（および GUI の環境ヘルスチェック）は以下 2 条件を両方満たす場合に `pq-tls=true` と判定します。
+
+1. `rclone version` が報告するビルド時 Go バージョンが **Go 1.24 以上** であること（Go 1.24 以降、`crypto/tls` で `X25519MLKEM768` がデフォルト有効化）。
+2. 環境変数 `GODEBUG` に `tls13=0`、`tlsmlkem=0`、`tlssecpmlkem=0` のいずれかが（最終指定優先 / last-wins で）設定されていないこと。
+
+### PQ-TLS 未対応と警告された場合の更新手順
+
+OS パッケージマネージャ（`apt` 等）の `rclone` が古い Go でビルドされている場合は、公式インストーラまたはセルフアップデートで更新します。
+
+```bash
+# Linux / macOS: 公式インストーラで最新版へ更新
+curl https://rclone.org/install.sh | sudo bash
+
+# すでに公式版 rclone を利用している場合
+sudo rclone selfupdate
+
+# 更新後の確認（pq-tls=true になることを確認）
+kura check-env
+```
+
+## 3. OS キーリング連携と `password-helper` 設計
+
+バックアップパスワードは `config.toml` に一切保存されず、OS ネイティブのキーリング（Linux Secret Service API / macOS キーチェーン / Windows 資格情報マネージャー）に `kura:profile:<profile-id>:<target-id>` というキー名で格納されます。
+
+`restic` 実行時にパスワードをコマンドライン引数や環境変数（`RESTIC_PASSWORD`）で渡すと、`/proc/<pid>/cmdline` や `/proc/<pid>/environ`、クラッシュダンプ、デバッグログから漏洩するリスクがあります。Kura はこれを避けるため、常に `--password-command` 経由で自身のサブコマンド `kura password-helper` を呼び出します。
+
+```mermaid
+flowchart LR
+  Kura["Kura 本体 (GUI / CLI)"] -->|"--password-command"| Restic["restic プロセス"]
+  Restic -->|"パイプ経由で起動"| Helper["kura password-helper --key ..."]
+  Helper -->|"1. config.toml 登録照合"| Config["config.toml"]
+  Helper -->|"2. シークレット取得"| Keyring["OS キーリング"]
+  Helper -->|"3. stdout へ生バイト出力 + clear(secretBytes)"| Restic
+```
+
+### `password-helper` の防御仕様
+
+- **引数・環境変数非露出**: パスワードは子プロセス間の匿名パイプ（`stdout`）のみを通過します。
+- **登録キーのホワイトリスト検証**: キー形式（`kura:profile:<profile-id>:<target-id>`、`..` 不可）を検証したうえで、`config.toml` に登録済みのプロファイル・ターゲットに紐付くキーのみ取得を許可します。
+- **ログ・標準エラーの完全抑止**: `password-helper` 起動時は `kura.jsonl` を開かず、フラグ解析エラーを含め標準エラー出力も破棄（`io.Discard`）します。
+- **メモリゼロクリア**: パスワードを `[]byte` へコピーして書き出した直後、`defer clear(secretBytes)` によってメモリ上のバイト列をゼロ上書きしてからプロセスを終了します。
+
+## 4. UI 上のパスワード保護と 45 秒クリップボード自動消去
+
+GUI で生成・表示されたリポジトリパスワードには以下の保護が働きます。
+
+- **視認性の高い等幅フォント**: 紛らわしい文字（`0/O`、`1/l/I` 等）の読み間違いを防ぐため、パスワード表示欄に `Atkinson Hyperlegible Mono` を採用しています。
+- **45 秒クリップボード自動消去**: GUI のコピーボタンでパスワードをクリップボードへコピーすると、**45 秒後に自動でクリップボードを消去** し、別のアプリへの誤ペーストやクリップボード履歴への残留を抑止します。
+
+## 5. 耐量子リリース署名（ML-DSA-87 / FIPS 204）と SLSA
+
+Kura の自動アップデータ（および手動ダウンロード検証）は、リリースバイナリの改ざんやダウングレード攻撃を防ぐために **NIST FIPS 204 標準の耐量子デジタル署名 `ML-DSA-87`**（Go `crypto/mldsa`）を使用します。
+
+### 検証フロー（Fail-Closed）
+
+1. リリースから `SHA256SUMS` と署名ファイル `SHA256SUMS.mldsa87.sig` を取得します。
+2. `SHA256SUMS.mldsa87.sig` のエンベロープ形式（`kura-sig-v1`）をパースし、4 行構造を厳密に検証します。
+   ```text
+   kura-sig-v1
+   algorithm: ML-DSA-87
+   context: kura-release:<version>:<repo>
+   signature: <base64-encoded-signature>
+   ```
+3. `context` フィールド（最大 255 バイト）に **対象バージョンとリポジトリ名** がバインドされていることを検証します。これにより、別リポジトリや過去バージョンの正当な署名を流用するクロスリポジトリ攻撃・ダウングレード攻撃を防ぎます。
+4. バイナリに埋め込まれた公式公開鍵で `SHA256SUMS` に対する `ML-DSA-87` 署名を検証します。
+5. ダウンロードしたアーカイブの SHA-256 ダイジェストが `SHA256SUMS` と一致することを検証します。
+
+署名・チェックサムのいずれか 1 つでも不一致や欠損があれば、アップデータは即座に適用を中止（`error.update.signature_invalid` / `error.update.checksum_mismatch`）します。加えて、GitHub Releases では **GitHub Artifact Attestations（SLSA 来歴証明）** も併用してビルドの再現性と出所を検証できます。
+
+## 6. 診断 ZIP の自動リダクションとパス匿名化
+
+`kura diag`（または GUI の診断エクスポート）が生成する診断 ZIP には、以下のファイルがパーミッション `0600` の一時ファイル経由（原子的リネーム）で格納されます。
+
+- `env_health.json`（環境診断結果）
+- `config.toml`（設定ファイル）
+- `recent_runs.json`（直近最大 200 件の実行履歴）
+- `logs/*.jsonl`（1 ファイル最大 10 MiB、合計最大 32 MiB）
+
+### 無条件リダクション（`RedactSecrets`）
+
+診断 ZIP の全ファイルおよびすべての CLI/GUI エラー出力には、`domain.RedactSecrets` が無条件で適用されます。以下を検出して `[REDACTED]`（PEM 秘密鍵は `[REDACTED PEM PRIVATE KEY]`）へ置換します。
+
+- **秘密鍵ブロック**: `-----BEGIN ... PRIVATE KEY-----` から `-----END ... PRIVATE KEY-----` まで
+- **URL 埋め込み認証情報**: `scheme://user:pass@host` 形式のユーザー名・パスワード
+- **機密 HTTP ヘッダー**: `Cookie`、`Set-Cookie`、`X-API-Key`、`X-Auth-Token`、`Authorization: Bearer/Basic`
+- **キー・バリュー形式のシークレット**: `password`、`passphrase`、`secret`、`token`、`client_secret`、`access_token`、`refresh_token`、`api_key`、`private_key`、`credential`、`restic_password`、`aws_secret_access_key`、`rclone_config_pass` 等の値
+- **既知トークン形式**: Google OAuth アクセストークン・リフレッシュトークン、GitHub パーソナルアクセストークン、AWS アクセスキー ID、JWT 形式トークン
+
+### オプションのパス匿名化（`--anonymize-paths`）
+
+`--anonymize-paths` を有効にすると、さらに以下を機械的に置換します。
+
+| 対象 | 置換後 | 備考 |
+| --- | --- | --- |
+| ホームディレクトリパス | `<HOME>` | 絶対パスの先頭・埋め込み双方を置換 |
+| OS ホスト名 | `<HOST>` | 誤置換防止のため 3 文字以上の場合に適用 |
+| OS ユーザー名 | `<USER>` | 誤置換防止のため 3 文字以上の場合に適用 |
+
+## 関連ドキュメント
+
+- [アーキテクチャと信頼性設計](/architecture/design-and-invariants) — 不変条件・Fail-Closed マトリクス・ロック階層
+- [アップデート](/guides/updates) — 自動アップデートの操作手順
+- [トラブルシューティング](/troubleshooting/common-issues) — 診断 ZIP の活用と PQ-TLS 更新トラブル対処

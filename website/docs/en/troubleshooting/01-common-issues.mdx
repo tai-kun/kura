@@ -1,0 +1,212 @@
+---
+title: Troubleshooting
+description: Resolve unmounted drives, lock conflicts, Google Drive API errors, PQ-TLS rclone warnings, Linux Wayland blank screens, FUSE errors, and diagnostics.
+icon: life-buoy
+sidebar:
+  label: Troubleshooting
+  order: 1
+---
+
+When something goes wrong, start by running `kura check-env` to inspect external binaries and your OS environment, then match the reported error code below.
+
+## 1. Unmounted External Drive (`error.target.unmounted`)
+
+### Symptom
+
+A local target backup is marked as skipped and logs `error.target.unmounted`.
+
+### Cause & Resolution
+
+Kura's fail-closed mount guard detected that `options.mount_point` is not mounted or `options.marker_file` is missing, preventing accidental writes into an empty directory on your internal disk.
+
+1. Confirm that the external drive is connected and mounted.
+2. Check `mount_point` and `repo_path` in `config.toml` in case the OS changed the auto-mount path or drive letter.
+3. If `marker_file` is configured, verify that the marker file still exists at the drive root (or specified relative path).
+
+<Callout type="note" title="Skipping when disconnected is expected behavior">
+  When a scheduled run is skipped because a laptop's external drive is unplugged, the CLI exits with status `0` and leaves all data and settings untouched. Backups resume normally the next time the drive is connected.
+</Callout>
+
+---
+
+## 2. Lock Conflicts & Overlapping Runs
+
+Kura uses two layers of locking—a local overlap lock and the restic repository lock—each with distinct error codes:
+
+| Error Code | Cause | Resolution |
+| --- | --- | --- |
+| `error.process.locked` | Another `kura` process is already running for the same target (e.g., manual GUI run overlapping a scheduled run) | Wait for the active job to finish (skipped automatically, exit code `0`). |
+| `error.lock.active_same_host` | Another `restic` PID on the same host holds a lock on the repository | Wait for the running `restic` operation (including manual CLI commands) to complete. |
+| `error.lock.active_other_host` | A different machine (different hostname) holds a lock on the same repository | Wait for the other host's backup to finish. If that host crashed, verify it is no longer running before manually executing `restic unlock`. |
+| `error.lock.too_fresh` | A dead process on this host left a lock, but it is newer than `auto_unlock_stale_minutes` (default 30 min), so the safety guard deferred unlocking | The next run after the configured interval will safely auto-unlock. If urgent, confirm no other process is running and run `restic unlock`. |
+| `error.engine.repo_locked` | Failed to acquire or release the repository lock itself | Check network connectivity, storage permissions, and the lock conditions above. |
+
+See [Architecture & Reliability Design](/architecture/design-and-invariants) for full details on the 3-condition safe auto-unlock logic.
+
+---
+
+## 3. Google Drive API Errors
+
+For Google Drive targets (`type = "gdrive"`), Kura parses `rclone` output into specific error codes:
+
+| Error Code | Meaning / Cause | Resolution |
+| --- | --- | --- |
+| `error.engine.gdrive_auth_failed` | OAuth token expired, revoked, or credentials corrupted | Re-authenticate Google Drive from **Profiles** in the GUI (or run `rclone --config <ConfigDir>/rclone.conf config reconnect <remote>:`). |
+| `error.engine.gdrive_daily_limit` | Reached Google Drive's daily upload quota (typically 750 GB/day) | Wait for the daily quota reset and retry. For large initial backups, set `upload_limit_value` to throttle uploads smoothly. |
+| `error.engine.gdrive_storage_full` | Insufficient Google account storage space | Empty Google Drive Trash, free up space, upgrade storage, or shorten your `retention` policy. |
+| `error.engine.gdrive_item_limit` | Reached folder item count or total Drive file count limits | Run `kura maintain --mode prune` against the **primary local target**, then let the next mirror sync propagate the pruned state to Google Drive. |
+| `error.engine.gdrive_permission` | Insufficient permissions on the target folder (Shared Drive permission change or missing OAuth scope) | Verify folder permissions and your Google account's authorization scope. |
+| `error.engine.gdrive_not_found` | Configured `repo_subpath` or parent folder does not exist or was deleted | Verify the folder in Google Drive and `repo_subpath` in `config.toml`. |
+| `error.engine.gdrive_bad_request` | Malformed request or invalid parameters | Check `rclone_remote` and `repo_subpath` for invalid characters, and update `rclone` to the latest release. |
+| `error.engine.rate_limited` | Short-term API rate limit exceeded (HTTP 429 / 403 `rateLimitExceeded`) | Kura retries automatically with exponential backoff and jitter. If frequent, configure your own **Google Cloud OAuth Client ID** as described in [Destinations](/guides/destinations). |
+| `error.engine.circuit_open` | 3 consecutive failures on the same repository URI opened the circuit breaker for 60 seconds | Resolve the underlying issue (auth, network, or quota), wait at least 60 seconds, and retry. |
+
+---
+
+## 4. `rclone` Post-Quantum TLS Warning
+
+### Symptom
+
+`kura check-env` prints `pq-tls=false`, or the GUI displays a **Post-Quantum TLS Unavailable** warning.
+
+### Cause
+
+One of the following applies:
+
+1. `rclone` was built with a Go version **older than Go 1.24** (common with default Linux distro packages).
+2. `GODEBUG` contains `tls13=0`, `tlsmlkem=0`, or `tlssecpmlkem=0`.
+
+### Resolution
+
+<Tabs>
+  <Tab title="Linux / macOS">
+    Update to an official `rclone` release built with Go 1.24+ via the official installer or `rclone selfupdate`:
+
+    ```bash
+    # Install the latest official release
+    curl https://rclone.org/install.sh | sudo bash
+
+    # If you already use the official build
+    sudo rclone selfupdate
+    ```
+
+    Verify that `GODEBUG` does not disable PQ-TLS:
+
+    ```bash
+    echo "$GODEBUG"
+    kura check-env
+    ```
+
+    Confirm that `pq-tls=true` appears in the output.
+  </Tab>
+  <Tab title="Windows">
+    Update the official binary in PowerShell (via `winget`, `scoop`, or `rclone selfupdate`):
+
+    ```powershell
+    # Using winget
+    winget upgrade Rclone.Rclone
+
+    # Verify the update
+    kura check-env
+    ```
+
+    If `GODEBUG` includes `tls13=0`, `tlsmlkem=0`, or `tlssecpmlkem=0`, remove those entries.
+  </Tab>
+</Tabs>
+
+---
+
+## 5. Blank White Window on Linux Wayland
+
+### Symptom
+
+Launching the `kura` GUI on Linux Wayland (especially with NVIDIA GPUs or certain Intel/AMD driver setups) opens a blank white window.
+
+### Cause & Resolution
+
+This is caused by an incompatibility between WebKitGTK 6.0's DMA-BUF hardware compositor and the GPU driver. Launch Kura with `WEBKIT_DISABLE_DMABUF_RENDERER=1`:
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+To make this permanent, update the `Exec=` line in `~/.local/share/applications/kura.desktop` or export the variable in your login shell profile:
+
+```ini
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/local/bin/kura
+```
+
+<Callout type="note" title="CLI commands are unaffected">
+  CLI subcommands such as `kura run` and `kura maintain` never initialize WebKitGTK, so this workaround is not needed for headless or scheduled runs.
+</Callout>
+
+---
+
+## 6. FUSE Mount Errors (`error.mount.not_supported`)
+
+### Symptom
+
+Clicking **Mount & Browse** in the GUI fails with `error.mount.not_supported` or a mount error.
+
+### Platform-Specific Resolution
+
+<Tabs>
+  <Tab title="Linux">
+    Occurs when neither `fusermount3` nor `fusermount` is installed. Install FUSE 3 from your distribution's package manager:
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt install fuse3
+
+    # Fedora
+    sudo dnf install fuse3
+
+    # Arch Linux
+    sudo pacman -S fuse3
+    ```
+
+    After installing, run `kura check-env` and confirm `fuse: supported=true available=true (...)`.
+  </Tab>
+  <Tab title="macOS">
+    macOS requires either `/Library/Filesystems/macfuse.fs` (macFUSE) or `/Library/Filesystems/fuse-t.fs` (FUSE-T).
+
+    - If you prefer to avoid kernel extensions (kexts), **FUSE-T** is recommended.
+    - After installing, run `kura check-env` and confirm `fuse: supported=true available=true (...)`.
+  </Tab>
+  <Tab title="Windows">
+    `restic mount` (FUSE mounting) is not supported on Windows. Use the GUI's **file tree browser and selective restore** (or `restic restore`) instead.
+  </Tab>
+</Tabs>
+
+---
+
+## 7. Other Common Error Codes
+
+| Error Code | Cause | Resolution |
+| --- | --- | --- |
+| `error.secret.not_found` | Repository password not found in the OS keyring | Re-enter the password in the target settings in the GUI. On headless Linux, confirm your keyring daemon (e.g., `gnome-keyring-daemon`) is unlocked. |
+| `error.engine.repo_not_found` | No initialized restic repository exists at the configured path or subpath | Check the path for typos, or initialize/connect the repository from the GUI. |
+| `error.backup.interrupted` | Backup was interrupted mid-run (forced shutdown, sleep, network drop) | Check network or drive connectivity and re-run. Previously uploaded chunks are automatically reused. |
+| `error.profile.disabled` / `error.target.disabled` | Attempted to run a disabled (`enabled = false`) profile or target | Re-enable the profile or target (`enabled = true`) in the GUI or `config.toml`. |
+| `error.target.restore_only` | Attempted a backup or `prune` against a target with `mode = "restore_only"` | Switch `mode` to `"read_write"` if you intend to write to this target. |
+| `error.retention.min_keep_guard` | Sum of retention keep counts is below `min_keep_guard` | Adjust `keep_last`, `keep_daily`, `keep_weekly`, and `keep_monthly` so their total is at least `min_keep_guard` (minimum 1). |
+| `error.update.blocked_active_job` | Attempted to update Kura while a backup or maintenance job is running | Wait for active jobs to complete and retry the update. |
+| `error.update.blocked_active_mount` | Attempted to update Kura while a FUSE mount is active | Unmount all snapshots (**Unmount All**) and retry the update. |
+| `error.update.checksum_mismatch` | Downloaded release archive's SHA-256 does not match `SHA256SUMS` | The download may be corrupted; wait briefly and retry. |
+| `error.update.signature_invalid` | `ML-DSA-87` signature verification of `SHA256SUMS.mldsa87.sig` failed | Update is aborted due to possible tampering or release mismatch. Check the official GitHub Releases page. |
+
+---
+
+## 8. Generating an Anonymized Diagnostic ZIP
+
+When reporting a bug or investigating an issue, generate a diagnostic ZIP with automatic secret redaction:
+
+```bash
+kura diag --out ~/Desktop/kura-diag.zip --anonymize-paths
+```
+
+- Pass an absolute path ending in `.zip` to `--out` (paths inside Kura's config/data directories and symlinks are rejected).
+- `RedactSecrets` is applied unconditionally to every file in the archive, masking passwords, OAuth tokens, private keys, and `Authorization` headers.
+- Adding `--anonymize-paths` also replaces your home directory (`<HOME>`), hostname (`<HOST>`), and username (`<USER>`).
+
+For full details on archive contents and redaction rules, see [Security Model & Post-Quantum Readiness](/architecture/security). For design and operational questions, see the [FAQ](/troubleshooting/faq).

@@ -1,0 +1,97 @@
+---
+title: 概念與特色
+description: 深入了解結合本機優先加密存放庫與 Google 雲端硬碟加密鏡像的跨平台備份應用程式 Kura，掌握整體架構、設計理念與核心技術堆疊。
+icon: compass
+sidebar:
+  label: 概念與特色
+  order: 1
+---
+
+**Kura** 是一款跨平台備份應用程式，可將重要檔案進行端對端加密，並安全保存於手邊的儲存裝置（本機磁碟、外接式硬碟／SSD、NAS）以及 Google 雲端硬碟。
+
+底層採用經過實戰考驗的 **restic** 與 **rclone** 作為備份引擎，並以 Go 1.27+ / Wails v3 / SolidJS v2 打造單一執行檔（同時提供 GUI 與無頭 CLI）。其最大特色在於**本機優先設計**：日常備份、還原與世代管理皆在本機存放庫高速且穩定地完成，必要時再將已加密的存放庫鏡像同步至 Google 雲端硬碟。
+
+## 整體架構
+
+Kura 針對每個備份設定以**主要儲存位置（本機）**作為唯一的 restic 存放庫（Single Source of Truth），而選填的 **Google 雲端硬碟**儲存位置則透過 `rclone sync` 將該加密存放庫進行異地鏡像備份。
+
+```mermaid
+flowchart LR
+  subgraph SRC["備份目標（本機電腦）"]
+    F1["文件 / 圖片 / 開發專案"]
+  end
+
+  subgraph CORE["Kura 核心（Go 1.27+ / Wails v3 + SolidJS v2）"]
+    SC["遞迴 .gitignore 掃描器\n三階段優先順序（include > exclude > .gitignore）"]
+    LK["設定層級程序鎖定\n+ 掛載防護 + 系統密碼保管庫整合"]
+  end
+
+  subgraph LOCAL["主要儲存位置（本機 / 外接式硬碟 / NAS）"]
+    REPO["加密 restic 存放庫\nAES-256-CTR + Poly1305-AES + scrypt\nbackup / forget / prune / check / restore / mount"]
+  end
+
+  subgraph CLOUD["輔助儲存位置（選填・異地鏡像）"]
+    GD["Google 雲端硬碟\n專用 rclone.conf + 後量子 TLS (X25519MLKEM768)\nrclone sync（--max-delete 保護）"]
+  end
+
+  F1 --> SC
+  SC -->|--files-from-raw| LK
+  LK -->|加密備份・高速還原| REPO
+  REPO -->|rclone sync（獨立排程・頻寬上限）| GD
+  GD -.->|災難復原時：以 rclone copy 取回| REPO
+```
+
+<Callout type="tip" title="為何不讓 restic 直接寫入 Google 雲端硬碟？">
+若透過 `restic -r rclone:...` 直接對雲端讀寫，檔案數量增加時極易遭遇 Google 雲端硬碟的 API 速率限制（HTTP 429）、連線逾時或不完整鎖定殘留。Kura 採用兩段式架構：先在本機 restic 存放庫高速完成 `backup`、`forget`、`prune`、`check`、`restore` 等所有操作，再以 `rclone sync` 將已加密資料區塊同步至 Google 雲端硬碟，兼顧穩定性、還原速度與 API 配額效率。此外，Kura 亦支援僅使用 Google 雲端硬碟的獨立備份設定。
+</Callout>
+
+## 主要特色
+
+- **本機優先＋選填雲端加密鏡像**：初次使用無須進行任何雲端驗證或 OAuth 設定，即可立刻開始本機備份；日後隨時可針對個別備份設定新增並啟用 Google 雲端硬碟。
+- **端對端加密與不依賴應用程式的還原能力**：資料在本機端即以 restic 標準格式（`AES-256-CTR` + `Poly1305-AES` + `scrypt`）加密。只要保留加密密碼並具備標準 `restic` / `rclone` 指令，即便沒有 Kura 本體，隨時都能還原資料。
+- **遞迴 `.gitignore` 與三階段優先順序**：Go 核心內建掃描器會逐層解析 `.gitignore`（含否定 `!` 規則），依 `強制包含規則（include） > 排除規則（exclude） > .gitignore` 順序確定備份清單，確保「預覽備份檔案」（Dry-Run）與實際備份結果 100% 一致。
+- **免常駐背景程式的作業系統原生自動排程**：儲存排程後會自動同步至作業系統原生排程器（Linux：`systemd --user`、macOS：`launchd`、Windows：工作排程器）。關閉 GUI 時記憶體佔用為零，休眠或關機期間錯過的排程也會於下次開機喚醒時自動補執行。
+- **多層防呆保護（Fail-Safe）**：內建外接式硬碟未連線時防止誤寫入的雙重掛載防護（`mount_point` + `.kura-target`）、至少保留 1 份最新紀錄的 `min_keep_guard`、嚴格三條件判定的安全自動解鎖，以及 Google 雲端硬碟同步時的 `--max-delete` 刪除防護。
+- **支援後量子加密與安全金鑰管理**：於診斷畫面自動檢查由 Go 1.24 以上建置的 `rclone` 是否啟用後量子混合 TLS（`X25519MLKEM768`）。加密密碼絕不以明文存入 `config.toml`，而是交由系統密碼保管庫管理；自我更新亦執行 `SHA256SUMS` 與後量子數位簽章 `ML-DSA-87`（FIPS 204）雙重驗證。
+
+## 與標準 restic CLI 比較
+
+Kura 並非 restic 的客製分支，而是安全調度作業系統上標準 `restic` 與 `rclone` 執行檔的封裝工具與桌面應用程式。
+
+| 比較項目 | 僅使用標準 `restic` CLI | Kura（GUI + 無頭 CLI） |
+| :--- | :--- | :--- |
+| **資料格式與相容性** | 標準 restic 存放庫 | 100% 標準 restic 存放庫（完全相容互通） |
+| **巢狀 `.gitignore`** | 單靠指令難以完整重現 | Go 核心掃描器遞迴解析，透過 `--files-from-raw` 傳遞 |
+| **外接式硬碟未連線** | 容易誤寫入空的掛載目錄 | 透過 `mount_point` + 標記檔 `.kura-target` 安全略過 |
+| **密碼管理** | 容易落入環境變數或明文檔案管理 | 整合系統密碼保管庫，由 `kura password-helper` 經標準輸出安全注入 |
+| **Google 雲端硬碟整合** | 直接連線易觸發 API 限制與鎖定衝突 | 以隔離 `rclone.conf` + `rclone sync` 安全鏡像本機存放庫 |
+| **定期執行與世代整理** | 需手動編寫 cron / systemd / forget / prune | 儲存 GUI 設定即自動同步 OS 排程器，分離 `forget` 與 `prune`/`check` |
+| **還原、差異與掛載** | 每次皆需手動指定指令參數 | 提供樹狀篩選、非破壞還原、兩點差異比較對話框與自動卸載 FUSE |
+| **鎖定殘留與暫時錯誤** | 需人工確認狀態、手動 `unlock` 與重試 | 內建三條件安全自動解鎖與指數退避自動重試 |
+
+## 技術堆疊
+
+| 層級 | 採用技術 |
+| :--- | :--- |
+| **後端／核心** | Go 1.27+（六角架構 / Ports & Adapters） |
+| **桌面 GUI** | Wails v3（Linux：GTK4 + WebKitGTK 6.0 / macOS：WKWebView / Windows：WebView2） |
+| **前端介面** | SolidJS v2 + TypeScript（5 語系即時切換：`ja` / `en` / `ko` / `zh-TW` / `zh-CN`） |
+| **備份引擎** | 外部執行檔 `restic` + `rclone`（啟動時執行環境健康檢查與 PQ-TLS 驗證） |
+| **本機持久化** | 設定檔：`config.toml` / 執行紀錄、驗證游標與更新快取：Pure Go SQLite（WAL 模式） |
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="安裝指南" href="/getting-started/installation" icon="download">
+    檢視 Linux、macOS 與 Windows 的前置工具安裝、簽章驗證與從原始碼建置步驟。
+  </Card>
+  <Card title="快速上手" href="/getting-started/quick-start" icon="play">
+    透過首次設定精靈完成第一份加密備份並匯出緊急還原手冊。
+  </Card>
+  <Card title="介面指南" href="/guides/ui-overview" icon="layout">
+    搭配畫面截圖認識 4 大主分頁、狀態列與通知中心的操作方式。
+  </Card>
+  <Card title="安全性設計" href="/architecture/security" icon="shield">
+    深入檢視加密演算法、系統密碼保管庫整合、隔離 rclone.conf 與 ML-DSA-87 簽章驗證。
+  </Card>
+</CardGroup>

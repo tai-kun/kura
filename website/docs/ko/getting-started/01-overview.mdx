@@ -1,0 +1,97 @@
+---
+title: 개요와 콘셉트
+description: 로컬 퍼스트 암호화 저장소와 Google 드라이브 암호화 미러를 통합한 크로스 플랫폼 백업 앱 Kura의 개요와 설계 철학을 설명합니다.
+icon: compass
+sidebar:
+  label: 개요와 콘셉트
+  order: 1
+---
+
+**Kura**는 중요한 파일을 종단간 암호화하여 로컬 스토리지(내장 드라이브・외장 HDD/SSD・NAS)와 Google 드라이브에 안전하게 보관하는 크로스 플랫폼 백업 애플리케이션입니다.
+
+백업 엔진으로 검증된 **restic**과 **rclone**을 채택하고, Go 1.27+ / Wails v3 / SolidJS v2 기반의 단일 바이너리(GUI + 헤드리스 CLI 겸용)로 동작합니다. 일상적인 백업・복원・세대 관리는 로컬 저장소에서 빠르고 확실하게 처리하고, 필요에 따라 암호화된 저장소를 Google 드라이브로 미러 동기화하는 **로컬 퍼스트 설계**가 가장 큰 특징입니다.
+
+## 아키텍처 전체 구성
+
+Kura는 백업 설정마다 **기본 저장 위치(로컬)**를 유일한 restic 저장소(Single Source of Truth)로 운영하고, 선택 사항인 **Google 드라이브** 저장 위치는 해당 암호화 저장소를 `rclone sync`로 오프사이트 미러링하는 구조를 채택합니다.
+
+```mermaid
+flowchart LR
+  subgraph SRC["백업 대상(로컬 PC)"]
+    F1["문서 / 사진 / 개발 프로젝트"]
+  end
+
+  subgraph CORE["Kura 코어(Go 1.27+ / Wails v3 + SolidJS v2)"]
+    SC["재귀 .gitignore 스캐너\n3단계 우선순위(include > exclude > .gitignore)"]
+    LK["프로필 단위 잠금\n+ 마운트 가드 + OS 비밀번호 보관함 연동"]
+  end
+
+  subgraph LOCAL["기본 저장 위치(로컬 / 외장 드라이브 / NAS)"]
+    REPO["암호화 restic 저장소\nAES-256-CTR + Poly1305-AES + scrypt\nbackup / forget / prune / check / restore / mount"]
+  end
+
+  subgraph CLOUD["보조 저장 위치(선택・오프사이트 미러)"]
+    GD["Google 드라이브\n전용 rclone.conf + 양자 내성 TLS (X25519MLKEM768)\nrclone sync(--max-delete 보호)"]
+  end
+
+  F1 --> SC
+  SC -->|--files-from-raw| LK
+  LK -->|암호화 백업・고속 복원| REPO
+  REPO -->|rclone sync(독립 일정・속도 상한)| GD
+  GD -.->|재해 복구 시: rclone copy로 가져오기| REPO
+```
+
+<Callout type="tip" title="왜 restic을 Google 드라이브에 직접 연결하지 않나요?">
+`restic -r rclone:...`로 클라우드에 직접 읽고 쓰면 파일 수가 늘어났을 때 Google 드라이브 API 요청 제한(HTTP 429), 타임아웃, 불완전한 잠금 잔류가 발생하기 쉽습니다. Kura는 로컬 restic 저장소에서 `backup`・`forget`・`prune`・`check`・`restore`를 모두 고속으로 완료한 뒤 암호화된 블록만 `rclone sync`로 Google 드라이브에 동기화하는 2단 구성을 채택해 안정성・복원 속도・API 할당량 효율을 모두 확보합니다. 물론 Google 드라이브 단독 백업 설정 생성도 지원합니다.
+</Callout>
+
+## 주요 특징
+
+- **로컬 퍼스트 + 선택적 클라우드 암호화 미러**: 처음부터 클라우드 인증이나 OAuth 설정 없이 로컬 백업을 바로 시작할 수 있습니다. Google 드라이브는 백업 설정별로 나중에 언제든 추가・활성화할 수 있습니다.
+- **종단간 암호화와 앱 비의존 복원성**: 데이터는 로컬에서 restic 표준 암호(`AES-256-CTR` + `Poly1305-AES` + `scrypt`)로 암호화됩니다. 암호화 비밀번호와 표준 `restic` / `rclone` 명령만 있으면 Kura 본체가 없어도 언제든 데이터를 복원할 수 있습니다.
+- **재귀 `.gitignore`와 3단계 우선순위**: Go 코어 내장 스캐너가 계층별 `.gitignore`(부정 `!` 규칙 포함)를 평가하고 `강제 포함 패턴(include) > 제외 패턴(exclude) > .gitignore` 순으로 대상을 확정합니다. `대상 파일 미리 확인`(Dry-Run)과 실제 백업 결과가 100% 일치합니다.
+- **상주 데몬이 필요 없는 OS 네이티브 자동 실행**: 저장한 일정은 OS 기본 스케줄러(Linux: `systemd --user`, macOS: `launchd`, Windows: 작업 스케줄러)에 자동 동기화됩니다. GUI를 닫아 둔 동안 대기 메모리는 0이며, 절전이나 종료로 놓친 예정은 다음 시작 시 보완 실행됩니다.
+- **다층 페일세이프 설계**: 외장 드라이브 미연결 시 오기록을 막는 이중 마운트 가드(`mount_point` + `.kura-target`), 최소 1개 기록을 반드시 지키는 `min_keep_guard`, 3조건 엄격 판정 기반 안전 자동 잠금 해제, Google 드라이브 동기화 시 `--max-delete` 삭제 가드 등 데이터 유실을 방지하는 안전장치를 기본 제공합니다.
+- **양자 내성 암호 대응과 안전한 키 관리**: Go 1.24 이상으로 빌드된 `rclone`의 양자 내성 하이브리드 TLS(`X25519MLKEM768`)를 진단 화면에서 자동 검증합니다. 비밀번호는 `config.toml`에 평문 저장하지 않고 OS 비밀번호 보관함에 저장하며, 자체 업데이트 역시 `SHA256SUMS` + 양자 내성 전자서명 `ML-DSA-87`(FIPS 204) 이중 검증을 수행합니다.
+
+## 표준 restic CLI와 비교
+
+Kura는 restic의 독자 포크가 아니라 OS에 설치된 표준 `restic` / `rclone` 바이너리를 안전하게 오케스트레이션하는 래퍼 겸 데스크톱 앱입니다.
+
+| 항목 | 표준 `restic` CLI 단독 | Kura(GUI + 헤드리스 CLI) |
+| :--- | :--- | :--- |
+| **데이터 형식・호환성** | 표준 restic 저장소 | 100% 표준 restic 저장소(그대로 상호 운용 가능) |
+| **중첩된 `.gitignore`** | 단독으로 완전 재현이 어려움 | Go 코어 스캐너가 재귀 평가 후 `--files-from-raw`로 연동 |
+| **외장 드라이브 미연결 시** | 빈 마운트 경로에 잘못 기록할 위험 | `mount_point` + 마커 파일 `.kura-target`으로 안전하게 건너뜀 |
+| **비밀번호 관리** | 환경 변수나 평문 파일 관리가 되기 쉬움 | OS 비밀번호 보관함 + `kura password-helper` 표준 출력 경유 주입 |
+| **Google 드라이브 연동** | 직접 연결 시 API 제한・잠금 충돌 발생 위험 | 로컬 저장소를 전용 `rclone.conf` + `rclone sync`로 안전하게 미러링 |
+| **정기 실행・세대 정리** | cron / systemd / forget / prune 수동 구성 | GUI 저장 시 OS 스케줄러 자동 동기화, `forget`과 `prune`/`check` 분리 |
+| **복원・비교・마운트** | 명령 옵션을 매번 직접 지정 | 트리 검색・비파괴 복원・두 기록 차이 비교 창・자동 닫기 지원 FUSE |
+| **잠금 잔류・일시 오류** | 수동 상태 확인・`unlock`・재실행 필요 | 3조건 판정 안전 자동 잠금 해제와 지수 백오프 자동 재시도 |
+
+## 기술 스택
+
+| 계층 | 채택 기술 |
+| :--- | :--- |
+| **백엔드 / 코어** | Go 1.27+(Hexagonal Architecture / Ports & Adapters) |
+| **데스크톱 GUI** | Wails v3(Linux: GTK4 + WebKitGTK 6.0 / macOS: WKWebView / Windows: WebView2) |
+| **프런트엔드** | SolidJS v2 + TypeScript(5개 언어 실시간 전환: `ja` / `en` / `ko` / `zh-TW` / `zh-CN`) |
+| **백업 엔진** | 외부 바이너리 `restic` + `rclone`(시작 시 실행 환경 확인 및 PQ-TLS 검증 수행) |
+| **로컬 영속화** | 설정: `config.toml` / 실행 기록・커서・업데이트 캐시: Pure Go SQLite(WAL 모드) |
+
+## 다음 단계
+
+<CardGroup cols={2}>
+  <Card title="설치" href="/getting-started/installation" icon="download">
+    Linux・macOS・Windows별 필수 도구 설치, 서명 검증, 빌드 절차를 확인합니다.
+  </Card>
+  <Card title="빠른 시작" href="/getting-started/quick-start" icon="play">
+    초기 설정 마법사로 첫 암호화 백업을 완료합니다.
+  </Card>
+  <Card title="화면 가이드" href="/guides/ui-overview" icon="layout">
+    4개 주요 탭과 상태 표시줄・알림 센터 사용법을 스크린샷과 함께 배웁니다.
+  </Card>
+  <Card title="보안 모델과 양자 내성 대응" href="/architecture/security" icon="shield">
+    암호화 방식, OS 비밀번호 보관함 연동, 전용 rclone.conf, ML-DSA-87 서명 검증을 확인합니다.
+  </Card>
+</CardGroup>

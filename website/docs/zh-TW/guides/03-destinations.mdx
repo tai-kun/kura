@@ -1,0 +1,117 @@
+---
+title: 儲存位置與外接式硬碟・Google 雲端硬碟整合
+description: 說明本機與外接式硬碟的雙重掛載防護、隔離式 rclone.conf 與 OAuth 授權流程、自訂 OAuth 用戶端自動效能調校與頻寬上限設定。
+icon: hard-drive
+sidebar:
+  label: 儲存位置與雲端整合
+  order: 3
+---
+
+Kura 以 **「電腦・外接式硬碟（`local`）」** 作為主要儲存位置（`primary = true`），並可依需求新增 **「Google 雲端硬碟（`gdrive`）」** 作為加密異地鏡像備份。您可以依據使用情境，選擇僅本機備份、本機搭配 Google 雲端硬碟雙重架構，或僅使用 Google 雲端硬碟運作。
+
+## 本機儲存位置與外接式硬碟掛載防護
+
+您可以將電腦內的其他磁碟機、外接式 HDD/SSD 或 NAS（SMB/NFS 掛載）指定為儲存位置。
+
+### 連線檢查路徑（`mount_point`）與標記檔案（`.kura-target`）
+
+若以外接式硬碟或 NAS 作為儲存位置，當硬碟未接上而定期備份觸發時，很容易發生大量資料誤寫入空掛載點目錄（內建磁碟端）的意外。
+
+為防止這種情況，Kura 針對設定了 `mount_point` 的本機儲存位置，在**執行前會進行兩階段掛載防護**：
+
+1. **作業系統層級的掛載確認**：檢查指定的 `mount_point` 是否確實已掛載（Linux：`/proc/self/mountinfo`、macOS：`/Volumes/` 驗證、Windows：磁碟機存在確認）。此外，根目錄（`/` 或 `C:\`）本身無法指定為 `mount_point`，且 `repo_path` 必須位於 `mount_point` 目錄之下。
+2. **標記檔案存在確認**：驗證 `mount_point` 根目錄下是否存在標記檔案（預設：`.kura-target`）。
+
+<Steps>
+  <Step title="接上外接式硬碟並確認掛載路徑">
+    舉例來說，假設外接式硬碟掛載於 `/mnt/backup`（macOS 為 `/Volumes/BackupHDD`）。
+  </Step>
+  <Step title="在硬碟根目錄建立標記檔案">
+    ```bash
+    # Linux 範例
+    touch /mnt/backup/.kura-target
+
+    # macOS 範例
+    touch /Volumes/BackupHDD/.kura-target
+    ```
+  </Step>
+  <Step title="在備份設定中輸入儲存資料夾與連線檢查路徑">
+    - **儲存資料夾路徑**：`/mnt/backup/kura/personal`
+    - **連線檢查路徑（選填）**：`/mnt/backup`
+  </Step>
+</Steps>
+
+當排程在硬碟未連線時觸發，Kura 不會以錯誤中斷，而是記錄 **「外接式硬碟（`/mnt/backup`）未連線，已略過備份。」** 並安全略過，同時在首頁顯示 `磁碟未連線`。
+
+## Google 雲端硬碟加密鏡像運作機制
+
+在已有主要儲存位置（本機）的備份設定中，透過 **「新增 Google 雲端硬碟」** 加入輔助儲存位置後，Kura 會依下列方式運作：
+
+- 以獨立排程（預設：`daily`）透過 `rclone sync`，將本機已加密的 restic 儲存庫完整鏡像同步至 Google 雲端硬碟。
+- 本機端執行 `backup`、`forget`、`prune` 的結果，將於下次 `rclone sync` 時自動同步至 Google 雲端硬碟。
+- 本機備份／維護作業與 Google 雲端硬碟同步會透過 **備份設定層級的獨佔鎖定** 序列執行，確保不會上傳寫入中或清理到一半的不完整儲存庫。
+- 執行同步前必定會啟用以下 **刪除防護機制**：
+  - 確認本機主要儲存位置已掛載，且存在有效的 restic `config` 檔案（避免因空目錄而誤刪雲端資料）。
+  - 執行 `rclone sync` 時強制套用 `--max-delete 5000`，攔截異常的大量刪除行為。
+
+### 隔離式專用 `rclone.conf` 與 OAuth 授權
+
+Kura 完全不會更動使用者原本的 `~/.config/rclone/rclone.conf`，而是獨立管理**應用程式專用的 `rclone.conf`**（權限 `0600`）：
+
+- **Linux**：`~/.config/kura/rclone.conf`
+- **macOS**：`~/Library/Application Support/kura/rclone.conf`
+- **Windows**：`%AppData%\kura\rclone.conf`
+
+授權時的 OAuth 權限範圍嚴格限定為最小權限 **`drive.file`**（僅可存取由 Kura 建立與管理的檔案）。
+
+<Steps>
+  <Step title="新增 Google 雲端硬碟儲存位置">
+    在 **備份設定** 分頁選擇目標備份設定，點選 **「輔助儲存位置（選填）」** 中的 **「新增 Google 雲端硬碟」**。
+  </Step>
+  <Step title="設定 rclone 遠端名稱與儲存資料夾">
+    - **rclone 遠端名稱**：一般維持預設值 `kura-gdrive` 即可。僅在需要區分個人與工作等多個 Google 帳戶時，才需改為如 `kura-gdrive-work` 等不同名稱。
+    - **Google 雲端硬碟儲存資料夾（`repo_subpath`）**：例如 `KuraBackups/personal`（不可加上開頭 `/`，且不可包含 `.`、`..`、`:`、`,`、`\`）。
+  </Step>
+  <Step title="在瀏覽器完成 OAuth 授權">
+    點選 **「連結 Google 雲端硬碟」** 後會自動開啟瀏覽器。於 Google 帳戶完成授權後，認證權杖將自動儲存至專用 `rclone.conf`，並顯示 `已連結 Google 雲端硬碟（kura-gdrive）`。
+  </Step>
+  <Step title="開啟啟用開關並儲存">
+    開啟 **「啟用此輔助儲存位置」**，並點選 **「儲存此儲存位置設定」**。之後首頁便會顯示 **「立即同步」** 按鈕與預估上傳量。
+  </Step>
+</Steps>
+
+## 自訂 OAuth 用戶端 ID 與自動調校
+
+由於 rclone 預設的共用 OAuth 用戶端與全球使用者共享 API 配額，在初次大容量上傳或頻繁同步時，較容易觸發 Google 雲端硬碟的 API 速率限制（HTTP 429）。
+
+若您在 Google Cloud Console 建立專屬的 OAuth 用戶端 ID（桌面應用程式類型，並啟用 Google Drive API），再填入 Kura 的 **「自訂 OAuth 用戶端設定（選填）」** 並重新授權，Kura 便會自動偵測專用 `rclone.conf` 中的自訂 `client_id`，將傳輸參數自動調校為高速、高吞吐量模式。
+
+| 參數 | 預設用戶端（共用） | 登錄自訂 OAuth 用戶端 ID 時 |
+| :--- | :--- | :--- |
+| **rclone 並行連線數** | `2` | `4` |
+| **區塊大小（`RCLONE_DRIVE_CHUNK_SIZE`）** | `32M` | `64M` |
+| **TPS 上限（`RCLONE_TPSLIMIT`）** | `2` | `8` |
+| **TPS 突發量（`RCLONE_TPSLIMIT_BURST`）** | `2` | `10` |
+| **節流器最小等待（`RCLONE_DRIVE_PACER_MIN_SLEEP`）** | `500ms` | `100ms` |
+| **節流器突發量（`RCLONE_DRIVE_PACER_BURST`）** | `10` | `50` |
+| **底層重試次數（`RCLONE_LOW_LEVEL_RETRIES`）** | `25` | `20` |
+| **重試間隔（`RCLONE_RETRIES_SLEEP`）** | `15s` | `10s` |
+
+<Callout type="tip" title="鏡像同步（rclone sync / copy）時的參數">
+從本機儲存庫同步至 Google 雲端硬碟（`rclone sync`）以及災難復原下載（`rclone copy`）時，會套用 `--fast-list`、`--transfers 4`、`--checkers 8`、`--tpslimit 10`、`--tpslimit-burst 10`、`--drive-pacer-min-sleep 100ms` 進行高效率差異傳輸。此外，restic 封裝大小亦最佳化為 `RESTIC_PACK_SIZE=64`（MiB）。
+</Callout>
+
+## 頻寬上限（寫入速度上限）設定
+
+為避免在視訊會議或工作期間佔滿網路頻寬，您可以針對各個儲存位置個別設定 **「寫入速度上限（0 為不限制）」**。Google 雲端硬碟儲存位置的預設值為 **`10 Mbps`（實際上限約 `1220 KiB/s`）**。
+
+單位提供下列 4 種選項，設定畫面會即時顯示內部換算後的 **「實際上限：約 ○○ KiB/s」**（上限 `10,000,000 KiB/s`）。
+
+| 單位 | 基準 | 換算為 `KiB/s` 公式 | 範例 |
+| :--- | :--- | :--- | :--- |
+| **`kbps`** | 千位元每秒（十進位） | `floor(value × 1000 / 8192)`（最小 `1`） | `1000 kbps` → `122 KiB/s` |
+| **`Mbps`** | 百萬位元每秒（十進位） | `floor(value × 1,000,000 / 8192)` | `10 Mbps` → `1220 KiB/s` |
+| **`KiB`** | KiB 每秒（二進位） | `value` | `2048 KiB` → `2048 KiB/s` |
+| **`MiB`** | MiB 每秒（二進位） | `value × 1024` | `4 MiB` → `4096 KiB/s` |
+
+設定的數值會在執行 `rclone sync` / `rclone copy` 時套用為 `--bwlimit <KiB>k`，執行 `restic backup` 時套用為 `--limit-upload <KiB>`。

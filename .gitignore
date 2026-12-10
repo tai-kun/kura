@@ -18,6 +18,12 @@ coverage.html
 Thumbs.db
 frontend/node_modules/
 frontend/dist/
+website/node_modules/
+website/.blume/
+website/.blume-verify/
+website/dist/
+website/public/images/
+website/.env.local
 .env
 .env.*
 *.key

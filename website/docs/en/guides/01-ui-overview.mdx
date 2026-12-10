@@ -1,0 +1,92 @@
+---
+title: UI Overview
+description: Tour Kura's four views—Dashboard, Restore & Diff, Profiles, and Logs & Diagnostics—along with header utilities, status bar, and notifications.
+icon: layout
+sidebar:
+  label: UI Overview
+  order: 1
+---
+
+Kura's desktop GUI is organized around **four fixed top-level tabs**, a **header utility bar**, and a **bottom status bar** so you can reach every backup, restore, configuration, and diagnostic workflow without clutter. Language and theme changes apply live without restarting.
+
+## Top Navigation & Header Utilities
+
+On the left side of the top navigation bar are the four main tabs (**Dashboard**, **Restore & Diff**, **Profiles**, and **Logs & Diagnostics**) followed at the far right of the tab strip by a tab-style **Docs** link (which opens this documentation site in your default browser). On the far right of the header sits the utility area:
+
+- **Version display**: Shows the running Kura version (e.g., `v0.5.0`).
+- **GitHub link**: Opens the Kura GitHub repository in your default browser.
+- **Theme selector**: Switch live between **System (Default)**, **Light**, and **Dark**.
+- **5-language live switcher**: Switch between **English (`en`)**, **日本語 (`ja`)**, **한국어 (`ko`)**, **繁體中文 (`zh-TW`)**, and **简体中文 (`zh-CN`)** without restarting. Structured core errors (`CodedError`) re-render dynamically in the active language.
+
+<Callout type="note" title="Unread diagnostics badge">
+When a background scheduled run finishes with an error or warning, an unread counter badge (up to `99+`) appears on the **Logs & Diagnostics** tab and clears once you open the tab.
+</Callout>
+
+## 1. Dashboard
+
+![Kura Dashboard](/images/dashboard.png)
+
+The **Dashboard** gives you an at-a-glance overview of every configured backup profile and destination health.
+
+- **Summary KPI bar**: Displays active **destinations**, **Protected data**, **latest delta**, **Latest run**, and **Post-quantum TLS** readiness (`Ready` / unavailable).
+- **Profile cards & destination rows**:
+  - **Primary destination (`Local Storage`)**: Shows **Last Run**, **Next Run**, status (`Succeeded`, `Warning`, `Failed`, `Interrupted`, `Backing up`, `Idle`), an **Unmounted** badge when an external drive is disconnected, and a **Run Now** trigger.
+  - **Additional destination (`Google Drive`)**: Shown when enabled, displaying **Est. Upload** (calculated from local deltas since the last sync) and a **Sync now** button.
+- **Live progress & cancellation**: Active runs show a progress bar, percentage, current file, and transfer speed. GUI-initiated runs can be stopped cleanly via **Cancel**; external scheduled runs display `Running in background…` and disable GUI cancellation to prevent accidental interference.
+
+## 2. Restore & Diff
+
+![Kura Restore & Diff view](/images/restore.png)
+
+The **Restore & Diff** view operates directly against your local repository for instant snapshot browsing, selective file recovery, two-snapshot diffing, and on-demand FUSE mounting.
+
+- **Toolbar**: Select a profile and destination and click **Load Snapshots**. For Google Drive-enabled profiles, click **Fetch from Google Drive** to pull the encrypted repository locally via `rclone copy` during disaster recovery.
+- **Resizable split panes**:
+  - **Left pane (Snapshots)**: Lists `ID`, `Time`, `Size`, and numbered `1` / `2` **Compare** checkboxes. Select any two snapshots to enable **Show diff**.
+  - **Right pane (Files)**: Uses middle-ellipsis truncation so long paths always keep filenames readable, with instant filtering by **File name**, **Extension**, or **Glob pattern**.
+- **Safe restore actions**: Defaults to **Restore to Folder** (non-destructive). Overwriting files in place requires opening **Advanced restore options**, checking **Overwrite Original Path**, and confirming a dialog. On supported Linux/macOS systems, **Mount & Browse** mounts the snapshot read-only in your native file manager.
+
+See [Restore, Diff & Mount](/guides/restore-and-diff) for full instructions.
+
+## 3. Profiles
+
+![Kura Profiles view](/images/profiles.png)
+
+The **Profiles** view manages all backup plans, existing repository connections, and TOML import/export.
+
+- **Left pane (`Backup plans`)**:
+  - **New Profile** (launches the First-Run Setup wizard)
+  - **Connect Existing Repo** (launches the Connect Existing Repository wizard)
+  - **Import / Export** (secret-free TOML profile export and import with cross-OS path remapping)
+- **Right pane (Target editor)**:
+  - **Primary destination (Local)**: Configure destination path, mount check path, target folders, exclusions, force-include patterns, `.gitignore` rules, schedule, GFS retention, **Dry-Run File Preview**, and **Retention Dry-Run Preview**.
+  - **Additional Destinations (Optional)**: Use **Add Google Drive** or **Add Local / External Drive** to add mirrors, toggle **Enable this destination**, configure sync schedule, authorize Google Drive OAuth / custom OAuth credentials, and set upload speed limits.
+- **Unsaved edit guard**: Displays `Unsaved edits` until you explicitly click **Save destination settings** or **Discard**. Saving automatically syncs native OS scheduler timers.
+
+## 4. Logs & Diagnostics
+
+![Kura Logs & Diagnostics view](/images/diagnostics.png)
+
+**Logs & Diagnostics** is split into two subtabs: **Run History** and **Environment & Diagnostics**.
+
+### Run History
+- Filter runs by profile, operation (`backup`, `sync`, `pull`, `prune`, `check`, `restore`), result (`success`, `warning`, `failed`, `skipped`, `canceled`, `running`), and date range.
+- Select any row to inspect duration, file counts (`new / changed / unmodified`), bytes (`added / total`), error code, and detailed logs with a **Copy detail log** button.
+- Select multiple rows to prune log entries via **Delete runs** (this removes history rows only—backup snapshots are untouched).
+
+### Environment & Diagnostics
+- **Environment Health**: Reports versions and status for `restic`, `rclone`, **Post-Quantum TLS Ready / Unavailable** (with `rclone`'s Go toolchain version), `fuse3` / `macFUSE`, and the OS scheduler.
+- **App-Independent Recovery Sheet**: Generates Markdown recovery instructions with standard `restic` / `rclone` commands for any profile and destination.
+- **Export Diagnostic ZIP**: Bundles environment diagnostics, redacted `config.toml`, recent runs, and English structured logs into a ZIP file, with an optional **Anonymize usernames and local paths** toggle.
+
+## Bottom Status Bar & Notification Center
+
+The bottom status bar summarizes global application state at all times:
+
+| Region | Contents & Actions |
+| :--- | :--- |
+| **Left** | Environment health summary (`Healthy` / `Attention Needed`) |
+| **Center** | Active job summary (e.g., `Backups: Idle`, `Backing up: Personal Backup (42%)`) and active FUSE mount count (`1 mounted` with one-click **Unmount All**) |
+| **Right** | **Check for updates** button (switches to a subtle `Update vX.Y.Z` badge when a release is available, opening a popover with changelog, **Upgrade Now**, **Skip This Version**, and **Disable Update Checks**) and the **Notifications** center button |
+
+**Notification Center** retains recent notifications. Info and success notifications expire automatically, while warnings and errors remain visible until dismissed so important issues are never missed.

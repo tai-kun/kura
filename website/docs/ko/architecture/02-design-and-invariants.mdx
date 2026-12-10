@@ -1,0 +1,174 @@
+---
+title: 아키텍처와 신뢰성 설계
+description: 헥사고날 아키텍처, 경계 타입, 3조건 안전 자동 잠금 해제, 재시도・브레이커・멱등성 가드, 잠금 랭크 계층, Fail-Closed 설계를 설명합니다.
+icon: cpu
+sidebar:
+  label: 아키텍처와 신뢰성 설계
+  order: 2
+---
+
+백업 도구의 최우선 요건은 **「데이터를 손상시키지 않는 것」, 「실수로 삭제하지 않는 것」, 「비정상 상황에서도 안전한 방향으로 멈추는 것」**입니다. Kura는 Go의 타입 시스템과 분산 시스템에서 검증된 복원력(resilience) 설계를 결합해 내부 구조 단계부터 안전성을 강제합니다.
+
+## 헥사고날 아키텍처(포트 & 어댑터)
+
+Kura는 핵심 비즈니스 로직(`internal/core/`)을 외부 기술(Wails GUI・OS 스케줄러・`restic`・`rclone`・SQLite)과 완전히 분리합니다. 의존성 화살표는 모두 바깥에서 안쪽의 `port` 인터페이스를 향합니다.
+
+```mermaid
+flowchart TB
+  subgraph In["입력 어댑터 (adapter.in)"]
+    Wails["Wails v3 GUI (internal/app/wails)"]
+    CLI["헤드리스 CLI (internal/app/cli)"]
+  end
+
+  subgraph Core["코어 계층 (internal/core)"]
+    Usecase["유스케이스 (usecase)"]
+    Domain["도메인 모델・불변 조건 (domain)"]
+    Config["설정 검증・정규화 (config)"]
+    Scanner["파일 스캐너 (scanner)"]
+    Resilience["복원력 제어 (resilience)"]
+    Port["포트 정의 (port)"]
+  end
+
+  subgraph Out["출력 어댑터 (adapter.out)"]
+    Engine["백업 엔진 restic / rclone (engine)"]
+    Dest["저장 위치 어댑터 local / gdrive (destination)"]
+    Platform["OS 추상화・키링・스케줄러 (platform)"]
+    Store["SQLite 실행 기록 저장소 (store)"]
+    Updater["업데이터 ML-DSA-87 (updater)"]
+    I18n["다국어 카탈로그 (i18n)"]
+  end
+
+  Wails --> Usecase
+  CLI --> Usecase
+  Usecase --> Domain
+  Usecase --> Config
+  Usecase --> Scanner
+  Usecase --> Resilience
+  Usecase --> Port
+  Engine -.->|구현| Port
+  Dest -.->|구현| Port
+  Platform -.->|구현| Port
+  Store -.->|구현| Port
+  Updater -.->|구현| Port
+  I18n -.->|구현| Port
+```
+
+이 분리 덕분에 GUI와 CLI는 완전히 동일한 유스케이스・검증・복원력 메커니즘을 공유하며, 코어 계층은 외부 명령이나 OS에 의존하지 않는 빠른 단위 테스트로 검증할 수 있습니다.
+
+---
+
+## `Parse, don't validate` 경계 타입 목록
+
+Kura는 원시 `string`이나 `int`를 코어 내부까지 그대로 넘기지 않고 입력 경계(CLI 인수・GUI RPC・`config.toml` 로드)에서 **불변 조건을 만족하는 전용 타입으로 파싱**합니다. 잘못된 값은 타입 생성 시점에 확실히 차단됩니다.
+
+| 경계 타입 | 대상 | 주요 검증 규칙 |
+| --- | --- | --- |
+| `ProfileID` | 프로필 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, `..` 불가 |
+| `TargetID` | 타깃 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, `..` 불가 |
+| `SnapshotID` | 스냅샷 ID | 16진수 접두사 / `latest`만 허용(명령 주입 방지) |
+| `ScheduleExpr` | 일정 식 | 빈 문자열 또는 1~128자(`^[a-zA-Z0-9*:,./ -]{1,128}$`) |
+| `KeyringKey` | 키링 키 | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`, `..` 불가 |
+| `RcloneRemoteName` | rclone 원격 이름 | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, `..` 불가 |
+| `IdempotencyKey` | CLI 멱등성 키 | 최대 128자, 영숫자 및 `._:/-`만 허용 |
+| `ValidatedTriggerSource` | 실행 트리거 | `manual` 또는 `schedule`만 허용 |
+| `ValidatedMaintenanceMode` | 유지 관리 모드 | `prune` 또는 `check`만 허용 |
+| `ReadDataSubset` | `check` 검사 범위 | 빈 문자열, `1%`~`100%`, 분수 `n/m`(`1 <= n <= m`), 또는 크기 `[1-9][0-9]*[KMGTP]?` |
+| `ValidatedRetention` | 보관 정책 | `group_by` 유효성, `min_keep_guard >= 1`, 유지 수 합계 `>= min_keep_guard` |
+| `SafePath` | 파일・하위 경로 | NUL 바이트・제어 문자・경로 순회(`..`)・심볼릭 링크 이탈 방지 |
+
+---
+
+## 3조건 안전 자동 잠금 해제
+
+백업 중 PC가 강제 종료되거나 절전으로 통신이 끊어지면 restic 저장소에 오래된 잠금(stale lock)이 남을 수 있습니다. 그러나 무조건 `restic unlock --remove-all`을 실행하면 다른 호스트나 프로세스가 사용 중인 저장소를 손상시킬 위험이 있습니다.
+
+Kura는 잠금 충돌을 감지했을 때 **아래 3조건을 모두 동시에 만족할 때만** `restic unlock`(`--remove-all`은 절대 미사용)을 자동 실행합니다.
+
+1. **동일 호스트일 것**: 잠금에 기록된 호스트명이 현재 호스트명과 일치(불일치 시 `error.lock.active_other_host`로 중단).
+2. **프로세스가 종료된 상태일 것**: 잠금에 기록된 PID 프로세스가 OS에 존재하지 않음(생존 시 `error.lock.active_same_host`로 중단).
+3. **충분한 시간이 경과했을 것**: 잠금 생성 시각으로부터 경과 시간이 `recovery.auto_unlock_stale_minutes`(기본 **30분**) 이상(미만 시 `error.lock.too_fresh`로 중단).
+
+```mermaid
+flowchart TD
+  Start["저장소 잠금 감지"] --> C1{"1. lock.Hostname == 현재 호스트?"}
+  C1 -- "아니오" --> E1["중단: error.lock.active_other_host"]
+  C1 -- "예" --> C2{"2. PID 프로세스가 이미 종료됨?"}
+  C2 -- "아니오" --> E2["중단: error.lock.active_same_host"]
+  C2 -- "예" --> C3{"3. 경과 시간 >= auto_unlock_stale_minutes?"}
+  C3 -- "아니오" --> E3["중단: error.lock.too_fresh"]
+  C3 -- "예" --> Unlock["안전하게 restic unlock 실행 후 재시도"]
+```
+
+---
+
+## 복원력 메커니즘(`internal/core/resilience`)
+
+네트워크 순단・Google 드라이브 API 요청 제한・중복 실행・대량 진행 이벤트에 대한 방어 체계를 갖추고 있습니다.
+
+### 지수 백오프 + 지터
+
+일시 오류(`error.engine.transient`, `error.engine.rate_limited`) 발생 시 `recovery.retry_max_attempts`와 `recovery.retry_initial_delay_sec`에 따라 자동 재시도합니다.
+
+- 지수 상한은 `2^20`(오버플로 방지), 1회 최대 대기 시간은 **5분**.
+- 각 대기 시간에 **25% 무작위 지터**를 더해 다중 타깃 재접속 시 쏠림(thundering herd)을 방지.
+- 전체 재시도 시간 예산(`maxRetryTime`: 일반 일시 오류 **15분**, 요청 제한 오류 **45분**)을 초과하면 즉시 중단합니다.
+
+### URI 단위 서킷 브레이커(`KeyedBreakers`)
+
+저장소 URI마다 독립된 서킷 브레이커(기본: **3회 연속 실패 시 Open, 60초 후 Half-Open**)를 유지합니다.
+
+- 장애가 지속되는 특정 타깃에 대한 불필요한 재시도와 API 할당량 소모를 차단(`error.engine.circuit_open`)하면서도 다른 정상 타깃 백업에는 영향을 주지 않습니다.
+
+### 멱등성 가드(`IdempotencyGuard`)
+
+CLI `--idempotency-key`나 GUI 연속 클릭으로 인한 이중 실행을 방지합니다.
+
+- **Singleflight**: 동일 키 작업이 실행 중이면 중복 실행하지 않고 진행 중인 결과를 공유.
+- **유계 FIFO 캐시**: 완료된 키의 결과를 상한 있는 캐시에 보관해 메모리 무한 증가를 막으면서 중복 요청에 즉시 동일 결과를 반환.
+
+### 백프레셔 제어(`BackpressureSink`)
+
+대량 파일 스캔・백업 중 `restic`이 높은 빈도로 내보내는 진행 이벤트를 GUI로 그대로 흘리면 WebView가 막혀 멈출 수 있습니다.
+
+- `BackpressureSink`는 처리 중(in-flight) 이벤트 수에 상한을 두고, 처리가 따라가지 못하는 중간 진행 이벤트는 최신 상태 우선으로 안전하게 간소화합니다. 생략된 건수는 완료 시 `DetailLog`에 기록됩니다.
+
+---
+
+## 잠금 랭크 계층(`OrderedMutex`)
+
+동시성 처리에서 데드락을 구조적으로 방지하기 위해 Kura의 뮤텍스는 **숫자 랭크가 부여된 `OrderedMutex`**로 정의되어 있습니다. 항상 **작은 랭크에서 큰 랭크로의 오름차순**으로만 잠금을 획득할 수 있는 규칙을 테스트와 런타임에서 검증합니다.
+
+| 랭크 | 상수명 | 잠금 대상 / 용도 |
+| --- | --- | --- |
+| `10` | `RankConfig` | 설정(`config.toml`) 읽기・쓰기 |
+| `20` | `RankProfile` | 프로필 단위 조작 |
+| `30` | `RankTarget` | `backup.targets`(타깃 단위 실행 제어) |
+| `40` | `RankRun` | `backup.runs`(실행 중 작업 상태 관리) |
+| `50` | `RankIdempotency` | `idempotency.results`(멱등성 캐시) |
+| `60` | `RankCache` | `swr.cache`(Stale-While-Revalidate 캐시) |
+| `70` | `RankMount` | `restore.mounts`(FUSE 마운트 상태 관리) |
+| `80` | `RankBreakerRegistry` | `breakers.registry`(URI별 브레이커 목록) |
+| `90` | `RankBreakerState` | `breakers.state`(개별 브레이커 상태 전이) |
+
+---
+
+## Fail-Closed / Fail-Open 매트릭스
+
+Kura는 기능별 영향 범위에 따라 「실패 시 반드시 멈춰야 하는 것(Fail-Closed)」과 「실패해도 본 작업을 계속해야 하는 것(Fail-Open)」을 명확히 구분합니다.
+
+| 기능・경계 | 정책 | 비정상 시 동작과 설계 의도 |
+| --- | --- | --- |
+| 마운트 가드(`mount_guard`) | **Fail-Closed** | `mount_point` 미연결이나 `marker_file` 부재 시 백업을 건너뜀(`error.target.unmounted`). 외장 드라이브 분리 시 로컬 빈 디렉터리에 오기록하는 사고를 확실히 방지 |
+| 릴리스 서명 검증(`release_signature_verification`) | **Fail-Closed** | `ML-DSA-87` 서명 또는 `SHA256SUMS` 검증 실패・누락 시 업데이트 적용을 즉시 중단 |
+| 안전 자동 잠금 해제(`auto_unlock_safety`) | **Fail-Closed** | 3조건 중 하나라도 충족하지 못하면 잠금을 해제하지 않고 중단. 활성 프로세스・타 호스트 손상 방지 |
+| 최소 유지 세대 가드(`retention_min_keep_guard`) | **Fail-Closed** | 보관 설정 합계가 `min_keep_guard`(최소 1) 미만이면 저장・`prune` 실행 거부. 전체 스냅샷 오삭제 방지 |
+| 복원 대상・진단 ZIP 경로 검증(`restore_destination_and_diag_path`) | **Fail-Closed** | 심볼릭 링크, 경로 순회, Kura 설정・데이터 디렉터리 하위 출력을 거부 |
+| 버전 비교(`isNewerVersion`) | **Fail-Closed** | 시맨틱 버전으로 해석할 수 없는 문자열은 「새 버전이 아님」으로 판정해 오업데이트 방지 |
+| 시작 시 업데이트 확인(`startup_update_check`) | **Fail-Open** | 오프라인이나 GitHub API 장애로 업데이트 확인에 실패해도 앱 시작・백업・복원을 방해하지 않음 |
+| 데스크톱 알림・보조 로그(`desktop_notifications_and_logs`) | **Fail-Open** | 알림 데몬 부재나 알림 전송 오류가 발생해도 백업 본체의 성공・실패 판정에 영향을 주지 않음 |
+
+## 관련 문서
+
+- [보안 모델과 양자 내성 대응](/architecture/security) — 암호화・키링・ML-DSA-87 서명 상세
+- [설정 파일 `config.toml` 레퍼런스](/reference/config-toml) — `recovery`・`retention` 설정 값
+- [문제 해결](/troubleshooting/common-issues) — 잠금 충돌 및 서킷 브레이커 발동 시 대처 방법

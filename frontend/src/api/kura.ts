@@ -334,7 +334,17 @@ async function callGo<T>(
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
-  if (!/^https?:\/\//i.test(url)) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    parsed.username ||
+    parsed.password
+  ) {
     return;
   }
   const rt = runtime();

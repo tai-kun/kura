@@ -503,13 +503,18 @@ async function main() {
     assert.equal(runtimeCheck.versionText, `v${E2E_VERSION}`, "Status bar must display release version");
     console.log("PASS [1/6] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
 
-    // 2. Verify clicking GitHub link invokes Wails Browser.OpenURL without navigating away
     await evalJS(`document.querySelector('.top-nav-icon-link[href*="github.com/tai-kun/kura"]')?.click()`);
     await sleep(250);
+    await evalJS(`document.querySelector('.top-nav-tab-link[href="https://tai-kun.github.io/kura/"]')?.click()`);
+    await sleep(250);
     const currentHref = await evalJS(`window.location.href`);
-    assert.equal(currentHref, `${ORIGIN}/`, "Clicking GitHub link must not navigate the WebView away");
-    assert.deepEqual(openedUrls, ["https://github.com/tai-kun/kura"], "Clicking GitHub link must call Wails Browser.OpenURL");
-    console.log("PASS [2/6] GitHub link invoked Wails Browser.OpenURL:", openedUrls[0]);
+    assert.equal(currentHref, `${ORIGIN}/`, "Clicking external links must not navigate the WebView away");
+    assert.deepEqual(
+      openedUrls,
+      ["https://github.com/tai-kun/kura", "https://tai-kun.github.io/kura/"],
+      "Clicking GitHub and documentation links must call Wails Browser.OpenURL",
+    );
+    console.log("PASS [2/6] GitHub & docs links invoked Wails Browser.OpenURL:", openedUrls.join(", "));
 
     // 3. Verify OS-detected preset folders appear in FirstRunWizardDialog
     await evalJS(`[...document.querySelectorAll('button')].find((b) => b.textContent?.includes('バックアップの設定'))?.click()`);

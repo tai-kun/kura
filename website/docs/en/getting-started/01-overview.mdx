@@ -1,0 +1,97 @@
+---
+title: Overview & Concepts
+description: Learn Kura's local-first encrypted repository design, Google Drive mirror model, core features, and how it compares to raw restic CLI.
+icon: compass
+sidebar:
+  label: Overview & Concepts
+  order: 1
+---
+
+**Kura** is a cross-platform desktop backup application that encrypts your files end-to-end and stores them safely on local storage (internal disks, external HDD/SSDs, or NAS) with optional offsite mirroring to Google Drive.
+
+Built on proven **restic** and **rclone** engines, Kura ships as a single Go 1.27+ / Wails v3 / SolidJS v2 binary serving both a desktop GUI and a headless CLI. Its **local-first design** keeps day-to-day backups, restores, and retention fast and reliable against a local repository while syncing encrypted repository blocks to Google Drive on an independent schedule.
+
+## Architecture Overview
+
+Each profile treats its **Primary destination (Local Storage)** as the sole `restic` repository (Single Source of Truth). When enabled, the optional **Google Drive** destination mirrors that encrypted repository offsite via `rclone sync`.
+
+```mermaid
+flowchart LR
+  subgraph SRC["Source Files (Local PC)"]
+    F1["Documents / Pictures / Dev Projects"]
+  end
+
+  subgraph CORE["Kura Core (Go 1.27+ / Wails v3 + SolidJS v2)"]
+    SC["Recursive .gitignore Scanner\n3-Tier Precedence (include > exclude > .gitignore)"]
+    LK["Profile-Level Lock\n+ Mount Guard + OS Keyring Integration"]
+  end
+
+  subgraph LOCAL["Primary Destination (Local / External Drive / NAS)"]
+    REPO["Encrypted restic Repository\nAES-256-CTR + Poly1305-AES + scrypt\nbackup / forget / prune / check / restore / mount"]
+  end
+
+  subgraph CLOUD["Additional Destination (Optional Offsite Mirror)"]
+    GD["Google Drive\nIsolated rclone.conf + PQ-TLS (X25519MLKEM768)\nrclone sync (--max-delete guard)"]
+  end
+
+  F1 --> SC
+  SC -->|--files-from-raw| LK
+  LK -->|Encrypted backup & fast restore| REPO
+  REPO -->|rclone sync (independent schedule & cap)| GD
+  GD -.->|Disaster recovery: rclone copy pull| REPO
+```
+
+<Callout type="tip" title="Why Kura does not point restic directly at Google Drive">
+Running `restic -r rclone:...` directly against cloud APIs often triggers Google Drive rate limits (HTTP 429), timeouts, and orphaned locks as repository size grows. Kura runs all `restic` operations (`backup`, `forget`, `prune`, `check`, `restore`) locally for maximum speed and reliability, then syncs the encrypted repository directory to Google Drive with `rclone sync`. You can also create a Google Drive-only profile if you prefer not to keep a local copy.
+</Callout>
+
+## Key Features
+
+- **Local-First + Optional Encrypted Cloud Mirror**: Start backing up locally immediately with zero cloud or OAuth setup. Add and enable Google Drive per profile whenever you want offsite redundancy.
+- **End-to-End Encryption & Zero Lock-In**: Data is encrypted client-side using standard `restic` cryptography (`AES-256-CTR` + `Poly1305-AES` + `scrypt`). With your encryption password and standard `restic` / `rclone` binaries, you can restore data even without Kura.
+- **Recursive `.gitignore` & 3-Tier Precedence**: The built-in Go scanner evaluates nested `.gitignore` files (including `!` negation) with strict precedence: `Force-include > Exclude > .gitignore`. **Dry-Run File Preview** matches actual backup execution 100%.
+- **Zero-Daemon Native OS Scheduling**: Saving a schedule automatically syncs native OS timers (Linux: `systemd --user`, macOS: `launchd`, Windows: Task Scheduler). There is zero background GUI memory overhead, and missed runs while asleep catch up automatically on next boot or wake.
+- **Multi-Layer Fail-Safe Guards**: Dual mount verification (`mount_point` + `.kura-target`) prevents writing to unmounted drives, `min_keep_guard >= 1` prevents deleting all snapshots, 3-condition auto-unlock safely clears stale locks, and `--max-delete` guards remote mirror syncs.
+- **Post-Quantum Readiness & Hardened Secrets**: Startup health checks verify Go 1.24+ `rclone` builds for post-quantum hybrid TLS (`X25519MLKEM768`). Passwords stay out of `config.toml` inside the OS keyring, and self-upgrades verify both `SHA256SUMS` and post-quantum `ML-DSA-87` (FIPS 204) signatures.
+
+## Comparison with Standard `restic` CLI
+
+Kura is not a proprietary fork of `restic`; it orchestrates standard `restic` and `rclone` binaries on your OS with safety guards and a desktop workflow.
+
+| Aspect | Standard `restic` CLI Only | Kura (GUI + Headless CLI) |
+| :--- | :--- | :--- |
+| **Repository Format** | Standard `restic` repository | 100% standard `restic` repository (fully interoperable) |
+| **Nested `.gitignore`** | Hard to reproduce accurately | Built-in Go scanner evaluates recursively and passes `--files-from-raw` |
+| **Unmounted External Drives** | Risk of writing into empty mount directories | Dual guard (`mount_point` + `.kura-target`) safely skips |
+| **Password Management** | Often left in env vars or plaintext files | OS keyring + `kura password-helper` stdout pipe |
+| **Google Drive Integration** | Direct access prone to API limits & lock conflicts | Isolated `rclone.conf` + `rclone sync` encrypted mirror |
+| **Scheduling & Retention** | Manual cron / systemd / forget / prune scripts | Auto-synced native OS schedulers with decoupled `forget` and `prune`/`check` |
+| **Restore, Diff & Mount** | Manual CLI flags per operation | Searchable file tree, non-destructive restore, 2-snapshot diff dialog, auto-unmount FUSE |
+| **Stale Locks & Retries** | Manual inspection, `unlock`, and re-runs | 3-condition safe auto-unlock + exponential backoff retries |
+
+## Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Backend / Core** | Go 1.27+ (Hexagonal Architecture / Ports & Adapters) |
+| **Desktop GUI** | Wails v3 (Linux: GTK4 + WebKitGTK 6.0 / macOS: WKWebView / Windows: WebView2) |
+| **Frontend** | SolidJS v2 + TypeScript (5 live-switchable languages: `en` / `ja` / `ko` / `zh-TW` / `zh-CN`) |
+| **Backup Engines** | External `restic` + `rclone` binaries (verified on startup with PQ-TLS diagnostics) |
+| **Local Persistence** | Config: `config.toml` / History, cursors & update cache: Pure Go SQLite (WAL mode) |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Installation" href="/getting-started/installation" icon="download">
+    Install prerequisites for Linux, macOS, or Windows, verify signatures, or build from source.
+  </Card>
+  <Card title="Quick Start" href="/getting-started/quick-start" icon="play">
+    Complete the First-Run Setup wizard and run your first encrypted backup.
+  </Card>
+  <Card title="UI Overview" href="/guides/ui-overview" icon="layout">
+    Tour all four views, the status bar, and Notification Center with screenshots.
+  </Card>
+  <Card title="Security Model" href="/architecture/security" icon="shield">
+    Review encryption at rest, OS keyring injection, isolated rclone.conf, and ML-DSA-87 signing.
+  </Card>
+</CardGroup>

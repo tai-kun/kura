@@ -7,7 +7,6 @@ import { execFileSync, spawn } from "node:child_process";
 
 const repoDir = path.resolve(import.meta.dirname, "..");
 const distDir = path.join(repoDir, "frontend", "dist");
-const websiteDir = path.join(repoDir, "website");
 const outDir = path.join(repoDir, "docs", "images");
 const auditDir = path.join(outDir, "audit");
 const jaLocale = JSON.parse(fs.readFileSync(path.join(repoDir, "locales", "ja.json"), "utf8"));
@@ -329,24 +328,6 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
   <script type="module">${js}</script>
 </body>
 </html>`;
-}
-
-function buildWebsiteHtml() {
-  let html = fs.readFileSync(path.join(websiteDir, "index.html"), "utf8");
-  html = html.replace(/<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i, "");
-  const css = fs.readFileSync(path.join(websiteDir, "styles.css"), "utf8");
-  const js = fs.readFileSync(path.join(websiteDir, "main.js"), "utf8");
-  html = html.replace(/<link[^>]*href=["']\.\/styles\.css["'][^>]*>/i, `<style>${css}</style>`);
-  html = html.replace(/<script[^>]*src=["']\.\/main\.js["'][^>]*><\/script>/i, `<script>${js}</script>`);
-  html = html.replace(/\.\/images\/([a-zA-Z0-9_.-]+\.(?:png|webp|jpg|svg))/g, (match, fname) => {
-    const imgPath = path.join(outDir, fname);
-    if (!fs.existsSync(imgPath)) {
-      return match;
-    }
-    const ext = path.extname(fname).slice(1);
-    return `data:image/${ext};base64,${fs.readFileSync(imgPath).toString("base64")}`;
-  });
-  return html;
 }
 
 function connectWebSocket(wsUrl) {
@@ -862,17 +843,6 @@ async function main() {
     await run(`document.querySelector(".status-update-available-trigger")?.click()`);
     await sleep(300);
     await captureTo(auditDir, "33_update_popover_dark.png");
-
-    // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
-    const websiteHtml = buildWebsiteHtml();
-    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "light" });
-    await captureTo(auditDir, "16_website_desktop_light_hero.png");
-
-    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "dark" });
-    await captureTo(auditDir, "17_website_desktop_dark_hero.png");
-
-    await loadPage(websiteHtml, { width: 390, height: 844, scale: 2, mobile: true, theme: "light" });
-    await captureTo(auditDir, "18_website_mobile_light_hero.png");
 
     ws.close();
   } finally {

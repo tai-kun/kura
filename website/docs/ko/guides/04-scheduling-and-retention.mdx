@@ -1,0 +1,96 @@
+---
+title: 일정・세대 관리・유지 관리
+description: 상주 데몬 없는 OS 네이티브 스케줄러, OnCalendar 구문, GFS 세대 관리와 안전 가드, forget과 prune/check 분리 운영을 설명합니다.
+icon: clock
+sidebar:
+  label: 일정과 세대 관리
+  order: 4
+---
+
+Kura는 GUI를 상주시키지 않고 백업을 자동 실행하기 위해 OS 기본 스케줄러를 직접 사용합니다. 또한 일상적인 백업을 빠르게 유지하면서 저장소 용량과 무결성을 지키기 위해 가벼운 기록 정리(`forget`)와 무거운 유지 관리(`prune`・`check`)를 분리해 운영합니다.
+
+## 상주 데몬 없는 OS 네이티브 스케줄러
+
+**백업 설정** 화면에서 설정을 저장하면 활성화된 쓰기 가능 저장 위치(`enabled = true` 및 `mode = "read_write"`)에 대해 OS 네이티브 타이머/작업 정의가 자동 생성・동기화됩니다.
+
+| OS | 사용 스케줄러 | 생성되는 정의 파일 위치 |
+| :--- | :--- | :--- |
+| **Linux** | `systemd --user`(`Persistent=true`) | `~/.config/systemd/user/kura-*.{service,timer}` |
+| **macOS** | `launchd`(LaunchAgents) | `~/Library/LaunchAgents/app.kura.backup.*.plist` |
+| **Windows** | 작업 스케줄러(Task Scheduler) | 사용자 영역 예약 작업 |
+
+- **대기 메모리 0**: GUI를 닫아 두어도 예정 시각이 되면 OS 스케줄러가 `kura run --profile <id> --target <id>`(또는 `kura maintain ...`)를 헤드리스 CLI 모드로 직접 실행합니다. GTK4나 WebView를 전혀 초기화하지 않아 가볍습니다.
+- **절전 후 보완 실행**: 절전 중이나 전원 종료 중에 예정 시각이 지나면 다음 PC 시작・복귀 시 자동으로 보완 실행됩니다.
+- **중복 실행 방지(`ProcessLocker`)**: 이전 작업이 끝나기 전에 다음 타이머가 실행되더라도 프로필 단위 파일 잠금(Linux/macOS: `flock`, Windows: `LockFileEx`)으로 중복 실행을 안전하게 건너뜁니다.
+- **복원 전용(`restore_only`) 보호**: `mode = "restore_only"` 저장 위치에는 백업이나 유지 관리 타이머가 전혀 등록되지 않습니다.
+
+<Callout type="note" title="Google 드라이브 저장 위치의 작업 구성">
+기본 저장 위치(로컬)에는 `backup`・`prune`・`check` 3종류 작업이 등록됩니다. 반면 보조 저장 위치(`gdrive`)는 로컬 저장소의 미러 동기화만 담당하므로 `backup`(실제는 `rclone sync`) 작업만 등록되며, 로컬 측 `prune` 결과가 동기화 시 자동 반영됩니다.
+</Callout>
+
+## 프리셋과 `OnCalendar` 구문
+
+GUI의 **「백업 일정」**에서는 프리셋을 직관적으로 고를 수 있으며, **「사용자 지정」**을 선택하면 `systemd`의 `OnCalendar` 호환 형식을 직접 입력할 수 있습니다. Kura 파서(`ParseStructuredSchedule`)가 모든 OS 공통의 구조화 일정으로 변환해 Linux・macOS・Windows 각 스케줄러에 전개합니다.
+
+| 프리셋 / 형식 | 작성 예시 | 동작 |
+| :--- | :--- | :--- |
+| **수동만** | `""`(빈 문자열) | 자동 실행 안 함(수동 실행만) |
+| **매시간** | `hourly` 또는 `*-*-* *:15:00` | 매시간 00분(또는 지정 분)에 실행 |
+| **매일** | `daily`, `daily 03:00`, `*-*-* 03:00:00` | 매일 지정 시각에 실행(`daily` 단독은 00:00) |
+| **매주** | `weekly`, `weekly Sun 02:30`, `Sun *-*-* 02:30:00` | 지정 요일・시각에 실행(`weekly` 단독은 월요일 00:00) |
+| **매월** | `*-*-01 04:00:00` | 매월 지정 일(1~31일)・시각에 실행 |
+
+요일 토큰은 3글자 약어(`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`)와 전체 이름(대소문자 무관)을 모두 지원합니다.
+
+<Callout type="note" title="macOS / Windows에서의 사용자 지정 OnCalendar 폴백">
+macOS(`launchd`)와 Windows(작업 스케줄러)에서 입력한 사용자 지정 `OnCalendar` 식을 `ParseStructuredSchedule`로 변환할 수 없는 경우, 안전 측 폴백으로 **1시간 간격**(macOS는 `StartInterval = 3600`, Windows는 매시간 `:00`)으로 등록됩니다.
+</Callout>
+
+## GFS 세대 관리와 안전 가드(`MinKeepGuard`)
+
+Kura는 **GFS(Grandfather-Father-Son) 방식**으로 스냅샷을 유지하며 오래된 기록을 자동 정리합니다.
+
+| 항목 | 설정 키 | 로컬 기본값 | 역할 |
+| :--- | :--- | :--- | :--- |
+| **최근 기록** | `keep_last` | `5`건 | 최신 기록을 무조건 유지할 개수 |
+| **일간(매일)** | `keep_daily` | `14`일치 | 최근 14일 동안 매일 최신 기록 1건씩 유지 |
+| **주간(매주)** | `keep_weekly` | `8`주치 | 최근 8주 동안 매주 최신 기록 1건씩 유지 |
+| **월간(매월)** | `keep_monthly` | `12`개월치 | 최근 12개월 동안 매월 최신 기록 1건씩 유지 |
+| **그룹화** | `group_by` | `"tags"` | `profile:<id>` 태그 단위로 그룹화(PC 교체나 호스트명 변경 시에도 기록이 분리되지 않음) |
+| **안전 가드** | `min_keep_guard` | `1`(최소 1) | 잘못된 설정에서도 최소 1건의 최신 스냅샷을 반드시 보호 |
+
+### 오래된 기록 삭제 예정 확인(Dry-Run)
+
+**백업 설정** 탭의 **「오래된 기록 삭제 예정 확인」** 버튼을 클릭하면 `restic forget --dry-run`을 실행해 삭제 대상을 미리 확인할 수 있습니다.
+
+- 표시 예시: `유지: 18건 | 삭제 예정: 4건 | 안전 가드: 대기`
+- 만약 모든 기록이 삭제 대상이 되는 설정이라면 `min_keep_guard >= 1`에 의해 `안전 가드: 작동`이 되어 마지막 1건이 삭제되는 것을 막습니다.
+
+## `forget`과 `prune` / `check` 분리 운영
+
+restic에서 스냅샷 목록에서 오래된 기록을 제외하는 **`forget`**은 몇 초 만에 끝나는 가벼운 작업이지만, 불필요한 물리 데이터 블록을 회수해 디스크 공간을 비우는 **`prune`**이나 데이터 손상을 검사하는 무결성 검사 **`check`**는 I/O 부하가 큰 작업입니다.
+
+따라서 Kura는 유지 관리를 다음과 같이 분리합니다.
+
+```mermaid
+flowchart LR
+  B["매시간 / 매일 백업\n(kura run)"] --> F["직후 가벼운 forget 실행\n(메타데이터만 정리)"]
+  P["주간 유지 관리\n(kura maintain --mode prune)\n기본: Sun *-*-* 03:00:00"] --> PR["물리 블록 회수 및\n디스크 용량 절감"]
+  C["월간 유지 관리\n(kura maintain --mode check)\n기본: *-*-01 04:00:00"] --> CH["순환 무결성 검사\n--read-data-subset 1/10 → 2/10 …"]
+```
+
+### 순환 무결성 검사(`--read-data-subset`)
+
+매번 전체 데이터를 읽어 검증하면 대용량 저장소에서 장시간 디스크 부하가 발생합니다. Kura의 정기 `check`는 `check_read_data_subset`(로컬 기본값: `10%`)으로 저장소를 분할 검증하며, 진행 커서(예: `1/10` → `2/10` → … → `10/10` → `1/10`)를 SQLite(`history.db`의 `cursors` 테이블)에 자동 저장합니다.
+
+이로써 1회당 부하를 작게 유지하면서도 10주기에 걸쳐 **전체 데이터 블록의 100%를 빠짐없이 검증**할 수 있습니다.
+
+<Callout type="tip" title="저장소 잠금 잔류 시 안전한 자동 해제">
+백업이나 유지 관리 실행 중 PC 전원이 꺼지는 등으로 오래된 잠금이 남은 경우, Kura는 `restic list locks --json`을 분석해 아래 **3조건을 모두** 만족할 때만 `restic unlock`을 자동 실행합니다(`--remove-all`은 절대 사용하지 않습니다).
+
+1. 잠금의 `hostname`이 현재 머신과 일치함
+2. 잠금의 `pid` 프로세스가 OS에서 이미 종료됨
+3. 잠금 생성 후 경과 시간이 임곗값(`auto_unlock_stale_minutes`, 기본 30분)을 초과함
+
+다른 호스트의 잠금이나 실행 중인 프로세스의 잠금이 감지되면 자동 해제를 중단하고 경고를 표시합니다.
+</Callout>

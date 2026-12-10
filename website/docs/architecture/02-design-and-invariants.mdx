@@ -1,0 +1,174 @@
+---
+title: アーキテクチャと信頼性設計
+description: ヘキサゴナルアーキテクチャ、境界型、3条件安全自動アンロック、リトライ・ブレーカー・冪等性ガード、ロックランク階層、Fail-Closed 設計を解説します。
+icon: cpu
+sidebar:
+  label: アーキテクチャと信頼性設計
+  order: 2
+---
+
+バックアップツールにとって最大の要件は **「データを壊さないこと」「誤って消さないこと」「異常系でも安全側に倒れること」** です。Kura は Go の型システムと分散システム由来のレジリエンス設計を組み合わせ、内部構造の段階から安全性を強制しています。
+
+## ヘキサゴナルアーキテクチャ（ポート＆アダプタ）
+
+Kura は中核のビジネスロジック（`internal/core/`）を外部技術（Wails GUI・OS スケジューラ・`restic`・`rclone`・SQLite）から完全に分離しています。依存の矢印はすべて外側から内側の `port` インターフェースへ向かいます。
+
+```mermaid
+flowchart TB
+  subgraph In["入力アダプタ (adapter.in)"]
+    Wails["Wails v3 GUI (internal/app/wails)"]
+    CLI["ヘッドレス CLI (internal/app/cli)"]
+  end
+
+  subgraph Core["コア層 (internal/core)"]
+    Usecase["ユースケース (usecase)"]
+    Domain["ドメインモデル・不変条件 (domain)"]
+    Config["設定検証・正規化 (config)"]
+    Scanner["ファイルスキャナ (scanner)"]
+    Resilience["レジリエンス制御 (resilience)"]
+    Port["ポート定義 (port)"]
+  end
+
+  subgraph Out["出力アダプタ (adapter.out)"]
+    Engine["バックアップエンジン restic / rclone (engine)"]
+    Dest["保存先アダプタ local / gdrive (destination)"]
+    Platform["OS 抽象化・キーリング・スケジューラ (platform)"]
+    Store["SQLite 履歴ストア (store)"]
+    Updater["アップデータ ML-DSA-87 (updater)"]
+    I18n["多言語カタログ (i18n)"]
+  end
+
+  Wails --> Usecase
+  CLI --> Usecase
+  Usecase --> Domain
+  Usecase --> Config
+  Usecase --> Scanner
+  Usecase --> Resilience
+  Usecase --> Port
+  Engine -.->|実装| Port
+  Dest -.->|実装| Port
+  Platform -.->|実装| Port
+  Store -.->|実装| Port
+  Updater -.->|実装| Port
+  I18n -.->|実装| Port
+```
+
+この分離により、GUI と CLI はまったく同一のユースケース・バリデーション・レジリエンス機構を共有し、コア層は外部コマンドや OS に依存しない高速な単体テストで検証できます。
+
+---
+
+## `Parse, don't validate` 境界型一覧
+
+Kura では、生の `string` や `int` をコア層の奥まで引き回さず、入力境界（CLI 引数・GUI RPC・`config.toml` 読み込み）で **不変条件を満たす専用型へパース** します。不正値は型の生成時点で確実に弾かれます。
+
+| 境界型 | 対象 | 主な検証ルール |
+| --- | --- | --- |
+| `ProfileID` | プロファイル ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可 |
+| `TargetID` | ターゲット ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可 |
+| `SnapshotID` | スナップショット ID | 16 進数プレフィックス / `latest` のみ許可（コマンド注入防止） |
+| `ScheduleExpr` | スケジュール式 | 空文字、または 1〜128 文字（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
+| `KeyringKey` | キーリングキー | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`、`..` 不可 |
+| `RcloneRemoteName` | rclone リモート名 | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`、`..` 不可 |
+| `IdempotencyKey` | CLI 冪等性キー | 最大 128 文字、英数字および `._:/-` のみ |
+| `ValidatedTriggerSource` | 実行トリガー | `manual` または `schedule` のみ |
+| `ValidatedMaintenanceMode` | メンテナンス種別 | `prune` または `check` のみ |
+| `ReadDataSubset` | `check` 検証範囲 | 空文字、`1%`〜`100%`、分数 `n/m`（`1 <= n <= m`）、またはサイズ `[1-9][0-9]*[KMGTP]?` |
+| `ValidatedRetention` | 保持ポリシー | `group_by` の妥当性、`min_keep_guard >= 1`、保持数合計 `>= min_keep_guard` |
+| `SafePath` | ファイル・サブパス | NUL バイト・制御文字・パストラバーサル（`..`）・シンボリックリンク逸脱を防止 |
+
+---
+
+## 3 条件安全自動アンロック
+
+バックアップ実行中に PC が強制終了したりスリープで通信が途切れたりすると、restic リポジトリに古いロック（stale lock）が残ることがあります。しかし、無条件に `restic unlock --remove-all` を実行すると、他ホストや別プロセスが実行中のリポジトリを破損させる危険があります。
+
+Kura はロック競合を検知した際、**以下の 3 条件をすべて同時に満たす場合のみ** `restic unlock`（`--remove-all` は一切不使用）を自動実行します。
+
+1. **同一ホストであること**: ロックに記録されたホスト名が現在のホスト名と一致する（不一致なら `error.lock.active_other_host` で停止）。
+2. **プロセスが生存していないこと**: ロックに記録された PID のプロセスが OS 上に存在しない（生存中なら `error.lock.active_same_host` で停止）。
+3. **十分な経過時間が経っていること**: ロック作成時刻からの経過時間が `recovery.auto_unlock_stale_minutes`（デフォルト **30 分**）以上である（未満なら `error.lock.too_fresh` で停止）。
+
+```mermaid
+flowchart TD
+  Start["リポジトリロック検知"] --> C1{"1. lock.Hostname == 自ホスト?"}
+  C1 -- "No" --> E1["停止: error.lock.active_other_host"]
+  C1 -- "Yes" --> C2{"2. PID のプロセスは終了済み?"}
+  C2 -- "No" --> E2["停止: error.lock.active_same_host"]
+  C2 -- "Yes" --> C3{"3. 経過時間 >= auto_unlock_stale_minutes?"}
+  C3 -- "No" --> E3["停止: error.lock.too_fresh"]
+  C3 -- "Yes" --> Unlock["安全に restic unlock を実行してリトライ"]
+```
+
+---
+
+## レジリエンス機構（`internal/core/resilience`）
+
+ネットワーク瞬断・Google ドライブ API レート制限・多重実行・大量進捗イベントに対する防御機構を備えています。
+
+### 指数バックオフ + ジッター
+
+一時障害（`error.engine.transient`、`error.engine.rate_limited`）発生時、`recovery.retry_max_attempts` および `recovery.retry_initial_delay_sec` に基づいて自動リトライします。
+
+- 指数上限は `2^20`（オーバーフロー防止）、1 回あたりの待機上限は **5 分**。
+- 各待機時間に **25% のランダムジッター** を加算し、複数ターゲットや再接続時のサンダリングハードを防止。
+- 全体のリトライ時間予算（`maxRetryTime`: 通常の一時エラーは **15 分**、レート制限エラーは **45 分**）を超えた場合は即座に打ち切ります。
+
+### URI 単位サーキットブレーカー（`KeyedBreakers`）
+
+保存先リポジトリ URI ごとに独立したサーキットブレーカー（デフォルト: **3 回連続失敗で Open、60 秒後に Half-Open**）を保持します。
+
+- 障害が継続している特定ターゲットへの無駄なリトライや API クォータ浪費を遮断（`error.engine.circuit_open`）しつつ、他の健全なターゲットへのバックアップには影響を与えません。
+
+### 冪等性ガード（`IdempotencyGuard`）
+
+CLI の `--idempotency-key` や GUI の連続クリックによる二重実行を防ぎます。
+
+- **Singleflight**: 同一キーの処理が実行中であれば二重起動せず、進行中の結果を共有。
+- **有界 FIFO キャッシュ**: 完了済みキーの結果を上限付きキャッシュに保持し、メモリ無制限増加を防ぎつつ重複要求へ即座に同一結果を返却。
+
+### バックプレッシャー制御（`BackpressureSink`）
+
+大量ファイルのスキャンやバックアップ中に `restic` が高頻度で出力する進捗イベントをそのまま GUI へ流すと、WebView が詰まってフリーズする原因になります。
+
+- `BackpressureSink` は進行中（in-flight）のイベント数を上限付きで制限し、処理が追いつかない中間進捗は最新状態優先で安全に間引きます。間引かれた件数は完了時の `DetailLog` に記録されます。
+
+---
+
+## ロックランク階層（`OrderedMutex`）
+
+並行処理でのデッドロックを構造的に防ぐため、Kura のミューテックスは **数値ランク付きの `OrderedMutex`** として定義されています。常に **小さいランクから大きいランクへの昇順** でしかロックを取得できない規約をテストおよびランタイムで検証します。
+
+| ランク | 定数名 | ロック対象 / 用途 |
+| --- | --- | --- |
+| `10` | `RankConfig` | 設定（`config.toml`）の読み書き |
+| `20` | `RankProfile` | プロファイル単位の操作 |
+| `30` | `RankTarget` | `backup.targets`（ターゲット単位の実行制御） |
+| `40` | `RankRun` | `backup.runs`（実行中ジョブの状態管理） |
+| `50` | `RankIdempotency` | `idempotency.results`（冪等性キャッシュ） |
+| `60` | `RankCache` | `swr.cache`（Stale-While-Revalidate キャッシュ） |
+| `70` | `RankMount` | `restore.mounts`（FUSE マウント状態管理） |
+| `80` | `RankBreakerRegistry` | `breakers.registry`（URI 別ブレーカー一覧） |
+| `90` | `RankBreakerState` | `breakers.state`（個別ブレーカーの状態遷移） |
+
+---
+
+## Fail-Closed / Fail-Open マトリクス
+
+Kura は機能ごとの影響範囲に応じて「失敗時に止めるべきもの（Fail-Closed）」と「失敗しても本処理を継続すべきもの（Fail-Open）」を明確に分類しています。
+
+| 機能・境界 | ポリシー | 異常時の挙動と設計意図 |
+| --- | --- | --- |
+| マウントガード（`mount_guard`） | **Fail-Closed** | `mount_point` 未マウントや `marker_file` 不在時はバックアップをスキップ（`error.target.unmounted`）。外付けドライブ未接続時にローカルの空ディレクトリへ書き込む事故を確実に防ぐ |
+| リリース署名検証（`release_signature_verification`） | **Fail-Closed** | `ML-DSA-87` 署名または `SHA256SUMS` の検証に失敗・欠損した場合は更新適用を即座に中止 |
+| 安全自動アンロック（`auto_unlock_safety`） | **Fail-Closed** | 3 条件のうち 1 つでも満たさない場合はアンロックせず停止。アクティブな他プロセス・他ホストの破壊を防ぐ |
+| 最低保持世代ガード（`retention_min_keep_guard`） | **Fail-Closed** | 保持設定の合計が `min_keep_guard`（最小 1）未満の場合は設定保存・`prune` 実行を拒否。全スナップショット誤削除を防ぐ |
+| 復元先・診断 ZIP パス検証（`restore_destination_and_diag_path`） | **Fail-Closed** | シンボリックリンク、パストラバーサル、Kura 設定・データディレクトリ配下への出力を拒否 |
+| バージョン比較（`isNewerVersion`） | **Fail-Closed** | セマンティックバージョンとして解釈不能な文字列は「新しいバージョンではない」と判定し、誤った更新を防止 |
+| 起動時アップデート確認（`startup_update_check`） | **Fail-Open** | オフラインや GitHub API 障害で更新確認に失敗しても、アプリの起動・バックアップ・復元を一切妨げない |
+| デスクトップ通知・補助ログ（`desktop_notifications_and_logs`） | **Fail-Open** | 通知デーモン不在や通知送信エラーが発生しても、バックアップ本体の成功・失敗判定には影響させない |
+
+## 関連ドキュメント
+
+- [セキュリティモデルと耐量子対応](/architecture/security) — 暗号化・キーリング・ML-DSA-87 署名の詳細
+- [設定ファイル `config.toml` リファレンス](/reference/config-toml) — `recovery` や `retention` の設定値
+- [トラブルシューティング](/troubleshooting/common-issues) — ロック競合やサーキットブレーカー発動時の対処法

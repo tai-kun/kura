@@ -1,0 +1,136 @@
+---
+title: 安全模型与后量子加密
+description: 详细说明静态端到端加密、后量子 TLS（PQ-TLS）、系统密钥环与 password-helper、剪贴板自动清空、ML-DSA-87 签名校验与诊断包自动脱敏。
+icon: shield-check
+sidebar:
+  label: 安全模型与后量子加密
+  order: 1
+---
+
+Kura 基于一项核心安全前提而设计：**“存储在本地外接硬盘或 Google 云端硬盘上的备份，即便面对第三方、云服务商，乃至未来量子计算机的破解尝试，也必须保持机密与完整。”**
+
+为此，Kura 在静态存储加密、传输通道加密、凭据管理、版本发布校验与诊断导出五个层面全面构筑了纵深防御。
+
+## 1. 静态存储加密（At-Rest Encryption）
+
+所有备份数据在离开本机之前，均在客户端使用 `restic` 标准加密格式完成端到端加密：
+
+- **数据加密算法**：`AES-256-CTR`
+- **认证防篡改**：`Poly1305-AES`
+- **密钥派生函数（KDF）**：`scrypt`
+
+即使考虑量子计算机的 Grover 算法加速，`AES-256` 依然保有 **128 位等效后量子安全强度**。上传到 Google 云端硬盘的仅有加密数据块与加密元数据；没有仓库加密密码，无论是云服务商还是账号入侵者，都无法解密任何文件内容或文件名。
+
+<Callout type="warning" title="密码强度要求与遗失风险">
+  Kura 强制要求仓库密码最短 **12 个字符**（最长 `16384` 字符）。由于采用零知识端到端加密，一旦忘记或丢失密码，包括 Kura 开发者在内 **任何人都无法协助恢复数据**。请务必使用密码管理器或纸质副本妥善保管。
+</Callout>
+
+## 2. 传输加密与后量子 TLS（PQ-TLS）
+
+向 Google 云端硬盘传输数据由 `rclone` 通过 HTTPS 完成。为抵御“先截获密文、待未来量子计算机解密（Harvest Now, Decrypt Later）”攻击，Kura 会在启动和环境诊断时自动核验 `rclone` 是否已启用 **混合后量子密钥交换（`X25519MLKEM768`）**。
+
+### 判定逻辑
+
+当且仅当同时满足以下两项条件时，`kura check-env`（以及 GUI 的环境检查）才会判定为 `pq-tls=true`：
+
+1. `rclone version` 报告的编译用 Go 版本为 **Go 1.24 或更高**（Go 1.24 起 `crypto/tls` 默认启用 `X25519MLKEM768`）。
+2. 环境变量 `GODEBUG` 中未通过最终生效（last-wins）配置 `tls13=0`、`tlsmlkem=0` 或 `tlssecpmlkem=0`。
+
+### 提示不支持 PQ-TLS 时的升级方法
+
+若系统包管理器（如 `apt`）提供的 `rclone` 由较旧的 Go 版本编译，可通过官方安装脚本或自更新命令升级：
+
+```bash
+# Linux / macOS：使用官方安装脚本升级到最新版
+curl https://rclone.org/install.sh | sudo bash
+
+# 若已安装官方版 rclone
+sudo rclone selfupdate
+
+# 升级后验证（确认输出 pq-tls=true）
+kura check-env
+```
+
+## 3. 系统密钥环集成与 `password-helper` 机制
+
+备份密码绝不写入 `config.toml`，而是以 `kura:profile:<profile-id>:<target-id>` 为键名存入操作系统原生密钥环（Linux Secret Service API / macOS 钥匙串 / Windows 凭据管理器）。
+
+若直接通过命令行参数或环境变量（`RESTIC_PASSWORD`）向 `restic` 传递密码，可能经由 `/proc/<pid>/cmdline`、`/proc/<pid>/environ`、崩溃转储或调试日志泄露。Kura 完全规避了这种做法，始终通过 `--password-command` 调用自身内置子命令 `kura password-helper`。
+
+```mermaid
+flowchart LR
+  Kura["Kura 主程序 (GUI / CLI)"] -->|"--password-command"| Restic["restic 进程"]
+  Restic -->|"通过匿名管道启动"| Helper["kura password-helper --key ..."]
+  Helper -->|"1. 校验 config.toml 注册表"| Config["config.toml"]
+  Helper -->|"2. 读取密钥"| Keyring["操作系统密钥环"]
+  Helper -->|"3. 向 stdout 输出原始字节 + clear(secretBytes)"| Restic
+```
+
+### `password-helper` 的安全防御规范
+
+- **零参数与零环境变量暴露**：密码仅通过父子进程间的匿名管道（`stdout`）传输。
+- **注册键名白名单校验**：严格校验键名格式（`kura:profile:<profile-id>:<target-id>`，禁止 `..`），并核验其确实绑定于 `config.toml` 中已注册的配置与存储位置。
+- **彻底静默日志与错误流**：运行 `password-helper` 时不打开 `kura.jsonl`，并将标准错误输出（含参数解析错误）全部丢弃至 `io.Discard`。
+- **内存清零**：将密码拷贝至 `[]byte` 写出后，立即由 `defer clear(secretBytes)` 覆写为零再结束进程。
+
+## 4. 界面密码防护与 45 秒剪贴板自动清空
+
+在 GUI 中生成或展示仓库密码时，Kura 提供两项贴身保护：
+
+- **高辨识度等宽字体**：密码显示区采用 `Atkinson Hyperlegible Mono` 字体，避免抄写时混淆 `0/O`、`1/l/I` 等易混字符。
+- **45 秒剪贴板自动清空**：点击 GUI 复制按钮复制密码后，**45 秒后将自动清空剪贴板**，减少误粘贴到其他应用或残留在剪贴板历史中的风险。
+
+## 5. 后量子发布签名（ML-DSA-87 / FIPS 204）与 SLSA
+
+为防范发布产物遭篡改或版本降级攻击，Kura 自动更新器（及手动下载校验）采用 **NIST FIPS 204 标准的后量子数字签名 `ML-DSA-87`**（Go `crypto/mldsa`）。
+
+### Fail-Closed 校验流程
+
+1. 从 GitHub Releases 获取 `SHA256SUMS` 与签名文件 `SHA256SUMS.mldsa87.sig`。
+2. 解析 `SHA256SUMS.mldsa87.sig` 的信封格式（`kura-sig-v1`），严格核验其 4 行结构：
+   ```text
+   kura-sig-v1
+   algorithm: ML-DSA-87
+   context: kura-release:<version>:<repo>
+   signature: <base64-encoded-signature>
+   ```
+3. 校验 `context` 字段（上限 255 字节）是否精确绑定 **目标版本号与仓库名**，彻底杜绝挪用其他仓库或旧版本有效签名的跨仓库/降级重放攻击。
+4. 使用编译期嵌入二进制文件的官方公钥，验证 `SHA256SUMS` 的 `ML-DSA-87` 签名。
+5. 核对下载归档包的 SHA-256 摘要是否与已验证 `SHA256SUMS` 完全一致。
+
+只要签名或校验和任一环缺失或不匹配，更新器将立即中止应用（`error.update.signature_invalid` / `error.update.checksum_mismatch`）。同时，GitHub Releases 还配套提供 **GitHub Artifact Attestations（SLSA 构建溯源证明）**，便于独立验证构建来源与可复现性。
+
+## 6. 诊断 ZIP 自动脱敏与路径匿名化
+
+执行 `kura diag`（或在 GUI 中导出问题报告数据）时，Kura 先以 `0600` 权限写入临时文件再原子重命名为目标 ZIP，内含以下内容：
+
+- `env_health.json`（运行环境诊断结果）
+- `config.toml`（配置文件）
+- `recent_runs.json`（最近最多 200 条运行记录）
+- `logs/*.jsonl`（单文件上限 10 MiB，总计上限 32 MiB）
+
+### 无条件敏感信息脱敏（`RedactSecrets`）
+
+诊断 ZIP 内的全部文件及所有 CLI/GUI 错误输出都会无条件经过 `domain.RedactSecrets` 过滤，自动将以下模式替换为 `[REDACTED]`（PEM 私钥替换为 `[REDACTED PEM PRIVATE KEY]`）：
+
+- **私钥块**：`-----BEGIN ... PRIVATE KEY-----` 至 `-----END ... PRIVATE KEY-----` 之间的完整内容
+- **URL 内嵌凭据**：`scheme://user:pass@host` 中的用户名与密码
+- **敏感 HTTP 头**：`Cookie`、`Set-Cookie`、`X-API-Key`、`X-Auth-Token`、`Authorization: Bearer/Basic`
+- **键值对形式的密钥**：`password`、`passphrase`、`secret`、`token`、`client_secret`、`access_token`、`refresh_token`、`api_key`、`private_key`、`credential`、`restic_password`、`aws_secret_access_key`、`rclone_config_pass` 等字段值
+- **常见令牌特征**：Google OAuth 访问/刷新令牌、GitHub 个人访问令牌、AWS 访问密钥 ID、JWT 格式令牌
+
+### 可选路径匿名化（`--anonymize-paths`）
+
+启用 `--anonymize-paths`（GUI 中勾选 **“隐藏用户名和文件夹名称后保存”**）后，还会进一步执行以下替换：
+
+| 替换对象 | 替换结果 | 说明 |
+| --- | --- | --- |
+| 用户主目录路径 | `<HOME>` | 同时覆盖绝对路径前缀及内嵌出现的位置 |
+| 操作系统主机名 | `<HOST>` | 为防误替换，仅当长度不少于 3 个字符时生效 |
+| 操作系统用户名 | `<USER>` | 为防误替换，仅当长度不少于 3 个字符时生效 |
+
+## 相关文档
+
+- [架构与可靠性设计](/architecture/design-and-invariants) — 不变条件、Fail-Closed 矩阵与锁层级规范
+- [更新与自我升级](/guides/updates) — 自动更新交互流程
+- [常见问题排查](/troubleshooting/common-issues) — 诊断 ZIP 使用方法与 PQ-TLS 升级排障

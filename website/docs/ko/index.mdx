@@ -1,0 +1,67 @@
+---
+title: Kura 문서
+description: restic과 rclone 기반 암호화・중복 제거 백업 클라이언트 Kura 공식 가이드. GUI・CLI 도입부터 재해 복구까지 안내합니다.
+---
+
+<div className="flex flex-wrap items-center gap-2 mb-4">
+  <Badge variant="accent" shape="pill">restic + rclone</Badge>
+  <Badge variant="success" shape="pill">로컬 퍼스트</Badge>
+  <Badge variant="default" shape="pill">클라이언트 측 암호화</Badge>
+  <Badge variant="default" shape="pill">단일 바이너리 GUI / CLI</Badge>
+</div>
+
+**Kura**는 `restic`과 `rclone`을 기반으로 한 암호화・중복 제거 지원 크로스 플랫폼 백업 클라이언트입니다. Wails v3 기반의 경량 데스크톱 GUI와 systemd / cron 등의 스케줄러에서 직접 호출할 수 있는 헤드리스 CLI를 단일 바이너리로 제공합니다.
+
+<Frame caption="Kura 홈 화면 — 로컬 저장 위치와 Google 드라이브 암호화 미러 상태, 다음 예정 시각, 원클릭 실행을 한눈에 관리">
+  <img src="/images/dashboard.png" alt="Kura 홈 화면" width="2560" height="1640" />
+</Frame>
+
+<Callout type="tip" title="앱 비의존 재해 복구">
+  Kura는 표준 `restic` 저장소와 `rclone` 미러 구성을 그대로 사용합니다. 만일 Kura 본체가 없더라도 출력해 둔 긴급 복원 안내서와 암호화 비밀번호, 그리고 표준 `restic` / `rclone` 명령만으로 언제든 데이터를 복원할 수 있습니다.
+</Callout>
+
+## 시작하기
+
+Kura를 처음 도입한다면 개요 확인부터 설치, 첫 백업 실행까지 순서대로 진행해 보세요.
+
+<CardGroup cols={3}>
+  <Card title="개요와 콘셉트" icon="book-open" href="/getting-started/overview">
+    로컬 퍼스트 설계, 암호화 미러 구성, 지원 플랫폼을 소개합니다.
+  </Card>
+  <Card title="설치" icon="download" href="/getting-started/installation">
+    필수 패키지(restic / rclone / fuse3) 준비와 GUI・헤드리스 CLI 설치 방법.
+  </Card>
+  <Card title="빠른 시작" icon="rocket" href="/getting-started/quick-start">
+    초기 설정 마법사로 백업 설정을 만들고 첫 스냅샷을 저장합니다.
+  </Card>
+</CardGroup>
+
+## 주요 기능과 가이드
+
+일상적인 백업 운영부터 파일 단위 복원, 재해 시 클라우드 복구까지 폭넓게 다룹니다.
+
+<CardGroup cols={2}>
+  <Card title="화면 가이드" icon="layout-dashboard" href="/guides/ui-overview">
+    홈, 복원・비교, 백업 설정, 기록・진단 4개 화면의 사용법과 편의 기능.
+  </Card>
+  <Card title="재해 복구(Disaster Recovery)" icon="shield-alert" href="/guides/disaster-recovery">
+    로컬 손상 시 Google 드라이브에서 암호화 저장소를 가져와 안전하게 복원하는 절차.
+  </Card>
+  <Card title="CLI 레퍼런스" icon="terminal" href="/reference/cli">
+    `kura run` / `maintain` / `check-env` / `diag` / `password-helper` 명령 명세.
+  </Card>
+  <Card title="보안 모델과 양자 내성 대응" icon="lock" href="/architecture/security">
+    AES-256-CTR + Poly1305 암호화, PQ-TLS 진단, Fail-Closed 가드, ML-DSA-87 서명 검증.
+  </Card>
+</CardGroup>
+
+## 문제 해결
+
+<CardGroup cols={2}>
+  <Card title="자주 발생하는 문제와 해결 방법" icon="wrench" href="/troubleshooting/common-issues">
+    잠금 파일 잔류, rclone PQ-TLS 경고, FUSE 마운트 오류, Google 드라이브 동기화 해결책.
+  </Card>
+  <Card title="자주 묻는 질문(FAQ)" icon="circle-help" href="/troubleshooting/faq">
+    복원 호환성, 비밀번호 관리, 로컬 저장 위치와 클라우드 미러 운영에 대한 궁금증을 해소합니다.
+  </Card>
+</CardGroup>

@@ -81,7 +81,9 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     // Act: Move to Step 2
     fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
     expect(screen.getByText("よく使われるフォルダーから選択")).toBeTruthy();
-    expect(screen.getByText("ドキュメント")).toBeTruthy();
+    expect(
+      screen.getAllByText("ドキュメント").some((el) => el.closest('[role="dialog"]') !== null),
+    ).toBe(true);
     expect(screen.getByText("写真")).toBeTruthy();
     expect(screen.getByPlaceholderText("例：~/Work")).toBeTruthy();
     expect(screen.getByText(/glob パターン不可・# 始まりはコメント/)).toBeTruthy();
@@ -401,6 +403,48 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
       expect(repoLink.getAttribute("rel")).toContain("noopener");
       fireEvent.click(repoLink);
       expect(openUrl).toHaveBeenCalledWith("https://github.com/tai-kun/kura");
+    } finally {
+      window.wails = prevWails;
+    }
+  });
+
+  it("renders documentation link at the far right of header tabs and opens it via Wails Browser.OpenURL", async () => {
+    // Arrange
+    const openUrl = vi.fn().mockResolvedValue(undefined);
+    const prevWails = window.wails;
+    window.wails = { ...prevWails, Browser: { OpenURL: openUrl } };
+    try {
+      await renderApp();
+
+      const diagnosticsTab = screen.getByRole("tab", { name: /履歴・診断/ });
+      const docsLink = screen.getByRole("link", { name: "ドキュメントをブラウザーで開く" });
+
+      // Assert
+      expect(docsLink.closest(".top-nav")).not.toBeNull();
+      expect(docsLink.closest(".top-nav-tabs")).not.toBeNull();
+      expect(docsLink.textContent).toContain("ドキュメント");
+      expect(
+        diagnosticsTab.compareDocumentPosition(docsLink) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(docsLink.getAttribute("href")).toBe("https://tai-kun.github.io/kura/");
+      expect(docsLink.getAttribute("target")).toBe("_blank");
+      expect(docsLink.getAttribute("rel")).toBe("noopener noreferrer");
+
+      // Act
+      fireEvent.click(docsLink);
+
+      // Assert
+      expect(openUrl).toHaveBeenCalledWith("https://tai-kun.github.io/kura/");
+      expect(screen.getByRole("tab", { name: /ホーム/ }).getAttribute("aria-selected")).toBe(
+        "true",
+      );
+
+      // Act
+      await selectOption("言語", "English");
+
+      // Assert
+      const enDocsLink = screen.getByRole("link", { name: "Open Docs in browser" });
+      expect(enDocsLink.textContent).toContain("Docs");
     } finally {
       window.wails = prevWails;
     }

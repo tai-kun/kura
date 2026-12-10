@@ -1,0 +1,94 @@
+---
+title: 檔案選擇與排除規則
+description: 解析三階段優先順序（強制包含 include > 排除 exclude > 遞迴 .gitignore）、.git/ 保護、防止循環備份與預覽備份檔案（Dry-Run）。
+icon: filter
+sidebar:
+  label: 檔案選擇與排除規則
+  order: 2
+---
+
+Kura 並非直接把目錄交給 `restic` 掃描，而是由 **Go 核心內建掃描器（`internal/core/scanner`）** 遞迴走訪目標目錄、確定最終清單後，再透過 `restic backup --files-from-raw` 傳入。
+
+此設計不僅能準確處理巢狀 `.gitignore` 與否定規則（`!`），更確保 GUI 中的 **「預覽備份檔案」**（Dry-Run）與實際備份結果 **100% 一致**。
+
+## 三階段判定優先順序
+
+當多條規則同時符合同一個檔案或資料夾時，由上而下優先套用較強的規則：
+
+```mermaid
+flowchart TD
+  A["目標資料夾內的檔案 / 目錄"] --> B{"Tier 1：是否符合強制包含規則\n(include)？"}
+  B -->|是| INC1["納入備份\n(reason: include)"]
+  B -->|否| C{"Tier 2：是否符合排除規則\n(exclude)？"}
+  C -->|是| EXC1["排除\n(reason: exclude)"]
+  C -->|否| D{"Tier 3：是否符合 .gitignore 規則\n(respect_gitignore = true)？"}
+  D -->|是| EXC2["排除\n(reason: gitignore)"]
+  D -->|否| INC2["納入備份\n(reason: default)"]
+```
+
+| 優先順序 | 規則類型 | 預設值 | 應用範例 |
+| :--- | :--- | :--- | :--- |
+| **1（最優先）** | **強制包含規則（`include`）** | `**/.env`, `**/.env.local` | 即使寫在 `.gitignore` 內也務必保護的金鑰或環境設定檔 |
+| **2** | **排除規則（`exclude`）** | `**/node_modules/`, `**/*.tmp`, `**/target/` | 相依套件、暫存檔、建置產物、大型 ISO 映像檔等 |
+| **3** | **`.gitignore` 規則（`respect_gitignore`）** | 啟用（`true`） | 各層目錄的 `.gitignore`（包含 `!` 否定規則） |
+| **4（預設）** | **其餘檔案** | 全部納入 | 目標資料夾內剩餘的所有檔案 |
+
+<Callout type="tip" title="為何預設將 .env 與 .env.local 納入強制包含規則？">
+多數開發專案會把 `.env` 與 `.env.local` 寫進 `.gitignore`，因此不會推送到遠端 Git 存放庫。若僅依 `.gitignore` 過濾，一旦本機硬碟故障，這些環境設定檔就會徹底遺失。Kura 預設將 `**/.env` 與 `**/.env.local` 列入 `include`，確保未進入 Git 的關鍵檔案仍能受到加密保護。
+</Callout>
+
+## 輸入格式與上限
+
+在 **備份設定** 畫面的 **「目標資料夾與排除設定」** 區塊中，可透過多行文字框編輯路徑與規則：
+
+- **目標資料夾（`paths`）**：每行輸入一個實際路徑（支援 `~` 家目錄展開）。**不支援 glob 模式（`*` 或 `**`）**。空白行與 `#` 開頭的列會視為註解並略過（最多 200 項，每行上限 1,024 字元）。
+- **排除規則（`exclude`）**：每行輸入一條 glob 規則。`*` 代表不含 `/` 的任意字串，`**` 代表跨層級的任意資料夾（最多 500 項，每行上限 512 字元）。點擊 **「儲存為預設值」** 可將目前規則存為日後新增設定的初始值。
+- **強制包含規則（`include`）**：於 **「進階設定」** 內的「強制包含規則（選填・每行一個）」設定（最多 200 項，每行上限 512 字元）。
+
+```text
+# 排除規則範例（# 開頭為註解）
+**/node_modules/
+**/target/
+**/.venv/
+**/*.tmp
+**/*.iso
+```
+
+## 重要邊界情境的預設原則
+
+### 保護 `.git/` 目錄（`include_git_dir = true`）
+
+Kura 預設會**將 `.git/` 目錄納入備份**，以完整保留尚未推送至遠端的本機分支、提交歷史、stash 與標籤。
+
+若因容量考量希望排除 `.git/`，可於 `config.toml` 的 `[profiles.targets.selection]` 設定 `include_git_dir = false`（詳見 [config.toml 參考手冊](/reference/config-toml)）。
+
+### 全域 `.gitignore` 的處理（`use_global_gitignore = false`）
+
+作業系統或個人層級的全域忽略檔（`~/.config/git/ignore` 或 `$XDG_CONFIG_HOME/git/ignore`）**預設會被忽略（`false`）**，避免因環境相依的全域規則導致重要檔案意外漏備份。若確實需要套用，請在 `config.toml` 設定 `use_global_gitignore = true`（僅在 `respect_gitignore = true` 時生效）。
+
+### 符號連結（Symbolic Link）處理方式
+
+Kura 不會追蹤符號連結的目標實體，而是**將符號連結本身原樣備份**（與標準 `restic` 行為一致）。此設計可避免目錄循環參照造成的無窮迴圈或重複備份目標資料。此外，目錄走訪深度上限為 256 層，即使遇到異常目錄結構也能安全終止。
+
+### 防止循環備份
+
+本機儲存位置的 `repo_path` 不可設定為**備份目標資料夾本身或其子資料夾**。儲存與驗證設定時，系統會先解析符號連結取得正規化路徑並檢查包含關係，若偵測到重疊將拒絕儲存並回報錯誤。
+
+```text
+錯誤範例：
+  目標資料夾：~/Documents
+  儲存資料夾：~/Documents/kura-backup  ← 位於目標子目錄內，拒絕儲存
+
+正確範例：
+  目標資料夾：~/Documents
+  儲存資料夾：~/Backups/kura/docs      ← 獨立位置，允許儲存
+```
+
+## 預覽備份檔案（Dry-Run）
+
+編輯完規則後，建議在正式備份前點擊 **「預覽備份檔案」** 按鈕：
+
+- Go 核心掃描器會以與正式備份完全相同的邏輯進行走訪，並顯示統計摘要：
+  - `包含：○○ 筆 (○○ MiB) | 排除：○○ 筆 | 略過：○○ 筆`
+- 無讀取權限的檔案或不存在的路徑會計入 `略過`，方便在首次備份前及早發現權限問題或路徑拼寫錯誤。
+- 若發現大型建置目錄或快取被意外納入，也可立即補充排除規則並重新預覽確認。

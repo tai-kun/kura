@@ -1,0 +1,96 @@
+---
+title: 灾难恢复、更换设备与加载现有仓库
+description: 说明从 Google 云端硬盘拉取数据的灾难恢复、将现有备份仓库加载到新电脑、TOML 配置迁移，以及脱离 Kura 仅用标准 restic 与 rclone 手动恢复的步骤。
+icon: shield-alert
+sidebar:
+  label: 灾难恢复与更换设备
+  order: 6
+---
+
+即使遭遇电脑损毁、重装系统或更换新设备，只要手头保留着 **加密密码** 和 **存储位置（外接硬盘或 Google 云端硬盘）**，就能完整找回全部备份数据。即便在没有 Kura 的环境中，也可以直接使用标准开源工具完成恢复。
+
+## 场景 1：从 Google 云端硬盘执行灾难恢复
+
+如果本机电脑与外接硬盘同时丢失或损坏，您可以将 Google 云端硬盘上的加密镜像仓库拉取到新电脑的本地文件夹后再执行恢复：
+
+<Steps>
+  <Step title="发起云端拉取">
+    在 **“恢复与比较”** 标签页的工具栏中，点击 **“从 Google 云端硬盘拉取”** 按钮。
+  </Step>
+  <Step title="指定目标本地文件夹并开始拉取">
+    在对话框中填写 **“目标本地文件夹”**（例如 `~/Backups/kura/work-docs`），然后点击 **“开始拉取”**。
+
+    Kura 会调用 `rclone copy`（启用 `--fast-list` 与速率限制平滑控制）将整套加密仓库下载到本地。
+  </Step>
+  <Step title="从本地仓库常规恢复">
+    下载完成后，直接点击 **“加载历史记录”**，即可按常规流程浏览并恢复所需的文件或文件夹。
+  </Step>
+</Steps>
+
+## 场景 2：在新电脑上加载现有备份仓库
+
+要将旧外接硬盘或 Google 云端硬盘中的已有仓库接入新电脑的 Kura，请使用 **“加载现有备份”** 向导：
+
+1. 在 **备份设置** 标签页左栏点击 **“加载现有备份”**。
+2. 按三步向导依次填写：
+   - **第 1 步（存储位置）**：填写配置名称（默认：`导入的备份`），选择存储类型（`电脑・外接硬盘` 或 `Google 云端硬盘`），并输入现有仓库路径或云端硬盘存储文件夹。
+   - **第 2 步（密码）**：输入当初创建该仓库时使用的 **原有加密密码**。连接时 Kura 会通过 `restic snapshots` 校验密码正确性；验证通过后才会存入操作系统密钥环，若密码错误则回滚且不写入密钥环。
+   - **第 3 步（使用方式）**：从以下两种模式中选择，最后点击 **“加载此备份”**：
+
+| 模式 | 行为说明 | 适用场景 |
+| :--- | :--- | :--- |
+| **`仅限恢复（只读）`**（`restore_only`，推荐默认） | 仅允许浏览、差异比较、恢复与 FUSE 挂载；在 UI 层和核心层双重严格禁止 `backup`、`forget`、`prune` 及定时任务注册 | 只需从旧电脑备份中提取文件，或希望防止误操作改动历史快照 |
+| **`恢复与备份（允许写入）`**（`read_write`） | 除恢复外，同时允许从当前新电脑继续执行增量备份、世代清理与定时计划 | 彻底迁移至新主力机并继续沿用原有备份仓库 |
+
+### 仓库内嵌配置快照（`embed_config_in_repo`）
+
+对于可写入的备份配置，系统默认开启 `embed_config_in_repo = true`。每次执行备份时，Kura 都会将当前配置结构（已剔除所有密钥的 TOML 快照）一并存入加密仓库，因此即使原电脑的 `config.toml` 遗失，也仍可找回原先的排除规则与目标文件夹结构。注意：配置内嵌仅在可写模式下执行备份时生效；以 `restore_only`（仅限恢复）模式接入的存储位置会自动关闭该选项（`embed_config_in_repo = false`）。
+
+## 场景 3：通过 TOML 导出/导入迁移配置到新电脑
+
+如需将多个备份配置完整迁移到另一台电脑，可在 **备份设置** 标签页使用 **“导出设置”** 功能以 TOML 格式导出与导入：
+
+- **绝不包含敏感凭据**：导出的 TOML 文件中不含加密密码或 Google 云端硬盘 OAuth 令牌，可放心跨设备传输。
+- **跨操作系统路径重映射**：导入预览阶段会自动检测目标电脑上不存在的目录路径（例如将 Linux 的 `/home/alice/Documents` 迁移至 macOS 的 `/Users/alice/Documents`），方便您直接重映射后再完成导入。
+
+## 场景 4：脱离 Kura，仅用标准命令手动恢复
+
+Kura 创建的备份仓库 100% 遵循标准 restic 格式。即使在无法运行 Kura 的环境（如救援系统或无桌面服务器）中，只要有标准的 **`restic`** 与 **`rclone`** 即可完整解密并恢复全部数据。
+
+建议提前在 **记录与诊断 → 运行环境与诊断 → 紧急恢复指南** 中导出并妥善保存对应的恢复手册。
+
+<Tabs>
+  <Tab title="从本地 / 外接硬盘恢复">
+```bash
+# 1. 查看快照列表（系统会提示输入仓库加密密码）
+restic -r '/mnt/backup/kura/personal' snapshots
+
+# 2. 将最新快照恢复到独立文件夹
+restic -r '/mnt/backup/kura/personal' restore latest --target ./restored
+
+# 3. 仅从指定快照中恢复某个特定文件夹
+restic -r '/mnt/backup/kura/personal' restore <快照ID> \
+  --include '/home/user/Documents' \
+  --target ./restored
+```
+  </Tab>
+  <Tab title="从 Google 云端硬盘恢复">
+先通过 `rclone copy` 将加密仓库拉取到本地，再用 `restic` 解密恢复（若保留了 Kura 专属的 `rclone.conf`，可通过 `RCLONE_CONFIG` 环境变量指定；在新电脑上则先执行 `rclone config` 配置 Google 云端硬盘远程）。
+
+```bash
+# 1. 从 Google 云端硬盘拉取加密仓库到本地
+# （若复用 Kura 的 rclone.conf，请在命令前加上 RCLONE_CONFIG=~/.config/kura/rclone.conf）
+rclone copy 'kura-gdrive:KuraBackups/personal' ./recovered-repo --fast-list --progress
+
+# 2. 查看拉取到本地的仓库快照列表
+restic -r ./recovered-repo snapshots
+
+# 3. 将最新快照恢复到 ./restored 目录
+restic -r ./recovered-repo restore latest --target ./restored
+```
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="建议每年执行一次恢复演练">
+为确认备份始终处于可恢复状态，建议定期在 **“恢复与比较”** 标签页中挑选一个重要文件，使用 **“恢复到其他文件夹”** 将其恢复到临时目录并打开核验。
+</Callout>

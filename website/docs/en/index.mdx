@@ -1,0 +1,67 @@
+---
+title: Kura Documentation
+description: Official documentation for Kura, a local-first encrypted backup client built on restic and rclone, covering GUI, CLI, security, and recovery.
+---
+
+<div className="flex flex-wrap items-center gap-2 mb-4">
+  <Badge variant="accent" shape="pill">restic + rclone</Badge>
+  <Badge variant="success" shape="pill">Local-First</Badge>
+  <Badge variant="default" shape="pill">Client-Side Encryption</Badge>
+  <Badge variant="default" shape="pill">Single Binary GUI / CLI</Badge>
+</div>
+
+**Kura** is a cross-platform encrypted, deduplicating backup client powered by `restic` and `rclone`. It ships as a single binary combining a lightweight Wails v3 desktop GUI with a headless CLI that can be invoked directly by native OS schedulers such as `systemd`, `launchd`, and Windows Task Scheduler.
+
+<Frame caption="Kura Dashboard — Monitor local destinations and Google Drive encrypted mirrors, next scheduled runs, and one-click backup triggers at a glance">
+  <img src="/images/dashboard.png" alt="Kura Dashboard" width="2560" height="1640" />
+</Frame>
+
+<Callout type="tip" title="App-Independent Disaster Recovery">
+  Kura uses standard `restic` repositories and `rclone` mirroring with zero proprietary lock-in. Even if Kura is unavailable, you can always decrypt and restore your data using your exported recovery sheet, your encryption password, and standard `restic` / `rclone` commands.
+</Callout>
+
+## Getting Started
+
+If you are setting up Kura for the first time, follow these guides in order—from architecture overview and installation to your first encrypted backup.
+
+<CardGroup cols={3}>
+  <Card title="Overview & Concepts" icon="book-open" href="/getting-started/overview">
+    Explore Kura's local-first architecture, encrypted cloud mirror model, and supported platforms.
+  </Card>
+  <Card title="Installation" icon="download" href="/getting-started/installation">
+    Install prerequisites (restic, rclone, fuse3/macFUSE), verify ML-DSA-87 signatures, or build from source.
+  </Card>
+  <Card title="Quick Start" icon="rocket" href="/getting-started/quick-start">
+    Walk through the First-Run Setup wizard, run your first backup, and save your recovery sheet.
+  </Card>
+</CardGroup>
+
+## Core Guides & Reference
+
+Everything from day-to-day desktop usage and selective file restores to cloud disaster recovery and CLI automation.
+
+<CardGroup cols={2}>
+  <Card title="UI Overview" icon="layout-dashboard" href="/guides/ui-overview">
+    Learn all four views—Dashboard, Restore & Diff, Profiles, and Logs & Diagnostics—plus status bar controls.
+  </Card>
+  <Card title="Disaster Recovery" icon="shield-alert" href="/guides/disaster-recovery">
+    Pull your encrypted repository from Google Drive, attach existing repositories, or recover without Kura.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/reference/cli">
+    Complete specifications for `kura run`, `maintain`, `check-env`, `diag`, and `password-helper`.
+  </Card>
+  <Card title="Security Model" icon="lock" href="/architecture/security">
+    AES-256-CTR + Poly1305 encryption, post-quantum TLS checks, OS keyring integration, and ML-DSA-87 signing.
+  </Card>
+</CardGroup>
+
+## Troubleshooting
+
+<CardGroup cols={2}>
+  <Card title="Common Issues" icon="wrench" href="/troubleshooting/common-issues">
+    Resolve stale locks, rclone PQ-TLS warnings, FUSE mount errors, Google Drive API quotas, and Wayland issues.
+  </Card>
+  <Card title="FAQ" icon="circle-help" href="/troubleshooting/faq">
+    Answers on restoring without Kura, lost passwords, local-only usage, multiple Google accounts, and sleep catch-up.
+  </Card>
+</CardGroup>

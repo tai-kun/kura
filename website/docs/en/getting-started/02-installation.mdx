@@ -1,0 +1,197 @@
+---
+title: Installation
+description: Install prerequisites on Linux, macOS, and Windows, verify SHA256SUMS and ML-DSA-87 release signatures, or build Kura from source.
+icon: download
+sidebar:
+  label: Installation
+  order: 2
+---
+
+Kura is distributed as a single binary (dual GUI + headless CLI) that invokes the **`restic`** and **`rclone`** binaries installed on your system. Install the prerequisites first, then install Kura from GitHub Releases or build it from source.
+
+## 1. Install Prerequisites
+
+`restic` is required for all Kura operations. Install `rclone` if you plan to mirror backups to Google Drive, and install FUSE (`fuse3` on Linux, `macFUSE` or `FUSE-T` on macOS) if you want to browse snapshots directly in your file manager via **Mount & Browse**.
+
+<Tabs>
+  <Tab title="Linux (Debian / Ubuntu)">
+```bash
+sudo apt update
+sudo apt install -y restic fuse3
+```
+
+For Google Drive mirroring, install the **official `rclone` build compiled with Go 1.24 or newer** (distribution `apt` packages often ship older Go toolchains without post-quantum TLS support):
+
+```bash
+# Official rclone installer (Go 1.24+ / Post-Quantum hybrid TLS ready)
+curl https://rclone.org/install.sh | sudo bash
+
+# If you already use official rclone, self-update with:
+sudo rclone selfupdate
+```
+  </Tab>
+  <Tab title="macOS">
+Install `restic` and `rclone` with Homebrew:
+
+```bash
+brew install restic rclone
+```
+
+To use **Mount & Browse** (FUSE snapshot mounting in Finder), install `macFUSE` or `FUSE-T`:
+
+```bash
+# Example using macFUSE (may require approving the system extension in System Settings)
+brew install --cask macfuse
+```
+  </Tab>
+  <Tab title="Windows">
+Install `restic` and `rclone` using `winget`, then restart your terminal so `PATH` updates take effect:
+
+```powershell
+winget install --id restic.restic -e
+winget install --id Rclone.Rclone -e
+```
+
+<Callout type="note" title="FUSE mounting on Windows">
+FUSE snapshot mounting is automatically hidden on Windows; use the built-in searchable file tree in **Restore & Diff** instead. All backup, restore, Google Drive mirror, and snapshot diff features work natively on Windows.
+</Callout>
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="Verifying Post-Quantum TLS (PQ-TLS)">
+On startup, Kura parses `rclone version` to check whether `rclone` was compiled with Go 1.24+ (enabling `X25519MLKEM768` hybrid key exchange by default). After installation, run `kura check-env` or open **Logs & Diagnostics → Environment & Diagnostics** to confirm **Post-Quantum TLS Ready**.
+</Callout>
+
+## 2. Download & Verify from GitHub Releases
+
+[GitHub Releases](https://github.com/tai-kun/kura/releases) publishes packages for all three desktop platforms:
+
+| OS | Release Artifacts | Notes |
+| :--- | :--- | :--- |
+| **Linux** | `.deb` package / standalone `.tar.gz` | `.deb` bundles the `.desktop` entry and app icon |
+| **macOS** | `.dmg` (`.app` bundle) | Drag `Kura.app` into `Applications` |
+| **Windows** | Installer `.exe` / portable `.zip` | Both modes support in-app self-upgrade |
+
+### Verify `SHA256SUMS` and ML-DSA-87 Signatures
+
+Every official release includes:
+
+- `SHA256SUMS` — SHA-256 digests for all release packages
+- `SHA256SUMS.mldsa87.sig` — Post-quantum digital signature (**ML-DSA-87 / FIPS 204**)
+- GitHub Artifact Attestations — SLSA build provenance
+
+<Steps>
+  <Step title="Verify SHA-256 checksums">
+    Place `SHA256SUMS` in the same directory as your downloaded package and verify the digest:
+
+    ```bash
+    # Linux
+    sha256sum -c --ignore-missing SHA256SUMS
+
+    # macOS
+    shasum -a 256 -c --ignore-missing SHA256SUMS
+    ```
+  </Step>
+  <Step title="Verify GitHub Artifact Attestations (recommended)">
+    If you have the GitHub CLI (`gh`) installed, verify that the artifact was built by the official release workflow:
+
+    ```bash
+    gh attestation verify ./kura_*.deb --repo tai-kun/kura
+    ```
+  </Step>
+  <Step title="Install the package">
+    Install using the platform steps below. When upgrading later through Kura's built-in self-updater, both `SHA256SUMS` and the embedded-key `SHA256SUMS.mldsa87.sig` (ML-DSA-87) signature are verified automatically. See [Updates & Self-Upgrade](/guides/updates) for details.
+  </Step>
+</Steps>
+
+### Platform Installation Steps
+
+<Tabs>
+  <Tab title="Linux (.deb / tar.gz)">
+```bash
+# Debian 13 / Ubuntu (.deb recommended)
+sudo apt install ./kura_*.deb
+
+# Standalone binary
+tar -xzf kura_linux_amd64.tar.gz
+install -m 0755 kura ~/.local/bin/kura
+```
+  </Tab>
+  <Tab title="macOS (.dmg)">
+1. Open the downloaded `.dmg` image.
+2. Drag `Kura.app` into your `Applications` folder.
+3. To invoke CLI subcommands (such as `kura check-env`) from a terminal, symlink `Kura.app/Contents/MacOS/kura` into a directory on your `PATH`.
+  </Tab>
+  <Tab title="Windows (.exe / .zip)">
+- **Installer**: Run the downloaded `.exe` and follow the prompts.
+- **Portable**: Extract the `.zip` into any user-writable directory (e.g., `C:\Users\<user>\Tools\kura\`) and launch `kura.exe`.
+  </Tab>
+</Tabs>
+
+## 3. Build from Source
+
+To test development builds or compile a headless CLI-only binary for Linux servers, build from source with `mise`.
+
+### Linux Build Dependencies (GTK4 + WebKitGTK 6.0)
+
+Building the GUI binary on Debian 13 (Trixie) or Ubuntu requires a C compiler and GTK4 / WebKitGTK 6.0 development headers:
+
+```bash
+sudo apt update
+sudo apt install -y gcc pkg-config libgtk-4-dev libwebkitgtk-6.0-dev restic rclone fuse3
+```
+
+### Build with `mise`
+
+`mise.toml` defines the exact toolchain versions (Go 1.27.4, Node.js 24, pnpm) and build tasks:
+
+```bash
+git clone https://github.com/tai-kun/kura.git
+cd kura
+
+# Install toolchains and dependencies
+mise install
+mise run setup
+
+# Check OS-level build & runtime dependencies
+mise run doctor
+
+# Build the combined GUI + CLI binary (output: dist/kura)
+mise run build
+```
+
+### Headless CLI-Only Binary (`build:headless`)
+
+For headless Linux servers or containers without GTK4/WebKitGTK, build the pure-Go headless binary (`CGO_ENABLED=0`):
+
+```bash
+mise run build:headless
+# Output: dist/kura-headless
+```
+
+The headless binary supports all CLI subcommands (`kura run`, `kura maintain`, `kura check-env`, `kura diag`, `kura password-helper`). See the [CLI Reference](/reference/cli).
+
+## 4. Verify Installation & Linux Wayland Note
+
+Run the built-in environment check to confirm all dependencies are detected:
+
+```bash
+kura version
+kura check-env
+```
+
+Launch `kura` with no arguments to open the desktop GUI.
+
+<Callout type="warning" title="Blank white window on Linux Wayland">
+On some Linux Wayland GPU drivers, WebKitGTK 6.0 DMA-BUF compositing can render a blank white window. Launch Kura with `WEBKIT_DISABLE_DMABUF_RENDERER=1` as a workaround:
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 kura
+```
+
+You can also add this environment variable to your `.desktop` launcher or shell profile (`~/.profile`).
+</Callout>
+
+## Next Steps
+
+Once verified, continue to [Quick Start](/getting-started/quick-start) to configure your first encrypted backup profile.

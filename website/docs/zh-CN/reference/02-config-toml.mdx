@@ -1,0 +1,299 @@
+---
+title: 配置文件 config.toml 参考
+description: 全面汇总 Kura 配置文件 config.toml 的全部配置段、字段类型、默认值、校验上下限约束，以及本地外接硬盘加 Google 云端硬盘的完整示例配置。
+icon: file-cog
+sidebar:
+  label: config.toml 参考
+  order: 2
+---
+
+Kura 的全部配置集中存储在各操作系统标准配置目录下的单个 TOML 文件 **`config.toml`** 中。各平台的具体路径请参阅 [文件布局与目录结构](/reference/file-layout)。
+
+<Callout type="warning" title="config.toml 中绝不保存敏感凭据">
+  仓库加密密码与 Google 云端硬盘 OAuth 令牌 **绝不会写入 `config.toml`**。密码存储在操作系统密钥环中，Google 云端硬盘授权信息保存在独立隔离的 `rclone.conf` 中。因此，`config.toml` 可以放心地纳入版本控制或配置备份。
+</Callout>
+
+## 顶层字段
+
+| 字段 | 类型 | 必填 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `version` | `int` | 必填 | `1` | 配置架构版本号，当前仅支持 `1` |
+
+## `[general]`
+
+应用程序全局通用设置。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `language` | `string` | `"auto"` | 界面与错误信息显示语言，可选 `""`、`"auto"`、`"ja"`、`"ko"`、`"zh-TW"`、`"zh-CN"`、`"en"` |
+| `last_synced_app_version` | `string` | `""` | 上次同步操作系统调度器时的应用版本号，由 Kura 内部维护以触发升级后自动重同步 |
+
+## `[updates]`
+
+控制自动更新检查行为，详见 [更新与自我升级](/guides/updates)。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `check_enabled` | `bool` | `true` | 是否在启动时及按周期启用更新检查 |
+| `check_interval_hours` | `int` | `24` | 更新检查缓存间隔（小时），须为 `>= 0` 的整数 |
+| `skipped_version` | `string` | `""` | 用户选择跳过的版本号字符串（例如 `"1.2.0"`） |
+
+## `[binaries]`
+
+指定外部依赖二进制 `restic` 与 `rclone` 的可执行路径。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `restic_path` | `string` | `"restic"` | `"restic"`（从 `PATH` 查找）或绝对路径；最长 1024 字符，禁止控制字符 |
+| `rclone_path` | `string` | `"rclone"` | `"rclone"`（从 `PATH` 查找）或绝对路径；最长 1024 字符，禁止控制字符 |
+
+## `[notifications]`
+
+控制桌面通知的触发条件。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `on_success` | `bool` | `false` | 备份或维护成功时是否发送通知 |
+| `on_warning` | `bool` | `true` | 发生未挂载跳过等警告时是否发送通知 |
+| `on_failure` | `bool` | `true` | 发生执行错误失败时是否发送通知 |
+
+## `[[profiles]]`
+
+将备份源与目标存储位置组织在一起的备份配置定义，最多可注册 **100 个**（`MaxProfiles = 100`）。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | 必填 | — | 配置标识符，须匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..`，全局唯一 |
+| `name` | `string` | 必填 | — | 显示名称，不可为空，最长 120 个字符（按 Unicode 码点数计算） |
+| `enabled` | `bool` | 可选 | `true` | 是否启用整个配置 |
+| `embed_config_in_repo` | `bool` | 可选 | `true` | 是否为灾难恢复在仓库内嵌入去敏配置快照（仅在可写备份时生效，`mode = "restore_only"` 目标自动禁用） |
+| `targets` | `array` | 必填 | — | 存储位置列表，单个配置最多 **20 个**（`MaxTargetsPerProfile = 20`） |
+
+<Callout type="note" title="主要存储位置的不变条件">
+  每个配置必须包含 **恰好 1 个** `primary = true` 的存储位置。主要存储位置必须保持 `enabled = true`，且不可开启 `inherit_selection` 或 `inherit_retention`。
+</Callout>
+
+## `[[profiles.targets]]`
+
+隶属于各备份配置的存储位置定义。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | 必填 | — | 存储位置标识符，须匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..`，配置内唯一 |
+| `type` | `string` | 必填 | — | 存储类型，仅支持 `"local"` 或 `"gdrive"` |
+| `primary` | `bool` | 必填 | — | 是否为主要存储位置（同一配置中仅允许 1 个为 `true`） |
+| `mode` | `string` | 可选 | `"read_write"` | `"read_write"`（恢复与备份，允许写入）或 `"restore_only"`（仅限恢复，只读防护） |
+| `enabled` | `bool` | 可选 | `true`（可选附加的 `gdrive` 镜像为 `false`） | 是否启用此存储位置（纯 `gdrive` 配置默认 `true`；搭配本地使用时的可选 `gdrive` 镜像默认 `false`） |
+| `schedule` | `string` | 可选 | local: `"hourly"` / gdrive: `"daily"` | 计划表达式；空字符串表示仅手动，非空须为 1–128 字符（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
+| `password_keyring_key` | `string` | 可选 | 自动推导 | 密钥环键名；若显式填写，必须符合 `kura:profile:<profile_id>:<target_id>` 格式 |
+| `inherit_selection` | `bool` | 可选 | 非主要位置省略时为 `true` | 是否继承主要存储位置的 `selection` 设置 |
+| `inherit_retention` | `bool` | 可选 | 非主要位置省略时为 `true` | 是否继承主要存储位置的 `retention` 设置 |
+
+## `[profiles.targets.options]`
+
+根据存储位置 `type` 不同而区分的专用参数。所有字符串值长度上限均为 **1024 字符**。
+
+### 当 `type = "local"` 时
+
+| 字段 | 类型 | 必填 | 约束与说明 |
+| --- | --- | --- | --- |
+| `repo_path` | `string` | 必填 | 本地 restic 仓库绝对路径（支持 `~` 展开）。禁止 `sftp:`、`rclone:`、`s3:`、`rest:`、`b2:`、`gs:`、`azure:`、`swift:`、`local:` 等 URI 前缀；若配置了 `mount_point`，必须位于其子目录内；且不可与 `selection.paths` 相同或位于其内部（防止循环备份） |
+| `mount_point` | `string` | 可选 | 外接硬盘的挂载点绝对路径；不可设为根目录（如 `/`） |
+| `marker_file` | `string` | 可选 | 相对于 `mount_point` 的本地路径（须符合 `filepath.IsLocal`），通过检测其存在防止未挂载时误写内置磁盘 |
+
+### 当 `type = "gdrive"` 时
+
+| 字段 | 类型 | 必填 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- | --- |
+| `rclone_remote` | `string` | 必填 | `"kura-gdrive"` | 隔离 `rclone.conf` 中的远程名称，须匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，禁止 `..` |
+| `repo_subpath` | `string` | 必填 | `"KuraBackups/<id>"` | Google 云端硬盘内的相对存储路径；禁止以 `-` 开头，禁止 `:`、`,`、`\` 及 `.` / `..` 路径段 |
+| `custom_client_id_enabled` | `bool` | 可选 | `false` | 是否使用自定义 Google Cloud OAuth 客户端 ID；开启且在 `rclone.conf` 中配置后，自动切换至高速并发与速率参数 |
+
+<Callout type="tip" title="自定义 OAuth 客户端 ID 的自动调优差异">
+  当 `rclone.conf` 中检测到自定义客户端 ID 时，Kura 自动应用 `connections=4, chunk_size=64M, tpslimit=8, burst=10, pacer_min_sleep=100ms, pacer_burst=50`；未配置（使用共享客户端）时，为规避速率限制会保守限制为 `connections=2, chunk_size=32M, tpslimit=2, burst=2, pacer_min_sleep=500ms, pacer_burst=10`。
+</Callout>
+
+## `[profiles.targets.selection]`
+
+定义待备份的目标目录以及文件筛选规则。
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `paths` | `string[]` | `[]` | 待备份目录列表，最多 **200 项**，每项最长 1024 字符，禁止 NUL 字节 |
+| `respect_gitignore` | `bool` | `true` | 是否遵循各目录下的 `.gitignore` 规则 |
+| `include_git_dir` | `bool` | `true` | 是否将 `.git/` 目录纳入备份 |
+| `use_global_gitignore` | `bool` | `false` | 是否同时应用全局 `.gitignore`（`core.excludesFile`） |
+| `include` | `string[]` | `["**/.env", "**/.env.local"]` | 即使命中 `.gitignore` 也强制纳入的规则，最多 **200 项**，每项最长 512 字符 |
+| `exclude` | `string[]` | `["**/node_modules/", "**/*.tmp", "**/target/"]` | 额外排除规则，最多 **500 项**，每项最长 512 字符 |
+
+## `[profiles.targets.retention]`
+
+传递给 `restic forget` 的快照世代保留策略。
+
+| 字段 | 类型 | 默认值（local 与纯 gdrive / 可选 gdrive 镜像） | 约束与说明 |
+| --- | --- | --- | --- |
+| `group_by` | `string` | `"tags"` | 快照分组维度；可填单独的 `"none"`，或 `host`、`paths`、`tags` 的无重复逗号组合 |
+| `keep_last` | `int` | `5` / `3` | 最近快照保留份数（`>= 0`） |
+| `keep_daily` | `int` | `14` / `7` | 每日快照保留天份（`>= 0`） |
+| `keep_weekly` | `int` | `8` / `4` | 每周快照保留周份（`>= 0`） |
+| `keep_monthly` | `int` | `12` / `6` | 每月快照保留月份（`>= 0`） |
+| `min_keep_guard` | `int` | `1` | 最低保留安全保护（`>= 1`）；若 `keep_last + keep_daily + keep_weekly + keep_monthly < min_keep_guard`，保存与执行均会被拒绝 |
+
+## `[profiles.targets.maintenance]`
+
+定义定期维护（`prune` / `check`）的计划与数据校验范围。
+
+| 字段 | 类型 | 默认值（local / gdrive） | 约束与说明 |
+| --- | --- | --- | --- |
+| `prune_schedule` | `string` | `"Sun *-*-* 03:00:00"` / `"Sun *-*-* 04:00:00"` | `prune` 运行计划表达式（最长 128 字符） |
+| `check_schedule` | `string` | `"*-*-01 04:00:00"` / `"*-*-15 04:30:00"` | `check` 运行计划表达式（最长 128 字符） |
+| `check_read_data_subset` | `string` | `"10%"` / `"5%"` | 传递给 `restic check --read-data-subset` 的范围；支持空字符串、`1%`–`100%`（通过 SQLite 游标自动按 `1/N`–`N/N` 轮询）、分数 `n/m`（`1 <= n <= m`）或容量大小 `[1-9][0-9]*[KMGTP]?` |
+
+## `[profiles.targets.recovery]`
+
+控制异常恢复、自动重试以及上传限速策略。
+
+| 字段 | 类型 | 默认值（local / gdrive） | 约束与说明 |
+| --- | --- | --- | --- |
+| `auto_unlock_stale_minutes` | `int` | `30` | 安全自动解除陈旧仓库锁的最小经过分钟数，范围 `0`–`10080`（最长 7 天） |
+| `retry_max_attempts` | `int` | `4` / `5` | 瞬态故障时的最大重试次数，范围 `0`–`100` |
+| `retry_initial_delay_sec` | `int` | `5` / `10` | 指数退避的初始等待秒数，范围 `0`–`3600` |
+| `upload_limit_kib` | `int` | `0` / `1220` | 上传带宽上限（KiB/s），`0` 表示不限速，上限 `10000000` |
+| `upload_limit_value` | `int` | 省略 / `10` | 人类可读的限速数值（`>= 0`），结合 `upload_limit_unit` 自动换算为 `upload_limit_kib` |
+| `upload_limit_unit` | `string` | 省略 / `"Mbps"` | 限速单位，可选 `""`、`"kbps"`、`"Mbps"`、`"KiB"`、`"MiB"`（如 `10 Mbps` → `1220 KiB/s`） |
+
+## 校验上下限汇总
+
+| 项目 | 上限 / 下限 |
+| --- | --- |
+| 备份配置总数（`profiles`） | 最多 `100` |
+| 单个配置的存储位置数（`targets`） | 最多 `20` |
+| 配置名称长度（`name`） | 1–`120` 字符（Unicode 码点） |
+| 标识符长度（`profile.id`、`target.id`、`rclone_remote`） | 1–`64` 字符 |
+| 目标文件夹数量（`selection.paths`） | 最多 `200` 条（单条 `<= 1024` 字符） |
+| 强制包含规则数量（`selection.include`） | 最多 `200` 条（单条 `<= 512` 字符） |
+| 排除规则数量（`selection.exclude`） | 最多 `500` 条（单条 `<= 512` 字符） |
+| 仓库密码长度（写入密钥环时） | 最短 `12` 字符，最长 `16384` 字符 |
+
+## 完整示例 `config.toml`
+
+以下为结合本地外接 SSD（主要存储位置）与 Google 云端硬盘（辅助镜像存储位置）的生产级配置示例：
+
+```toml title="config.toml"
+version = 1
+
+[general]
+language = "zh-CN"
+
+[updates]
+check_enabled = true
+check_interval_hours = 24
+skipped_version = ""
+
+[binaries]
+restic_path = "restic"
+rclone_path = "rclone"
+
+[notifications]
+on_success = false
+on_warning = true
+on_failure = true
+
+[[profiles]]
+id = "workstation"
+name = "开发工作站全套"
+enabled = true
+embed_config_in_repo = true
+
+  [[profiles.targets]]
+  id = "external-ssd"
+  type = "local"
+  primary = true
+  mode = "read_write"
+  enabled = true
+  schedule = "hourly"
+
+    [profiles.targets.options]
+    repo_path = "/media/alice/BackupSSD/kura-repo"
+    mount_point = "/media/alice/BackupSSD"
+    marker_file = ".kura-drive-marker"
+
+    [profiles.targets.selection]
+    paths = [
+      "/home/alice/projects",
+      "/home/alice/Documents",
+    ]
+    respect_gitignore = true
+    include_git_dir = true
+    use_global_gitignore = false
+    include = [
+      "**/.env",
+      "**/.env.local",
+    ]
+    exclude = [
+      "**/node_modules/",
+      "**/*.tmp",
+      "**/target/",
+    ]
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 5
+    keep_daily = 14
+    keep_weekly = 8
+    keep_monthly = 12
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 03:00:00"
+    check_schedule = "*-*-01 04:00:00"
+    check_read_data_subset = "10%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 4
+    retry_initial_delay_sec = 5
+    upload_limit_kib = 0
+
+  [[profiles.targets]]
+  id = "gdrive-mirror"
+  type = "gdrive"
+  primary = false
+  mode = "read_write"
+  enabled = true
+  schedule = "daily"
+  inherit_selection = true
+  inherit_retention = false
+
+    [profiles.targets.options]
+    rclone_remote = "kura-gdrive"
+    repo_subpath = "KuraBackups/workstation"
+    custom_client_id_enabled = false
+
+    [profiles.targets.retention]
+    group_by = "tags"
+    keep_last = 3
+    keep_daily = 7
+    keep_weekly = 4
+    keep_monthly = 6
+    min_keep_guard = 1
+
+    [profiles.targets.maintenance]
+    prune_schedule = "Sun *-*-* 04:00:00"
+    check_schedule = "*-*-15 04:30:00"
+    check_read_data_subset = "5%"
+
+    [profiles.targets.recovery]
+    auto_unlock_stale_minutes = 30
+    retry_max_attempts = 5
+    retry_initial_delay_sec = 10
+    upload_limit_kib = 1220
+    upload_limit_value = 10
+    upload_limit_unit = "Mbps"
+```
+
+## 相关文档
+
+- [CLI 参考](/reference/cli) — 读取 `config.toml` 执行备份与维护的命令说明
+- [文件布局与目录结构](/reference/file-layout) — 各操作系统下的 `config.toml` 存放路径
+- [架构与可靠性设计](/architecture/design-and-invariants) — 基于 `Parse, don't validate` 的边界校验与不变条件

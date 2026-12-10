@@ -1,0 +1,70 @@
+---
+title: Updates & Self-Upgrade
+description: Learn Kura's non-intrusive GUI update checks, SHA256SUMS + ML-DSA-87 dual verification, active job/mount guards, and post-upgrade scheduler sync.
+icon: refresh-cw
+sidebar:
+  label: Updates
+  order: 7
+---
+
+Kura includes a non-intrusive update notification system and a self-upgrade pipeline backed by post-quantum cryptographic signature verification.
+
+## Non-Intrusive Update Checks (GUI Only)
+
+- **Async checks on GUI startup only**: Kura queries GitHub Releases asynchronously only when the desktop GUI starts. Scheduled headless CLI runs (`kura run` / `kura maintain`) **never make update network requests**.
+- **24-hour SQLite cache**: Release metadata is cached in `history.db` (`update_cache`) for **24 hours** by default (configurable via `updates.check_interval_hours` in `config.toml`). Offline launches silently degrade to cached status.
+- **No modal popups or OS notifications**: When a newer release exists, Kura shows only a compact **`Update vX.Y.Z`** badge on the right side of the bottom status bar.
+
+### Update Popover Actions
+
+Click the status bar badge to read Markdown release notes and choose one of three actions:
+
+- **Upgrade Now**: Downloads, verifies, installs the new release, and restarts Kura automatically. (Development builds without an embedded release public key display **Open Release Page** instead.)
+- **Skip This Version**: Saves the version to `updates.skipped_version` in `config.toml` and hides notifications until a newer version ships.
+- **Disable Update Checks**: Sets `updates.check_enabled = false`. You can still trigger a manual check anytime via **Check for updates** in the status bar.
+
+## Dual Verification: `SHA256SUMS` + `ML-DSA-87`
+
+Every downloaded upgrade package must pass **two cryptographic checks** before installation. Any failure immediately deletes the staged download and aborts the upgrade.
+
+```mermaid
+flowchart LR
+  DL["Download from GitHub Releases\n(TLS 1.3 / allowlisted hosts)"] --> V1["1. Post-Quantum Signature Check\nSHA256SUMS.mldsa87.sig\n(ML-DSA-87 / FIPS 204)"]
+  V1 -->|Valid| V2["2. Checksum Verification\nMatch package SHA-256\nagainst SHA256SUMS"]
+  V2 -->|Match| G{"Active Safety Guards\nActive jobs == 0\nFUSE mounts == 0"}
+  G -->|Safe| APPLY["Apply via OS AppInstaller\n& Restart Kura"]
+  V1 -->|Invalid| ABORT["Delete temp files & abort"]
+  V2 -->|Mismatch| ABORT
+  G -->|Busy| BLOCK["Block upgrade & notify user"]
+```
+
+- **Strict host & size bounds**: Downloads are restricted to official GitHub hosts (`api.github.com`, `github.com`, `*.githubusercontent.com`) over TLS 1.3+, max 5 redirects, and max 256 MiB package size.
+- **ML-DSA-87 (FIPS 204) signature check**: Verifies `SHA256SUMS.mldsa87.sig` against the release public key embedded in the binary, preventing tampering or downgrade attacks.
+- **SHA-256 digest verification**: Compares the downloaded package's SHA-256 hash against the verified `SHA256SUMS` entry in constant time.
+
+## Active Job & FUSE Mount Guards
+
+To prevent restarting mid-backup or leaving orphaned FUSE mounts, Kura runs guard checks both **before downloading** and **right before applying**:
+
+- **Active job guard (`error.update.blocked_active_job`)**: Blocks upgrades while any backup or maintenance job is running.
+- **Active mount guard (`error.update.blocked_active_mount`)**: Blocks upgrades while any FUSE snapshot mount is open. Click **Unmount All** in the status bar first, then retry.
+
+## OS & Install-Mode Upgrade Behavior
+
+Kura detects its `InstallMode` automatically and uses the appropriate upgrade strategy:
+
+| OS | Install Mode | Upgrade Flow |
+| :--- | :--- | :--- |
+| **Linux** | `.deb` package (`deb_package`) | Stages verified `.deb` in a `0700` temp dir, runs `pkexec apt-get install -y`, and restarts |
+| **Linux** | Standalone binary (`user_binary`) | Extracts on the same filesystem, swaps via atomic `rename`, and restarts |
+| **macOS** | `.app` bundle (`mac_app`) | Atomically swaps `.app` and relaunches via `open -n` when writable; prompts for elevation or opens `.dmg` when restricted |
+| **Windows** | Installer (`win_installer`) | Launches the verified `.exe` installer with minimal UI and exits so the installer completes and restarts Kura |
+| **Windows** | Portable (`win_portable`) | Renames active `.exe` to `.exe.old`, places the new `.exe`, restarts, and removes `.old` on next launch |
+
+## Automatic Post-Upgrade `Scheduler.Sync`
+
+On the first launch after a version change, `RunPostUpgradeHook` compares `general.last_synced_app_version` in `config.toml` against the running version and automatically:
+
+1. Cleans up stale upgrade staging directories older than 24 hours.
+2. **Re-runs `Scheduler.Sync`** so native OS timers (`systemd --user`, `launchd`, Task Scheduler) stay aligned with any binary path or CLI changes.
+3. Updates `last_synced_app_version` to the new version.

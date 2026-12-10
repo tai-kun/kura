@@ -1,0 +1,96 @@
+---
+title: 排程、世代管理與維護作業
+description: 說明免常駐背景程式的作業系統原生排程器、OnCalendar 語法、GFS 保留原則與 MinKeepGuard、forget 與 prune/check 分離及輪替驗證。
+icon: clock
+sidebar:
+  label: 排程與世代管理
+  order: 4
+---
+
+為了無需常駐 GUI 即可自動執行備份，Kura 直接整合各作業系統內建的原生排程器。同時，為了讓日常備份保持高速，並維持儲存庫容量與資料完整性，Kura 將輕量的歷史整理（`forget`）與高負載維護作業（`prune`、`check`）分離運作。
+
+## 免常駐背景程式的作業系統原生排程器
+
+在 **備份設定** 畫面儲存設定後，系統會針對所有已啟用且可寫入的儲存位置（`enabled = true` 且 `mode = "read_write"`）自動產生並同步作業系統原生的計時器／工作定義。
+
+| 作業系統 | 使用的排程器 | 產生定義檔的位置 |
+| :--- | :--- | :--- |
+| **Linux** | `systemd --user`（`Persistent=true`） | `~/.config/systemd/user/kura-*.{service,timer}` |
+| **macOS** | `launchd`（LaunchAgents） | `~/Library/LaunchAgents/app.kura.backup.*.plist` |
+| **Windows** | 工作排程器（Task Scheduler） | 使用者領域的排程工作 |
+
+- **待機零記憶體消耗**：即使關閉 GUI，到了預定時間，作業系統排程器會直接以無介面 CLI 模式啟動 `kura run --profile <id> --target <id>`（或 `kura maintain ...`）。完全不會初始化 GTK4 或 WebView，運作相當輕量。
+- **睡眠後自動補執行**：若在電腦睡眠或關機期間錯過預定時間，下次開機或喚醒時系統會自動補執行備份。
+- **防止重複執行（`ProcessLocker`）**：若前一次作業尚未結束而下一個計時器已觸發，備份設定層級的檔案鎖定（Linux/macOS：`flock`、Windows：`LockFileEx`）會安全略過重複執行。
+- **唯讀模式（`restore_only`）保護**：設為 `mode = "restore_only"` 的儲存位置絕不會登錄任何備份或維護計時器。
+
+<Callout type="note" title="Google 雲端硬碟儲存位置的作業構成">
+主要儲存位置（本機）會登錄 `backup`、`prune`、`check` 三種排程作業。輔助儲存位置（`gdrive`）僅負責本機儲存庫的鏡像同步，因此只會登錄 `backup`（實際為 `rclone sync`）作業，本機端 `prune` 的結果將於同步時自動反映。
+</Callout>
+
+## 預設選項與 `OnCalendar` 語法
+
+在 GUI 的 **「備份排程」** 中，除了能直覺選擇預設頻率，選擇 **「自訂」** 後還可直接輸入與 `systemd` 相容的 `OnCalendar` 格式。Kura 的解析器（`ParseStructuredSchedule`）會將其轉換為跨平台通用的結構化排程，再展開至 Linux、macOS 與 Windows 的各排程器。
+
+| 預設選項 / 格式 | 寫法範例 | 行為 |
+| :--- | :--- | :--- |
+| **僅手動** | `""`（空字串） | 不自動執行（僅限手動執行） |
+| **每小時** | `hourly` 或 `*-*-* *:15:00` | 每小時 00 分（或指定分鐘）執行 |
+| **每日** | `daily`、`daily 03:00`、`*-*-* 03:00:00` | 每天指定時間執行（僅填 `daily` 為 00:00） |
+| **每週** | `weekly`、`weekly Sun 02:30`、`Sun *-*-* 02:30:00` | 每週指定星期與時間執行（僅填 `weekly` 為週一 00:00） |
+| **每月** | `*-*-01 04:00:00` | 每月指定日期（1〜31 日）與時間執行 |
+
+星期語彙支援 3 字母縮寫（`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`）及完整英文名稱（不分大小寫）。
+
+<Callout type="note" title="macOS / Windows 的自訂 OnCalendar 備援行為">
+在 macOS（`launchd`）與 Windows（工作排程器）上，若輸入的自訂 `OnCalendar` 運算式無法由 `ParseStructuredSchedule` 轉換為結構化排程，為安全起見系統會自動退回為 **每小時一次**（macOS 為 `StartInterval = 3600`，Windows 為每小時 `:00`）登錄。
+</Callout>
+
+## GFS 世代管理與安全防護（`MinKeepGuard`）
+
+Kura 採用 **GFS（Grandfather-Father-Son）機制** 保留快照，並自動清理過期歷史紀錄。
+
+| 項目 | 設定鍵 | 本機預設值 | 說明 |
+| :--- | :--- | :--- | :--- |
+| **最近紀錄** | `keep_last` | `5` 份 | 無條件保留的最新快照數量 |
+| **每日** | `keep_daily` | `14` 天份 | 最近 14 天內，每天各保留 1 份最新快照 |
+| **每週** | `keep_weekly` | `8` 週份 | 最近 8 週內，每週各保留 1 份最新快照 |
+| **每月** | `keep_monthly` | `12` 個月份 | 最近 12 個月內，每月各保留 1 份最新快照 |
+| **分組方式** | `group_by` | `"tags"` | 依 `profile:<id>` 標籤分組（換機或變更主機名稱也不會導致歷史中斷） |
+| **安全防護** | `min_keep_guard` | `1`（最小 1） | 即使設定失誤，也必定保護至少 1 份最新快照 |
+
+### 預覽舊紀錄刪除計畫（Dry-Run）
+
+點選 **備份設定** 分頁中的 **「預覽舊紀錄刪除計畫」** 按鈕，即可執行 `restic forget --dry-run` 預先檢視預計刪除的對象。
+
+- 顯示範例：`保留：18 份 | 預計刪除：4 份 | 安全防護：待機`
+- 萬一設定造成所有歷史紀錄都落入刪除範圍，`min_keep_guard >= 1` 會使狀態轉為 `安全防護：觸發`，防止最後 1 份快照遭到刪除。
+
+## `forget` 與 `prune` / `check` 的分離運作
+
+在 restic 中，將舊紀錄自快照清單移除的 **`forget`** 僅需數秒即可完成，屬於輕量作業；但實際回收無用實體資料區塊以釋放磁碟空間的 **`prune`**，以及偵測資料損毀的完整性檢查 **`check`**，則屬於高 I/O 負載作業。
+
+因此，Kura 將維護作業分離如下：
+
+```mermaid
+flowchart LR
+  B["每小時 / 每日備份\n(kura run)"] --> F["完成後立即執行輕量 forget\n（僅整理中繼資料）"]
+  P["每週維護作業\n(kura maintain --mode prune)\n預設：Sun *-*-* 03:00:00"] --> PR["回收實體資料區塊\n釋放磁碟空間"]
+  C["每月維護作業\n(kura maintain --mode check)\n預設：*-*-01 04:00:00"] --> CH["輪替式完整性檢查\n--read-data-subset 1/10 → 2/10 …"]
+```
+
+### 輪替式完整性檢查（`--read-data-subset`）
+
+若每次都完整讀取所有資料進行驗證，大容量儲存庫將承受長時間的磁碟負載。Kura 的定期 `check` 會使用 `check_read_data_subset`（本機預設：`10%`）分段檢查儲存庫，並將進度游標（例如：`1/10` → `2/10` → … → `10/10` → `1/10`）自動儲存至 SQLite（`history.db` 的 `cursors` 資料表）。
+
+藉此，每次驗證都能維持低負載，並在 10 個週期內**完整涵蓋 100% 所有資料區塊**，絕無遺漏。
+
+<Callout type="tip" title="儲存庫殘留鎖定的安全自動解除">
+若備份或維護作業執行期間遭遇電腦突然斷電等情況而殘留舊鎖定，Kura 會解析 `restic list locks --json`，並在**同時滿足下列 3 項條件**時才自動執行 `restic unlock`（絕不使用 `--remove-all`）：
+
+1. 鎖定的 `hostname` 與目前本機相符
+2. 鎖定的 `pid` 對應處理程序在作業系統上已結束
+3. 鎖定建立後的經過時間已超過門檻值（`auto_unlock_stale_minutes`，預設 30 分鐘）
+
+若偵測到其他主機的鎖定或執行中處理程序的鎖定，系統將中止自動解除並顯示警告。
+</Callout>

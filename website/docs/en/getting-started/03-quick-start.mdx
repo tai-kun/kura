@@ -1,0 +1,104 @@
+---
+title: Quick Start
+description: Complete the First-Run Setup wizard, run your first encrypted backup, and save your App-Independent Recovery Sheet step by step.
+icon: play
+sidebar:
+  label: Quick Start
+  order: 3
+---
+
+When you launch Kura for the first time, the **Dashboard** displays an onboarding guide and a **Start First-Run Setup** button. This guide walks you through creating your first encrypted backup plan, running your initial snapshot, and saving an offline recovery sheet.
+
+## Complete the First-Run Setup Wizard
+
+Click **Start First-Run Setup** on the **Dashboard** (or **New Profile** in the **Profiles** tab) to open the 6-step **First-Run Setup** wizard. Move left to right through the stepper to finish configuration.
+
+<Steps>
+  <Step title="Step 1: Name">
+    Enter a friendly label in **Backup plan name** (default: `Personal Backup`, up to 120 characters).
+
+    - Examples: `Work Documents`, `Photo Library`, `Dev Projects`
+    - You can rename the profile at any time later.
+  </Step>
+  <Step title="Step 2: Target folders">
+    Choose which folders to back up and configure exclusion rules.
+
+    1. Under **Select common folders**, check any of the auto-detected OS folders (`Documents`, `Pictures`, `Desktop`, `Downloads`, `Projects` — `Documents` is checked by default).
+    2. To include extra directories, enter one exact folder path per line in **Additional folder paths (optional, one per line)** (glob patterns are not allowed here; lines starting with `#` are comments).
+    3. **Exclusion patterns (optional, one per line, glob supported)** starts with `**/node_modules/`, `**/*.tmp`, and `**/target/`. Edit as needed and optionally click **Save as default** to reuse these exclusions for future profiles.
+    4. Leave **Follow .gitignore rules** enabled (default) to automatically skip build artifacts and caches listed in project `.gitignore` files.
+
+    <Callout type="tip" title="Inclusion & exclusion priority">
+    Rules are evaluated in strict order: **Forced include patterns > Exclude patterns > .gitignore rules > Remaining files**. By default, `**/.env` and `**/.env.local` are force-included so secrets ignored by Git are still backed up. See [File Selection & Exclusions](/guides/file-selection).
+    </Callout>
+  </Step>
+  <Step title="Step 3: Destination">
+    Under **Select destination type**, choose **Local Storage** (default, recommended) or **Google Drive**.
+
+    - **Local Storage**:
+      - Enter **Backup destination folder path** (e.g., `~/Backups/kura/personal` or `/mnt/backup/kura/personal`). The destination cannot be the same as or inside a source folder.
+      - For removable drives or NAS, enter **Mount check path (optional, for removable drives or NAS)** (e.g., `/mnt/backup`) so backups safely skip when the drive is disconnected.
+    - **Google Drive**:
+      - Enter **rclone remote name** (default: `kura-gdrive`) and **Google Drive folder path** (e.g., `KuraBackups/personal`), then click **Connect Google Drive** to complete OAuth sign-in in your browser.
+  </Step>
+  <Step title="Step 4: Schedule">
+    Configure automatic backup timing and snapshot retention:
+
+    - **Backup schedule**: Choose **Hourly (recommended)**, **Daily**, **Weekly**, **Manual only**, or **Custom** (`OnCalendar` syntax). Missed runs while asleep catch up automatically on next wake.
+    - **Retention policy (snapshots to keep)**: Defaults to **5 latest, 14 daily, 8 weekly, 12 monthly**. A built-in safety guard (`min_keep_guard >= 1`) always preserves at least 1 latest snapshot.
+  </Step>
+  <Step title="Step 5: Password">
+    Set your **Encryption password (12+ characters)**:
+
+    - Click **Generate strong password** to create a high-entropy passphrase with customizable length, character classes, and ambiguous-character exclusion.
+    - The password input uses **Atkinson Hyperlegible Mono** so `0`/`O` and `1`/`l`/`I` are unmistakable, and copied passwords are **automatically cleared from the clipboard after 45 seconds**.
+    - Save your password in a password manager or on paper, then check **I have safely backed up this encryption password externally.** to continue.
+
+    <Callout type="danger" title="Never lose your encryption password">
+    Kura uses zero-knowledge client-side encryption. There is no password reset or recovery backdoor—if you lose your encryption password, your encrypted backups cannot be decrypted.
+    </Callout>
+  </Step>
+  <Step title="Step 6: Review">
+    Review **Plan name**, target folders, **Destination**, **Mount check path**, **Schedule**, and retention settings, then click **Create backup plan**.
+
+    Kura securely stores your encryption password in the native OS keyring and automatically syncs your schedule to the native OS scheduler.
+  </Step>
+</Steps>
+
+## Run Your First Backup
+
+Your new profile card now appears on the **Dashboard**.
+
+1. Click **Run Now** on the profile card.
+2. On the first run, Kura automatically initializes the `restic` repository (`restic init`), scans your files, encrypts and deduplicates them, and creates your first snapshot.
+3. Watch live progress (percentage, current file, transfer speed) on the card and in the bottom status bar. Click **Cancel** at any time to stop cleanly.
+4. Once complete, the status changes to **Succeeded**, showing **Protected data**, **latest delta**, and **Next Run**.
+
+<Callout type="tip" title="Create the marker file on removable drives">
+If you configured a **Mount check path (`mount_point`)** in Step 3, create an empty `.kura-target` marker file at the root of your external drive (e.g., `touch /mnt/backup/.kura-target`) so the mount guard passes. See [Destinations & Cloud Mirroring](/guides/destinations).
+</Callout>
+
+## Save Your App-Independent Recovery Sheet
+
+Immediately after your first successful backup, generate and save your **App-Independent Recovery Sheet**:
+
+1. Open **Logs & Diagnostics** and switch to the **Environment & Diagnostics** tab.
+2. Under **App-Independent Recovery Sheet**, select your profile and destination to generate the Markdown guide.
+3. Save or print the sheet alongside your password manager record. It contains the exact standard `restic` (and `RCLONE_CONFIG`) commands needed to restore your data without Kura, with the password field intentionally left blank (`____________________________`).
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="UI Overview" href="/guides/ui-overview" icon="layout">
+    Learn all four views and how to read the bottom status bar and notifications.
+  </Card>
+  <Card title="Add Google Drive Mirror" href="/guides/destinations" icon="cloud">
+    Mirror your encrypted local repository to Google Drive for 3-2-1 resilience.
+  </Card>
+  <Card title="File Selection & Exclusions" href="/guides/file-selection" icon="filter">
+    Fine-tune .gitignore integration, force-include patterns, and Dry-Run File Preview.
+  </Card>
+  <Card title="Restore, Diff & Mount" href="/guides/restore-and-diff" icon="history">
+    Run a quick test restore to verify you can recover files cleanly.
+  </Card>
+</CardGroup>

@@ -1,0 +1,174 @@
+---
+title: 架構與可靠性設計
+description: 深入解析六角架構、邊界型別、三條件安全自動解鎖、指數退避與斷路器及冪等性防護、鎖定排序階層與 Fail-Closed 可靠性設計。
+icon: cpu
+sidebar:
+  label: 架構與可靠性設計
+  order: 2
+---
+
+對備份工具而言，最核心的要求在於**「不損毀資料」、「不誤刪檔案」以及「異常狀況下永遠偏向安全側」**。Kura 結合 Go 型別系統與源自大型分散式系統的韌性設計，從內部架構層面強制落實安全性。
+
+## 六角架構（連接埠與轉接器模式）
+
+Kura 將核心商業邏輯（`internal/core/`）與外部技術（Wails GUI、作業系統排程器、`restic`、`rclone`、SQLite）徹底解耦。所有依賴箭頭一律由外層指向內層的 `port` 介面。
+
+```mermaid
+flowchart TB
+  subgraph In["輸入轉接器 (adapter.in)"]
+    Wails["Wails v3 GUI (internal/app/wails)"]
+    CLI["無介面 CLI (internal/app/cli)"]
+  end
+
+  subgraph Core["核心層 (internal/core)"]
+    Usecase["使用案例 (usecase)"]
+    Domain["領域模型與不變條件 (domain)"]
+    Config["設定驗證與正規化 (config)"]
+    Scanner["檔案掃描器 (scanner)"]
+    Resilience["韌性控制 (resilience)"]
+    Port["連接埠定義 (port)"]
+  end
+
+  subgraph Out["輸出轉接器 (adapter.out)"]
+    Engine["備份引擎 restic / rclone (engine)"]
+    Dest["儲存目標轉接器 local / gdrive (destination)"]
+    Platform["系統抽象、鑰匙圈與排程器 (platform)"]
+    Store["SQLite 紀錄存放區 (store)"]
+    Updater["更新器 ML-DSA-87 (updater)"]
+    I18n["多語系語料庫 (i18n)"]
+  end
+
+  Wails --> Usecase
+  CLI --> Usecase
+  Usecase --> Domain
+  Usecase --> Config
+  Usecase --> Scanner
+  Usecase --> Resilience
+  Usecase --> Port
+  Engine -.->|實作| Port
+  Dest -.->|實作| Port
+  Platform -.->|實作| Port
+  Store -.->|實作| Port
+  Updater -.->|實作| Port
+  I18n -.->|實作| Port
+```
+
+透過此分離架構，GUI 與 CLI 共用完全相同的使用案例、驗證規則與韌性機制；核心層亦可不依賴外部指令與作業系統，直接以高速單元測試進行驗證。
+
+---
+
+## `Parse, don't validate` 邊界型別一覽
+
+Kura 避免將未經約束的原始 `string` 或 `int` 一路傳入核心深處，而是在輸入邊界（CLI 引數、GUI RPC、`config.toml` 載入）**解析為保證滿足不變條件的專用型別**，使無效值在建構當下即遭到攔截。
+
+| 邊界型別 | 對象 | 主要驗證規則 |
+| --- | --- | --- |
+| `ProfileID` | 備份設定 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，不可含 `..` |
+| `TargetID` | 儲存目標 ID | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，不可含 `..` |
+| `SnapshotID` | 快照 ID | 僅允許十六進位前綴或 `latest`（防範指令注入） |
+| `ScheduleExpr` | 排程運算式 | 空字串，或 1〜128 字元（`^[a-zA-Z0-9*:,./ -]{1,128}$`） |
+| `KeyringKey` | 鑰匙圈鍵名 | `^kura:profile:[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+$`，不可含 `..` |
+| `RcloneRemoteName` | rclone 遠端名稱 | `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`，不可含 `..` |
+| `IdempotencyKey` | CLI 冪等鍵 | 最長 128 字元，僅限英數字與 `._:/-` |
+| `ValidatedTriggerSource` | 執行觸發來源 | 僅限 `manual` 或 `schedule` |
+| `ValidatedMaintenanceMode` | 維護模式 | 僅限 `prune` 或 `check` |
+| `ReadDataSubset` | `check` 驗證範圍 | 空字串、`1%`〜`100%`、分數 `n/m`（`1 <= n <= m`），或大小 `[1-9][0-9]*[KMGTP]?` |
+| `ValidatedRetention` | 保留原則 | 檢查 `group_by` 合法性、`min_keep_guard >= 1`、保留總數 `>= min_keep_guard` |
+| `SafePath` | 檔案與子路徑 | 攔截 NUL 位元組、控制字元、路徑遍歷（`..`）與符號連結逃逸 |
+
+---
+
+## 三條件安全自動解鎖
+
+若備份進行中遇到電腦強制關機或睡眠斷線，restic 儲存庫可能會殘留陳舊鎖定（stale lock）。但若無條件執行 `restic unlock --remove-all`，可能破壞其他主機或執行中程序正在寫入的儲存庫。
+
+Kura 偵測到鎖定衝突時，**唯有同時滿足下列 3 項條件**才會自動執行 `restic unlock`（絕不使用 `--remove-all`）：
+
+1. **同一主機**：鎖定紀錄中的主機名稱與目前本機相符（不符則以 `error.lock.active_other_host` 停止）。
+2. **程序已終止**：鎖定紀錄中的 PID 對應程序在作業系統上已不存在（仍存活則以 `error.lock.active_same_host` 停止）。
+3. **經過足夠時間**：鎖定建立至今已超過 `recovery.auto_unlock_stale_minutes`（預設 **30 分鐘**；未滿則以 `error.lock.too_fresh` 停止）。
+
+```mermaid
+flowchart TD
+  Start["偵測到儲存庫鎖定"] --> C1{"1. lock.Hostname == 本機主機?"}
+  C1 -- "否" --> E1["停止：error.lock.active_other_host"]
+  C1 -- "是" --> C2{"2. PID 對應程序是否已結束?"}
+  C2 -- "否" --> E2["停止：error.lock.active_same_host"]
+  C2 -- "是" --> C3{"3. 經過時間 >= auto_unlock_stale_minutes?"}
+  C3 -- "否" --> E3["停止：error.lock.too_fresh"]
+  C3 -- "是" --> Unlock["安全執行 restic unlock 並重試"]
+```
+
+---
+
+## 韌性機制（`internal/core/resilience`）
+
+針對網路瞬斷、Google 雲端硬碟 API 速率限制、重複執行與大量進度事件，Kura 內建以下防禦機制：
+
+### 指數退避搭配隨機抖動（Jitter）
+
+遭遇暫時性錯誤（`error.engine.transient`、`error.engine.rate_limited`）時，依 `recovery.retry_max_attempts` 與 `recovery.retry_initial_delay_sec` 自動重試：
+
+- 指數上限為 `2^20`（防止溢位），單次等待上限為 **5 分鐘**。
+- 每次等待時間加入 **25% 隨機抖動**，避免多目標或重連時引發驚群效應（thundering herd）。
+- 超過總重試時間預算（`maxRetryTime`：一般暫時錯誤 **15 分鐘**、速率限制錯誤 **45 分鐘**）即刻中止。
+
+### URI 層級斷路器（`KeyedBreakers`）
+
+為每個儲存庫 URI 獨立維護斷路器（預設：**連續失敗 3 次轉為 Open，60 秒後進入 Half-Open**）：
+
+- 當特定目標持續發生故障時，迅速熔斷無效重試與 API 配額浪費（`error.engine.circuit_open`），同時不影響其他健康目標的備份。
+
+### 冪等性防護（`IdempotencyGuard`）
+
+防止 CLI `--idempotency-key` 或 GUI 連續點擊導致的重複執行：
+
+- **Singleflight**：同一鍵值正在執行時不重複啟動，直接共用進行中的結果。
+- **有界 FIFO 快取**：以具容量上限的快取保存已完成鍵值的結果，防止記憶體無限成長，並對重複請求立即回傳相同結果。
+
+### 背壓控制（`BackpressureSink`）
+
+掃描或備份海量檔案時，若將 `restic` 高頻輸出的進度事件全數灌入 GUI，會導致 WebView 壅塞凍結。
+
+- `BackpressureSink` 對處理中（in-flight）事件數設限，來不及消化的中間進度會以最新狀態優先安全抽樣略過，並於結束時的 `DetailLog` 記錄略過筆數。
+
+---
+
+## 鎖定排序階層（`OrderedMutex`）
+
+為從結構上杜絕並行處理死結，Kura 將互斥鎖定義為**附帶數值等級的 `OrderedMutex`**，並於測試與執行期驗證一律只能**由小至大依升冪順序**取得鎖定。
+
+| 等級 | 常數名稱 | 鎖定對象 / 用途 |
+| --- | --- | --- |
+| `10` | `RankConfig` | 設定檔（`config.toml`）讀寫 |
+| `20` | `RankProfile` | 備份設定層級操作 |
+| `30` | `RankTarget` | `backup.targets`（目標層級執行控制） |
+| `40` | `RankRun` | `backup.runs`（執行中作業狀態管理） |
+| `50` | `RankIdempotency` | `idempotency.results`（冪等性快取） |
+| `60` | `RankCache` | `swr.cache`（Stale-While-Revalidate 快取） |
+| `70` | `RankMount` | `restore.mounts`（FUSE 掛載狀態管理） |
+| `80` | `RankBreakerRegistry` | `breakers.registry`（各 URI 斷路器清單） |
+| `90` | `RankBreakerState` | `breakers.state`（個別斷路器狀態轉移） |
+
+---
+
+## Fail-Closed / Fail-Open 矩陣
+
+Kura 依各項功能的影響範圍，明確劃分「失敗時必須中止（Fail-Closed）」與「失敗時應持續主流程（Fail-Open）」：
+
+| 功能 / 邊界 | 原則 | 異常行為與設計意圖 |
+| --- | --- | --- |
+| 掛載防護（`mount_guard`） | **Fail-Closed** | `mount_point` 未掛載或缺少 `marker_file` 時略過備份（`error.target.unmounted`），徹底防範外接式硬碟未接上時誤寫入本機空目錄 |
+| 發行簽章驗證（`release_signature_verification`） | **Fail-Closed** | `ML-DSA-87` 簽章或 `SHA256SUMS` 驗證失敗或缺失時立即中止更新套用 |
+| 安全自動解鎖（`auto_unlock_safety`） | **Fail-Closed** | 只要 3 條件任一不符便停止解鎖，避免破壞使用中的其他程序或主機 |
+| 最低保留世代防護（`retention_min_keep_guard`） | **Fail-Closed** | 保留總數低於 `min_keep_guard`（最小 1）時拒絕儲存設定與執行 `prune`，防範誤刪全部快照 |
+| 還原目標與診斷 ZIP 路徑驗證（`restore_destination_and_diag_path`） | **Fail-Closed** | 拒絕符號連結、路徑遍歷以及輸出至 Kura 設定／資料目錄內 |
+| 版本比對（`isNewerVersion`） | **Fail-Closed** | 無法解析為語意化版本的字串一律判定為「非較新版本」，避免錯誤更新 |
+| 啟動時更新檢查（`startup_update_check`） | **Fail-Open** | 即使離線或 GitHub API 故障導致檢查失敗，也絕不阻礙應用程式啟動、備份或還原 |
+| 桌面通知與輔助紀錄（`desktop_notifications_and_logs`） | **Fail-Open** | 即使缺少通知服務或發送失敗，也不影響備份主體的成功／失敗判定 |
+
+## 相關文件
+
+- [安全模型與後量子防護](/architecture/security) — 加密、鑰匙圈與 ML-DSA-87 簽章詳情
+- [設定檔 `config.toml` 參考手冊](/reference/config-toml) — `recovery` 與 `retention` 的各項設定值
+- [常見問題與排解](/troubleshooting/common-issues) — 鎖定衝突與斷路器觸發時的排除步驟

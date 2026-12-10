@@ -1,0 +1,95 @@
+---
+title: Disaster Recovery & Migration
+description: Pull encrypted backups from Google Drive, attach existing repositories, migrate via TOML export/import, or restore manually without Kura.
+icon: shield-alert
+sidebar:
+  label: Disaster Recovery
+  order: 6
+---
+
+Even if your computer fails, you reinstall your OS, or you move to a new machine, all you need to recover your data is your **encryption password** and your **backup destination** (external drive or Google Drive). You can also restore completely without Kura using standard CLI tools.
+
+## Scenario 1: Pull from Google Drive (Disaster Recovery)
+
+If both your computer and local external drive are lost, download your encrypted repository from Google Drive into a local folder and restore from there:
+
+<Steps>
+  <Step title="Start Fetch from Google Drive">
+    In **Restore & Diff**, click **Fetch from Google Drive** in the toolbar.
+  </Step>
+  <Step title="Choose a local destination folder">
+    Enter **Destination local folder** (e.g., `~/Backups/kura/work-docs`) and click **Start fetch**.
+
+    Kura downloads the encrypted `restic` repository via `rclone copy` with `--fast-list` and Google Drive-tuned pacing.
+  </Step>
+  <Step title="Browse and restore locally">
+    Once the download completes, click **Load Snapshots** to browse and restore your files at local disk speed.
+  </Step>
+</Steps>
+
+## Scenario 2: Connect an Existing Repository on a New Machine
+
+To attach an existing external-drive or Google Drive repository on a new PC, use the **Connect Existing Repository** wizard:
+
+1. Open **Profiles** and click **Connect Existing Repo** in the left pane.
+2. Complete the 3-step wizard:
+   - **Step 1 (`Location`)**: Enter a **Display name** (e.g., `Migrated Backup`), choose **Storage type** (**Local Storage** or **Google Drive**), and enter the existing repository path or Google Drive folder.
+   - **Step 2 (`Password`)**: Enter your **existing encryption password**. Kura verifies it against the repository via `restic snapshots` before saving it to the OS keyring (rolling back if verification fails).
+   - **Step 3 (`Mode`)**: Choose one of two operating modes:
+
+| Mode | Behavior | Best For |
+| :--- | :--- | :--- |
+| **`Restore-Only`** (`restore_only`, recommended default) | Allows browsing, diffing, restoring, and FUSE mounting only. Strictly blocks `backup`, `forget`, `prune`, and OS scheduler registration in both UI and core layers. | Safely recovering files from an old machine without risking accidental writes or deletions. |
+| **`Read & Write`** (`read_write`) | Allows restores plus continuing scheduled backups and retention from this machine. | Fully migrating your primary workstation and resuming ongoing backups. |
+
+### Automatic Embedded Config Snapshots (`embed_config_in_repo`)
+
+Writable profiles enable `embed_config_in_repo = true` by default. During each writable backup, Kura embeds a secret-free TOML snapshot of the profile configuration inside the encrypted repository so you can inspect or reconstruct your folders and exclusions even if the original `config.toml` was lost. Embedding runs only during writable backups and is automatically disabled (`embed_config_in_repo = false`) for `restore_only` targets.
+
+## Scenario 3: Machine Migration via TOML Export / Import
+
+To move multiple backup profiles to another computer, use **Import / Export** in the **Profiles** tab:
+
+- **Zero secrets exported**: Exported TOML files never contain encryption passwords or Google Drive OAuth tokens, making them safe to transfer between machines.
+- **Cross-OS path remapping**: Before importing, Kura checks every source folder path on the new machine, flags missing paths (for example, `/home/alice/Documents` on Linux moving to `/Users/alice/Documents` on macOS), and lets you remap them cleanly.
+
+## Scenario 4: Manual Recovery Without Kura (Standard CLI)
+
+Kura writes 100% standard `restic` repositories. If Kura is unavailable (such as from a rescue live USB or a server), you can decrypt and restore everything with standard **`restic`** and **`rclone`** binaries.
+
+Keep your **App-Independent Recovery Sheet** (generated from **Logs & Diagnostics → Environment & Diagnostics**) handy.
+
+<Tabs>
+  <Tab title="Restore from Local / External Drive">
+```bash
+# 1. List snapshots (you will be prompted for your encryption password)
+restic -r '/mnt/backup/kura/personal' snapshots
+
+# 2. Restore the latest snapshot to a separate folder
+restic -r '/mnt/backup/kura/personal' restore latest --target ./restored
+
+# 3. Restore a single folder from a specific snapshot
+restic -r '/mnt/backup/kura/personal' restore <snapshot-id> \
+  --include '/home/user/Documents' \
+  --target ./restored
+```
+  </Tab>
+  <Tab title="Restore from Google Drive">
+First pull the encrypted repository locally with `rclone copy`, then decrypt with `restic`. (If you still have Kura's isolated `rclone.conf`, prepend `RCLONE_CONFIG=~/.config/kura/rclone.conf`; on a fresh machine, create a Google Drive remote with `rclone config`.)
+
+```bash
+# 1. Pull the encrypted repository from Google Drive to local storage
+rclone copy 'kura-gdrive:KuraBackups/personal' ./recovered-repo --fast-list --progress
+
+# 2. List snapshots in the pulled local repository
+restic -r ./recovered-repo snapshots
+
+# 3. Restore the latest snapshot into ./restored
+restic -r ./recovered-repo restore latest --target ./restored
+```
+  </Tab>
+</Tabs>
+
+<Callout type="tip" title="Run an annual test restore">
+Verify your backups at least once a year by picking an important file in **Restore & Diff** and restoring it to a temporary directory via **Restore to Folder**.
+</Callout>
