@@ -419,6 +419,7 @@ th,
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.5;
   box-shadow: none;
 }
 .status-bar [data-slot="button"].status-update-btn:hover:not(:disabled) {
@@ -3085,6 +3086,7 @@ th {
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.5;
   cursor: pointer;
 }
 .status-bar [data-slot="popover-trigger"].notif-trigger:hover {
