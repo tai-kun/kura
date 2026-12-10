@@ -503,7 +503,6 @@ async function main() {
     assert.equal(runtimeCheck.versionText, `v${E2E_VERSION}`, "Status bar must display release version");
     console.log("PASS [1/6] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
 
-    // 2. Verify clicking GitHub and documentation links invokes Wails Browser.OpenURL without navigating away
     await evalJS(`document.querySelector('.top-nav-icon-link[href*="github.com/tai-kun/kura"]')?.click()`);
     await sleep(250);
     await evalJS(`document.querySelector('.top-nav-tab-link[href="https://tai-kun.github.io/kura/"]')?.click()`);

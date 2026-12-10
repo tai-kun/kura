@@ -2933,8 +2933,13 @@ th {
     height: auto;
     flex-wrap: wrap;
   }
+  .top-nav [data-slot="tabs-list"] {
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .top-nav [data-slot="tabs-tab"],
   .top-nav-tab-link {
-    height: 56px;
+    height: 40px;
   }
   .split-pane {
     grid-template-columns: 1fr;

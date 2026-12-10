@@ -443,7 +443,7 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
       await selectOption("言語", "English");
 
       // Assert
-      const enDocsLink = screen.getByRole("link", { name: "Open documentation in browser" });
+      const enDocsLink = screen.getByRole("link", { name: "Open Docs in browser" });
       expect(enDocsLink.textContent).toContain("Docs");
     } finally {
       window.wails = prevWails;

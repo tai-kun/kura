@@ -118,6 +118,7 @@ import type {
 } from "./types/kura";
 
 const DOCS_URL = "https://tai-kun.github.io/kura/";
+const GITHUB_REPO_URL = "https://github.com/tai-kun/kura";
 
 const WARNING_ERROR_CODES = new Set([
   "error.lock.too_fresh",
@@ -1018,6 +1019,12 @@ function AppWorkspace() {
                 e.preventDefault();
                 void openExternalUrl(DOCS_URL);
               }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  void openExternalUrl(DOCS_URL);
+                }
+              }}
             >
               <span class="row-compact tab-label">
                 <BookOpenIcon />
@@ -1037,14 +1044,20 @@ function AppWorkspace() {
           </Show>
           <a
             class="top-nav-icon-link"
-            href="https://github.com/tai-kun/kura"
+            href={GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
             title={t("common.open_github")}
             aria-label={t("common.open_github")}
             onClick={(e) => {
               e.preventDefault();
-              void openExternalUrl("https://github.com/tai-kun/kura");
+              void openExternalUrl(GITHUB_REPO_URL);
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                void openExternalUrl(GITHUB_REPO_URL);
+              }
             }}
           >
             <GitHubIcon size={16} />

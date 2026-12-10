@@ -179,7 +179,7 @@
   "common.preparing": "Preparing…",
   "common.background": "background",
   "common.open_github": "Open GitHub repository",
-  "common.open_docs": "Open documentation in browser",
+  "common.open_docs": "Open Docs in browser",
   "status.label.success": "success",
   "status.label.warning": "warning",
   "status.label.failed": "failed",
