@@ -29,7 +29,13 @@ export default defineConfig({
   },
   i18n: {
     defaultLocale: "ja",
-    locales: [{ code: "ja", label: "日本語" }],
+    locales: [
+      { code: "ja", label: "日本語" },
+      { code: "ko", label: "한국어" },
+      { code: "zh-TW", label: "繁體中文" },
+      { code: "zh-CN", label: "简体中文" },
+      { code: "en", label: "English" },
+    ],
   },
   theme: {
     mode: "system",
@@ -51,7 +57,13 @@ export default defineConfig({
     repo: true,
     actions: [
       {
-        label: "リリース",
+        label: {
+          ja: "リリース",
+          ko: "릴리스",
+          "zh-TW": "發布版本",
+          "zh-CN": "发布版本",
+          en: "Releases",
+        },
         href: "https://github.com/tai-kun/kura/releases",
       },
     ],
@@ -60,19 +72,43 @@ export default defineConfig({
     copyright: "© 2026 tai-kun. Released under the MIT License.",
     links: [
       {
-        label: "はじめに",
+        label: {
+          ja: "はじめに",
+          ko: "시작하기",
+          "zh-TW": "快速入門",
+          "zh-CN": "快速入门",
+          en: "Getting Started",
+        },
         href: "/getting-started/overview",
       },
       {
-        label: "CLI リファレンス",
+        label: {
+          ja: "CLI リファレンス",
+          ko: "CLI 레퍼런스",
+          "zh-TW": "CLI 參考",
+          "zh-CN": "CLI 参考",
+          en: "CLI Reference",
+        },
         href: "/reference/cli",
       },
       {
-        label: "セキュリティ設計",
+        label: {
+          ja: "セキュリティ設計",
+          ko: "보안 설계",
+          "zh-TW": "安全性設計",
+          "zh-CN": "安全性设计",
+          en: "Security",
+        },
         href: "/architecture/security",
       },
       {
-        label: "リリース",
+        label: {
+          ja: "リリース",
+          ko: "릴리스",
+          "zh-TW": "發布版本",
+          "zh-CN": "发布版本",
+          en: "Releases",
+        },
         href: "https://github.com/tai-kun/kura/releases",
       },
     ],
