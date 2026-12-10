@@ -1,0 +1,17 @@
+{
+  "name": "kura-website",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "scripts": {
+    "dev": "blume dev",
+    "build": "blume build",
+    "preview": "blume preview",
+    "validate": "blume validate",
+    "check": "blume check",
+    "doctor": "blume doctor"
+  },
+  "devDependencies": {
+    "blume": "^2.3.0"
+  }
+}

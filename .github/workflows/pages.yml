@@ -25,32 +25,45 @@ jobs:
   build:
     name: Build Documentation Site
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Assemble static site bundle
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: website/pnpm-lock.yaml
+      - name: Install documentation dependencies
+        run: pnpm --dir website install --frozen-lockfile
+      - name: Sync screenshots into website/public/images
         run: |
-          rm -rf _site
-          mkdir -p _site/images
-          cp -R website/. _site/
+          mkdir -p website/public/images
           cp \
             docs/images/dashboard.png \
             docs/images/restore.png \
             docs/images/profiles.png \
             docs/images/diagnostics.png \
-            _site/images/
-          touch _site/.nojekyll
-          test -f _site/index.html
-          test -f _site/styles.css
-          test -f _site/main.js
-          test -f _site/images/dashboard.png
-          test -f _site/images/restore.png
-          test -f _site/images/profiles.png
-          test -f _site/images/diagnostics.png
+            website/public/images/
+      - name: Validate documentation
+        run: pnpm --dir website run validate
+      - name: Build documentation site
+        run: pnpm --dir website run build
+      - name: Verify built output
+        run: |
+          test -f website/dist/index.html
+          test -f website/dist/images/dashboard.png
+          test -f website/dist/images/restore.png
+          test -f website/dist/images/profiles.png
+          test -f website/dist/images/diagnostics.png
+          touch website/dist/.nojekyll
       - name: Setup Pages
         if: github.event_name != 'pull_request'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
@@ -58,7 +71,8 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: _site
+          path: website/dist
+          include-hidden-files: true
 
   deploy:
     name: Deploy Documentation Site

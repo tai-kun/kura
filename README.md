@@ -119,7 +119,7 @@ mise run lint
 mise run test
 mise run dev        # フロントエンド開発サーバー起動
 mise run doctor     # OS 依存パッケージ診断
-mise run docs       # GitHub Pages 向け静的サイト組み立て（_site/）
+mise run docs       # GitHub Pages 向け Blume ドキュメントサイトビルド（website/dist/）
 ```
 
 詳細な設計仕様は [docs/spec.md](docs/spec.md) および [ドキュメントサイト](https://tai-kun.github.io/kura/) を参照してください。

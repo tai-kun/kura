@@ -162,21 +162,48 @@ depends = ["build:frontend"]
 run = "node scripts/update-screenshots.mjs"
 
 [tasks.docs]
-description = "Assemble static documentation site into _site/ (matches GitHub Pages)"
+description = "Build Blume documentation site into website/dist/ (matches GitHub Pages)"
 run = '''
-rm -rf _site
-mkdir -p _site/images
-cp -R website/. _site/
+mkdir -p website/public/images
 cp \
   docs/images/dashboard.png \
   docs/images/restore.png \
   docs/images/profiles.png \
   docs/images/diagnostics.png \
-  _site/images/
-touch _site/.nojekyll
-echo "Assembled static docs in _site/"
+  website/public/images/
+test -d website/node_modules || pnpm --dir website install --frozen-lockfile
+pnpm --dir website run build
+echo "Built Blume docs in website/dist/"
+'''
+
+[tasks."docs:dev"]
+description = "Start Blume documentation dev server"
+run = '''
+mkdir -p website/public/images
+cp \
+  docs/images/dashboard.png \
+  docs/images/restore.png \
+  docs/images/profiles.png \
+  docs/images/diagnostics.png \
+  website/public/images/
+test -d website/node_modules || pnpm --dir website install --frozen-lockfile
+pnpm --dir website run dev
+'''
+
+[tasks."docs:validate"]
+description = "Validate Blume documentation pages, links, and configuration"
+run = '''
+mkdir -p website/public/images
+cp \
+  docs/images/dashboard.png \
+  docs/images/restore.png \
+  docs/images/profiles.png \
+  docs/images/diagnostics.png \
+  website/public/images/
+test -d website/node_modules || pnpm --dir website install --frozen-lockfile
+pnpm --dir website run validate
 '''
 
 [tasks.clean]
 description = "Remove build artifacts, temporary directories, and caches"
-run = "rm -rf kura kura.exe kura-headless kura-headless.exe bin build dist _site .tmp coverage.out coverage.html frontend/dist"
+run = "rm -rf kura kura.exe kura-headless kura-headless.exe bin build dist _site .tmp coverage.out coverage.html frontend/dist website/dist website/.blume website/.blume-verify"

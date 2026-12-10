@@ -332,7 +332,13 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
 }
 
 function buildWebsiteHtml() {
-  let html = fs.readFileSync(path.join(websiteDir, "index.html"), "utf8");
+  const indexPath = path.join(websiteDir, "index.html");
+  const stylesPath = path.join(websiteDir, "styles.css");
+  const mainJsPath = path.join(websiteDir, "main.js");
+  if (!fs.existsSync(indexPath) || !fs.existsSync(stylesPath) || !fs.existsSync(mainJsPath)) {
+    return null;
+  }
+  let html = fs.readFileSync(indexPath, "utf8");
   html = html.replace(/<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i, "");
   const css = fs.readFileSync(path.join(websiteDir, "styles.css"), "utf8");
   const js = fs.readFileSync(path.join(websiteDir, "main.js"), "utf8");
@@ -863,16 +869,20 @@ async function main() {
     await sleep(300);
     await captureTo(auditDir, "33_update_popover_dark.png");
 
-    // 16, 17, 18: Website hero screenshots (using freshly captured docs/images/dashboard.png)
+    // 16, 17, 18: Website hero screenshots (legacy static site only; Blume site is built via `mise run docs`)
     const websiteHtml = buildWebsiteHtml();
-    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "light" });
-    await captureTo(auditDir, "16_website_desktop_light_hero.png");
+    if (websiteHtml) {
+      await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "light" });
+      await captureTo(auditDir, "16_website_desktop_light_hero.png");
 
-    await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "dark" });
-    await captureTo(auditDir, "17_website_desktop_dark_hero.png");
+      await loadPage(websiteHtml, { width: 1360, height: 900, scale: 1, theme: "dark" });
+      await captureTo(auditDir, "17_website_desktop_dark_hero.png");
 
-    await loadPage(websiteHtml, { width: 390, height: 844, scale: 2, mobile: true, theme: "light" });
-    await captureTo(auditDir, "18_website_mobile_light_hero.png");
+      await loadPage(websiteHtml, { width: 390, height: 844, scale: 2, mobile: true, theme: "light" });
+      await captureTo(auditDir, "18_website_mobile_light_hero.png");
+    } else {
+      console.log("Skipped legacy static website hero screenshots (website/ uses Blume)");
+    }
 
     ws.close();
   } finally {
