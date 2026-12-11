@@ -190,4 +190,13 @@ func TestRcloneMirror_RealSyncAndPullReportsStats(t *testing.T) {
 	if pullRes.FilesNew != 4 || pullRes.BytesTransferred <= 0 || pullRes.TotalBytes <= 0 {
 		t.Fatalf("unexpected pull stats: %+v", pullRes)
 	}
+	for name, detail := range map[string]string{
+		"sync1": res1.DetailLog,
+		"sync2": res2.DetailLog,
+		"pull":  pullRes.DetailLog,
+	} {
+		if detail == "" || !domain.IsValidJSONL(detail) {
+			t.Fatalf("expected %s DetailLog to be non-empty valid JSONL, got: %q", name, detail)
+		}
+	}
 }

@@ -5,6 +5,7 @@ package usecase
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -601,9 +602,15 @@ func TestBackupAndRestoreUseCase_RedactsAndPersistsErrorDetails(t *testing.T) {
 	if strings.Contains(bRec.DetailLog, "ya29.leakInLog") || strings.Contains(bRec.DetailLog, "secret123") {
 		t.Fatalf("expected backup DetailLog redacted, got %q", bRec.DetailLog)
 	}
+	if !domain.IsValidJSONL(bRec.DetailLog) {
+		t.Fatalf("expected backup DetailLog to be valid JSONL, got %q", bRec.DetailLog)
+	}
 	lastRestore := hist.runs[len(hist.runs)-1]
 	if !strings.Contains(lastRestore.DetailLog, "restore failed") || strings.Contains(lastRestore.DetailLog, "ya29.restoreLeak") {
 		t.Fatalf("expected restore DetailLog preserved and redacted, got %q", lastRestore.DetailLog)
+	}
+	if !domain.IsValidJSONL(lastRestore.DetailLog) {
+		t.Fatalf("expected restore DetailLog to be valid JSONL, got %q", lastRestore.DetailLog)
 	}
 }
 
@@ -1225,7 +1232,104 @@ func TestBackupUseCase_RunBackupRecoversPanicGracefully(t *testing.T) {
 	if rec.Status != domain.RunStatusFailed || rec.FinishedAt == nil {
 		t.Fatalf("expected panic to be recorded as failed with finishedAt, got %+v", rec)
 	}
-	if !strings.Contains(rec.DetailLog, "internal panic") {
-		t.Fatalf("expected panic detail in DetailLog, got %q", rec.DetailLog)
+	if !strings.Contains(rec.DetailLog, "internal panic") || !domain.IsValidJSONL(rec.DetailLog) {
+		t.Fatalf("expected valid JSONL panic detail in DetailLog, got %q", rec.DetailLog)
+	}
+}
+
+func TestExportDiagnosticZIP_ValidJSONAndJSONLWithSecrets(t *testing.T) {
+	// Arrange
+	dir := t.TempDir()
+	logsDir := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	logContent := strings.Join([]string{
+		`{"time":"2026-12-10T00:00:00Z","level":"error","source":"kura","msg":"auth failed token=secretTokenXYZ client_secret=secretClientABC"}`,
+		`plain legacy line with password=plainSecret123`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "kura.jsonl"), []byte(logContent), 0o600); err != nil {
+		t.Fatalf("write kura.jsonl: %v", err)
+	}
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cfgStore := &memConfigStore{cfg: domain.AppConfig{Version: 1}}
+	hist := &memHistoryStore{
+		runs: []domain.RunRecord{
+			{
+				ID:            "run-1",
+				ProfileID:     "p1",
+				TargetID:      "t1",
+				Operation:     domain.RunOpBackup,
+				TriggerSource: domain.TriggerManual,
+				Status:        domain.RunStatusFailed,
+				StartedAt:     now,
+				FinishedAt:    &now,
+				ErrorCode:     domain.ErrCodeEngineFailed,
+				ErrorParams:   map[string]any{"detail": "token=paramSecret777 client_secret=paramClient888"},
+				DetailLog:     `{"time":"2026-12-10T12:00:00Z","level":"error","source":"restic","msg":"failed token=detailSecret555 client_secret=detailClient666"}`,
+			},
+		},
+	}
+	diagUC := NewDiagnosticsUseCase(cfgStore, hist, nil, logsDir, "0.1.0")
+	zipPath := filepath.Join(dir, "diag.zip")
+
+	// Act
+	if err := diagUC.ExportDiagnosticZIP(context.Background(), zipPath, true); err != nil {
+		t.Fatalf("ExportDiagnosticZIP: %v", err)
+	}
+
+	// Assert
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	readEntry := func(name string) string {
+		t.Helper()
+		for _, f := range zr.File {
+			if f.Name == name {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatalf("open %s: %v", name, err)
+				}
+				data, err := io.ReadAll(rc)
+				_ = rc.Close()
+				if err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
+				return string(data)
+			}
+		}
+		t.Fatalf("missing zip entry %s", name)
+		return ""
+	}
+
+	recentRuns := readEntry("recent_runs.json")
+	if !json.Valid([]byte(recentRuns)) {
+		t.Fatalf("recent_runs.json is not valid JSON:\n%s", recentRuns)
+	}
+	var parsedRuns []domain.RunRecord
+	if err := json.Unmarshal([]byte(recentRuns), &parsedRuns); err != nil {
+		t.Fatalf("unmarshal recent_runs.json: %v", err)
+	}
+	if len(parsedRuns) != 1 || !domain.IsValidJSONL(parsedRuns[0].DetailLog) {
+		t.Fatalf("expected valid JSONL DetailLog in recent_runs.json, got %+v", parsedRuns)
+	}
+	for _, leaked := range []string{"paramSecret777", "paramClient888", "detailSecret555", "detailClient666"} {
+		if strings.Contains(recentRuns, leaked) {
+			t.Fatalf("expected %q redacted in recent_runs.json", leaked)
+		}
+	}
+
+	kuraLog := readEntry("logs/kura.jsonl")
+	if !domain.IsValidJSONL(kuraLog) {
+		t.Fatalf("logs/kura.jsonl is not valid JSONL:\n%s", kuraLog)
+	}
+	for _, leaked := range []string{"secretTokenXYZ", "secretClientABC", "plainSecret123"} {
+		if strings.Contains(kuraLog, leaked) {
+			t.Fatalf("expected %q redacted in logs/kura.jsonl", leaked)
+		}
 	}
 }

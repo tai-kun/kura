@@ -113,7 +113,7 @@ func (e *ResticEngine) Backup(
 	}
 
 	var res domain.BackupResult
-	detailLog := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+	detailLog := domain.NewJSONLogBuffer(detailLogHeadBytes, detailLogTailBytes)
 	nonJSONStdout := newHeadTailBuffer(8*1024, 24*1024)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -142,27 +142,42 @@ func (e *ResticEngine) Backup(
 			res.BytesProcessed = ev.summary.BytesProcessed
 		case backupEventError:
 			res.SkippedCount++
-			_, _ = detailLog.Write([]byte(domain.RedactSecrets(ev.errorMsg) + "\n"))
+			detailLog.WriteEntry(domain.JSONLogEntry{
+				Level:  domain.LogLevelError,
+				Source: domain.LogSourceRestic,
+				Event:  "file_error",
+				Stream: "stdout",
+				Item:   ev.errorItem,
+				Msg:    ev.errorMsg,
+			})
 		}
 	}
 	scanErr := sc.Err()
 	waitErr := cmd.Wait()
 
 	if stderrBuf.Len() > 0 {
+		now := time.Now().UTC()
 		// restic backup --json emits file-read error NDJSON events to stderr rather than stdout.
 		forEachTrimmedLine(stderrBuf.Bytes(), func(line []byte) bool {
 			ev, parseErr := parseBackupNDJSONBytes(line)
 			if parseErr == nil && ev.kind == backupEventError {
 				res.SkippedCount++
+				detailLog.WriteEntry(domain.JSONLogEntry{
+					Time:   now.Format(time.RFC3339Nano),
+					Level:  domain.LogLevelError,
+					Source: domain.LogSourceRestic,
+					Event:  "file_error",
+					Stream: "stderr",
+					Item:   ev.errorItem,
+					Msg:    ev.errorMsg,
+				})
+				return true
 			}
+			detailLog.WriteLine(domain.NormalizeJSONLLine(string(line), domain.LogSourceRestic, domain.LogLevelError, "stderr", "", now))
 			return true
 		})
-		if detailLog.Len() > 0 {
-			_, _ = detailLog.Write([]byte("\n"))
-		}
-		_, _ = detailLog.Write([]byte(domain.RedactSecrets(strings.TrimSpace(stderrBuf.String()))))
 	}
-	res.DetailLog = strings.TrimSpace(detailLog.String())
+	res.DetailLog = detailLog.String()
 
 	if waitErr != nil {
 		exitCode := extractExitCode(waitErr)
@@ -284,10 +299,31 @@ func (e *ResticEngine) Check(
 		subArgs = append(subArgs, "--read-data-subset="+subset.String())
 	}
 	stdout, stderr, runErr := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
-	detail := domain.RedactSecrets(strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(stderr)))
-	if len(detail) > maxDetailLogBytes {
-		detail = detail[:maxDetailLogBytes]
-	}
+	now := time.Now().UTC()
+	detailLog := domain.NewJSONLogBuffer(detailLogHeadBytes, detailLogTailBytes)
+	forEachTrimmedLine(stdout, func(line []byte) bool {
+		detailLog.WriteEntry(domain.JSONLogEntry{
+			Time:   now.Format(time.RFC3339Nano),
+			Level:  domain.LogLevelInfo,
+			Source: domain.LogSourceRestic,
+			Event:  "check",
+			Stream: "stdout",
+			Msg:    string(line),
+		})
+		return true
+	})
+	forEachTrimmedLine([]byte(stderr), func(line []byte) bool {
+		detailLog.WriteEntry(domain.JSONLogEntry{
+			Time:   now.Format(time.RFC3339Nano),
+			Level:  domain.LogLevelError,
+			Source: domain.LogSourceRestic,
+			Event:  "check",
+			Stream: "stderr",
+			Msg:    string(line),
+		})
+		return true
+	})
+	detail := domain.TruncateJSONL(detailLog.String(), maxDetailLogBytes)
 	return domain.CheckResult{Passed: runErr == nil, Subset: req.ReadDataSubset, DetailLog: detail}, runErr
 }
 

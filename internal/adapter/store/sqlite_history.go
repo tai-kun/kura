@@ -257,7 +257,7 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 		return err
 	}
 	if len(rec.DetailLog) > maxStoredDetailLogBytes {
-		rec.DetailLog = rec.DetailLog[:maxStoredDetailLogBytes]
+		rec.DetailLog = domain.TruncateJSONL(rec.DetailLog, maxStoredDetailLogBytes)
 	}
 
 	var finishedAt sql.NullString
@@ -327,7 +327,7 @@ func (s *SQLiteHistoryStore) MarkRunInterruptedIfRunning(ctx context.Context, re
 		return false, err
 	}
 	if len(rec.DetailLog) > maxStoredDetailLogBytes {
-		rec.DetailLog = rec.DetailLog[:maxStoredDetailLogBytes]
+		rec.DetailLog = domain.TruncateJSONL(rec.DetailLog, maxStoredDetailLogBytes)
 	}
 
 	var finishedAt sql.NullString
@@ -511,7 +511,15 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 		}
 		rec.SnapshotID = snapshotID.String
 		rec.ErrorCode = errorCode.String
-		rec.DetailLog = detailLog.String
+		rawDetail := detailLog.String
+		if rawDetail != "" && !domain.IsValidJSONL(rawDetail) {
+			fallbackTime := rec.StartedAt
+			if rec.FinishedAt != nil && !rec.FinishedAt.IsZero() {
+				fallbackTime = *rec.FinishedAt
+			}
+			rawDetail = domain.NormalizeJSONL(rawDetail, domain.LogSourceLegacy, domain.LogLevelInfo, fallbackTime)
+		}
+		rec.DetailLog = rawDetail
 		if errorParamsJS.Valid && errorParamsJS.String != "" {
 			var params map[string]any
 			if err := json.Unmarshal([]byte(errorParamsJS.String), &params); err == nil {

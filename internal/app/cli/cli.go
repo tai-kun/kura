@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -92,10 +93,24 @@ func (a *App) runBackup(ctx context.Context, args []string) int {
 		return 2
 	}
 
+	slog.Info("cli backup started",
+		"event", "cli_run_start",
+		"profile_id", pID.String(),
+		"target_id", tID.String(),
+		"trigger", string(parsedTrigger.Value()),
+	)
+
 	var rec domain.RunRecord
 	if strings.TrimSpace(*idemKey) != "" {
 		parsedKey, keyErr := domain.ParseIdempotencyKey(*idemKey)
 		if keyErr != nil {
+			slog.Error("cli backup invalid idempotency key",
+				"event", "cli_run_error",
+				"profile_id", pID.String(),
+				"target_id", tID.String(),
+				"error_code", domain.ErrorCode(keyErr),
+				"error", keyErr,
+			)
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, keyErr))
 			return 2
 		}
@@ -105,13 +120,34 @@ func (a *App) runBackup(ctx context.Context, args []string) int {
 	}
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
+			slog.Warn("cli backup skipped",
+				"event", "cli_run_skipped",
+				"profile_id", pID.String(),
+				"target_id", tID.String(),
+				"error_code", domain.ErrorCode(err),
+				"error", err,
+			)
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 			return 0
 		}
+		slog.Error("cli backup failed",
+			"event", "cli_run_error",
+			"profile_id", pID.String(),
+			"target_id", tID.String(),
+			"error_code", domain.ErrorCode(err),
+			"error", err,
+		)
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
 
+	slog.Info("cli backup completed",
+		"event", "cli_run_complete",
+		"profile_id", pID.String(),
+		"target_id", tID.String(),
+		"status", string(rec.Status),
+		"snapshot_id", rec.SnapshotID,
+	)
 	_, _ = fmt.Fprintf(a.Stdout, "backup %s: snapshot=%s new=%d changed=%d bytes_added=%d\n",
 		rec.Status, rec.SnapshotID, rec.FilesNew, rec.FilesChanged, rec.BytesAdded)
 	return 0
@@ -149,10 +185,26 @@ func (a *App) runMaintain(ctx context.Context, args []string) int {
 		return 2
 	}
 
+	slog.Info("cli maintenance started",
+		"event", "cli_maintain_start",
+		"profile_id", pID.String(),
+		"target_id", tID.String(),
+		"mode", parsedMode.String(),
+		"trigger", string(parsedTrigger.Value()),
+	)
+
 	var rec domain.RunRecord
 	if strings.TrimSpace(*idemKey) != "" {
 		parsedKey, keyErr := domain.ParseIdempotencyKey(*idemKey)
 		if keyErr != nil {
+			slog.Error("cli maintenance invalid idempotency key",
+				"event", "cli_maintain_error",
+				"profile_id", pID.String(),
+				"target_id", tID.String(),
+				"mode", parsedMode.String(),
+				"error_code", domain.ErrorCode(keyErr),
+				"error", keyErr,
+			)
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, keyErr))
 			return 2
 		}
@@ -162,12 +214,36 @@ func (a *App) runMaintain(ctx context.Context, args []string) int {
 	}
 	if err != nil {
 		if rec.Status == domain.RunStatusSkipped {
+			slog.Warn("cli maintenance skipped",
+				"event", "cli_maintain_skipped",
+				"profile_id", pID.String(),
+				"target_id", tID.String(),
+				"mode", parsedMode.String(),
+				"error_code", domain.ErrorCode(err),
+				"error", err,
+			)
 			_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 			return 0
 		}
+		slog.Error("cli maintenance failed",
+			"event", "cli_maintain_error",
+			"profile_id", pID.String(),
+			"target_id", tID.String(),
+			"mode", parsedMode.String(),
+			"error_code", domain.ErrorCode(err),
+			"error", err,
+		)
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
+
+	slog.Info("cli maintenance completed",
+		"event", "cli_maintain_complete",
+		"profile_id", pID.String(),
+		"target_id", tID.String(),
+		"mode", parsedMode.String(),
+		"status", string(rec.Status),
+	)
 	_, _ = fmt.Fprintf(a.Stdout, "maintain (%s) %s\n", parsedMode.String(), rec.Status)
 	return 0
 }
@@ -262,10 +338,24 @@ func (a *App) runDiag(ctx context.Context, args []string) int {
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 2
 	}
+
+	slog.Info("cli diagnostics export started",
+		"event", "cli_diag_start",
+		"anonymize_paths", *anonymize,
+	)
 	if err := a.Diagnostics.ExportDiagnosticZIP(ctx, safeOut.String(), *anonymize); err != nil {
+		slog.Error("cli diagnostics export failed",
+			"event", "cli_diag_error",
+			"error_code", domain.ErrorCode(err),
+			"error", err,
+		)
 		_, _ = fmt.Fprintln(a.Stderr, a.formatError(ctx, err))
 		return 1
 	}
+	slog.Info("cli diagnostics export completed",
+		"event", "cli_diag_complete",
+		"anonymize_paths", *anonymize,
+	)
 	_, _ = fmt.Fprintf(a.Stdout, "diagnostic bundle written to %s\n", safeOut.String())
 	return 0
 }

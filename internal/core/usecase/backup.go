@@ -307,7 +307,14 @@ func (u *BackupUseCase) ReconcileStaleRunningRuns(ctx context.Context) error {
 		if rec.ErrorCode == "" {
 			rec.ErrorCode = domain.ErrCodeBackupInterrupted
 		}
-		appendDetailLog(&rec, interruptedRunDetailMsg)
+		appendDetailLogEntry(&rec, domain.JSONLogEntry{
+			Time:      finished.UTC().Format(time.RFC3339Nano),
+			Level:     domain.LogLevelError,
+			Source:    domain.LogSourceKura,
+			Event:     "run_interrupted",
+			ErrorCode: rec.ErrorCode,
+			Msg:       interruptedRunDetailMsg,
+		})
 		if hasCAS {
 			if _, err := casStore.MarkRunInterruptedIfRunning(ctx, rec); err != nil {
 				return err
@@ -512,10 +519,10 @@ func (u *BackupUseCase) runMirrorSync(
 	})
 	if err != nil {
 		if syncRes.DetailLog != "" {
-			appendDetailLog(&rec, domain.RedactSecrets(syncRes.DetailLog))
+			appendDetailLogJSONL(&rec, syncRes.DetailLog, domain.LogSourceRclone, domain.LogLevelInfo, u.nowFn())
 		}
 		if dropped := droppedProgress.Load(); dropped > 0 {
-			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+			appendBackpressureDropped(&rec, dropped, u.nowFn())
 		}
 		status := domain.RunStatusFailed
 		if isRunCanceled(runCtx, err) {
@@ -525,9 +532,12 @@ func (u *BackupUseCase) runMirrorSync(
 	}
 
 	applyMirrorSyncResult(&rec, syncRes)
-	rec.DetailLog = domain.RedactSecrets(syncRes.DetailLog)
+	rec.DetailLog = ""
+	if syncRes.DetailLog != "" {
+		appendDetailLogJSONL(&rec, syncRes.DetailLog, domain.LogSourceRclone, domain.LogLevelInfo, u.nowFn())
+	}
 	if dropped := droppedProgress.Load(); dropped > 0 {
-		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+		appendBackpressureDropped(&rec, dropped, u.nowFn())
 	}
 	return u.finishRun(ctx, cfg, rec, domain.RunStatusSuccess, nil)
 }
@@ -825,10 +835,10 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	})
 	if err != nil {
 		if backupRes.DetailLog != "" {
-			appendDetailLog(&rec, domain.RedactSecrets(backupRes.DetailLog))
+			appendDetailLogJSONL(&rec, backupRes.DetailLog, domain.LogSourceRestic, domain.LogLevelError, u.nowFn())
 		}
 		if dropped := droppedProgress.Load(); dropped > 0 {
-			appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+			appendBackpressureDropped(&rec, dropped, u.nowFn())
 		}
 		status := domain.RunStatusFailed
 		if isRunCanceled(runCtx, err) {
@@ -844,9 +854,12 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.BytesAdded = backupRes.BytesAdded
 	rec.BytesProcessed = backupRes.BytesProcessed
 	rec.SkippedCount += backupRes.SkippedCount
-	rec.DetailLog = domain.RedactSecrets(backupRes.DetailLog)
+	rec.DetailLog = ""
+	if backupRes.DetailLog != "" {
+		appendDetailLogJSONL(&rec, backupRes.DetailLog, domain.LogSourceRestic, domain.LogLevelError, u.nowFn())
+	}
 	if dropped := droppedProgress.Load(); dropped > 0 {
-		appendDetailLog(&rec, fmt.Sprintf("backpressure: dropped %d progress events", dropped))
+		appendBackpressureDropped(&rec, dropped, u.nowFn())
 	}
 
 	var forgetRes domain.ForgetResult
@@ -868,7 +881,14 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	if forgetRes.GuardTriggered {
 		finalStatus = domain.RunStatusWarning
 		rec.ErrorCode = domain.ErrCodeMinKeepGuard
-		appendDetailLog(&rec, "min_keep_guard triggered: retention forget skipped to preserve minimum snapshots")
+		appendDetailLogEntry(&rec, domain.JSONLogEntry{
+			Time:      u.nowFn().UTC().Format(time.RFC3339Nano),
+			Level:     domain.LogLevelWarn,
+			Source:    domain.LogSourceKura,
+			Event:     "min_keep_guard",
+			ErrorCode: domain.ErrCodeMinKeepGuard,
+			Msg:       "min_keep_guard triggered: retention forget skipped to preserve minimum snapshots",
+		})
 	}
 	if rec.SkippedCount > 0 {
 		finalStatus = domain.RunStatusWarning
@@ -900,15 +920,35 @@ func formatRunErrorDetail(err error) string {
 	return detail
 }
 
-func appendDetailLog(rec *domain.RunRecord, msg string) {
-	if msg == "" {
+func appendDetailLog(rec *domain.RunRecord, line string) {
+	if line == "" {
 		return
 	}
 	if rec.DetailLog == "" {
-		rec.DetailLog = msg
+		rec.DetailLog = line
 		return
 	}
-	rec.DetailLog += "\n" + msg
+	rec.DetailLog += "\n" + line
+}
+
+//declscope:shared // shared structured detail log helper across backup, maintain, and restore workflows
+func appendDetailLogEntry(rec *domain.RunRecord, entry domain.JSONLogEntry) {
+	appendDetailLog(rec, domain.FormatJSONLogEntry(entry))
+}
+
+func appendDetailLogJSONL(rec *domain.RunRecord, raw, defaultSource, defaultLevel string, fallbackTime time.Time) {
+	appendDetailLog(rec, domain.NormalizeJSONL(raw, defaultSource, defaultLevel, fallbackTime))
+}
+
+func appendBackpressureDropped(rec *domain.RunRecord, dropped int64, ts time.Time) {
+	appendDetailLogEntry(rec, domain.JSONLogEntry{
+		Time:   ts.UTC().Format(time.RFC3339Nano),
+		Level:  domain.LogLevelWarn,
+		Source: domain.LogSourceKura,
+		Event:  "backpressure_dropped",
+		Msg:    fmt.Sprintf("backpressure: dropped %d progress events", dropped),
+		Attrs:  map[string]any{"dropped": dropped},
+	})
 }
 
 // DryRunScan evaluates file selection rules for a target without invoking restic.
@@ -1176,11 +1216,22 @@ func (u *BackupUseCase) finishRun(
 		}
 		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(runErr))
 		if errMsg := domain.RedactSecrets(formatRunErrorDetail(runErr)); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
-			appendDetailLog(&rec, errMsg)
+			level := domain.LogLevelError
+			if status == domain.RunStatusSkipped || status == domain.RunStatusWarning || status == domain.RunStatusCanceled {
+				level = domain.LogLevelWarn
+			}
+			appendDetailLogEntry(&rec, domain.JSONLogEntry{
+				Time:      finished.UTC().Format(time.RFC3339Nano),
+				Level:     level,
+				Source:    domain.LogSourceKura,
+				Event:     "run_error",
+				ErrorCode: rec.ErrorCode,
+				Msg:       errMsg,
+			})
 		}
 	}
 	if rec.DetailLog != "" {
-		rec.DetailLog = domain.RedactSecrets(rec.DetailLog)
+		rec.DetailLog = domain.RedactJSONL(rec.DetailLog, domain.RedactSecrets)
 	}
 
 	if u.history != nil {

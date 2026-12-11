@@ -166,13 +166,31 @@ func (u *RestoreUseCase) PullFromMirror(ctx context.Context, profileID, targetID
 	finishedAt := u.nowFn()
 	rec.FinishedAt = &finishedAt
 	applyMirrorSyncResult(&rec, res)
-	rec.DetailLog = domain.RedactSecrets(res.DetailLog)
+	if res.DetailLog != "" {
+		rec.DetailLog = domain.NormalizeJSONL(res.DetailLog, domain.LogSourceRclone, domain.LogLevelInfo, finishedAt)
+	}
 	if err != nil {
 		rec.Status = domain.RunStatusFailed
 		rec.ErrorCode = domain.ErrorCode(err)
-		rec.ErrorParams = domain.ErrorParams(err)
+		if rec.ErrorCode == "" {
+			rec.ErrorCode = domain.ErrCodeEngineFailed
+		}
+		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(err))
+		if errMsg := domain.RedactSecrets(formatRunErrorDetail(err)); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
+			appendDetailLogEntry(&rec, domain.JSONLogEntry{
+				Time:      finishedAt.UTC().Format(time.RFC3339Nano),
+				Level:     domain.LogLevelError,
+				Source:    domain.LogSourceKura,
+				Event:     "run_error",
+				ErrorCode: rec.ErrorCode,
+				Msg:       errMsg,
+			})
+		}
 	} else {
 		rec.Status = domain.RunStatusSuccess
+	}
+	if rec.DetailLog != "" {
+		rec.DetailLog = domain.RedactJSONL(rec.DetailLog, domain.RedactSecrets)
 	}
 	if u.history != nil {
 		histCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyRecordTimeout)
@@ -381,7 +399,17 @@ func (u *RestoreUseCase) RestoreFiles(
 			rec.ErrorCode = domain.ErrCodeEngineFailed
 		}
 		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(err))
-		rec.DetailLog = domain.RedactSecrets(formatRunErrorDetail(err))
+		if errMsg := domain.RedactSecrets(formatRunErrorDetail(err)); errMsg != "" {
+			appendDetailLogEntry(&rec, domain.JSONLogEntry{
+				Time:      finished.UTC().Format(time.RFC3339Nano),
+				Level:     domain.LogLevelError,
+				Source:    domain.LogSourceKura,
+				Event:     "run_error",
+				ErrorCode: rec.ErrorCode,
+				Msg:       errMsg,
+			})
+			rec.DetailLog = domain.RedactJSONL(rec.DetailLog, domain.RedactSecrets)
+		}
 	} else {
 		rec.Status = domain.RunStatusSuccess
 	}

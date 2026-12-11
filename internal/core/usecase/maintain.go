@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -80,7 +81,13 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 	}
 
 	if target.Type == "gdrive" {
-		appendDetailLog(&rec, "mirror target relies on primary local repository maintenance; skipping separate remote prune/check")
+		appendDetailLogEntry(&rec, domain.JSONLogEntry{
+			Time:   u.nowFn().UTC().Format(time.RFC3339Nano),
+			Level:  domain.LogLevelInfo,
+			Source: domain.LogSourceKura,
+			Event:  "maintenance_skipped",
+			Msg:    "mirror target relies on primary local repository maintenance; skipping separate remote prune/check",
+		})
 		return u.finishRun(ctx, cfg, rec, domain.RunStatusSkipped, nil)
 	}
 
@@ -151,7 +158,9 @@ func (u *BackupUseCase) RunMaintenance(ctx context.Context, profileID, targetID,
 		})
 		return callErr
 	})
-	rec.DetailLog = checkRes.DetailLog
+	if checkRes.DetailLog != "" {
+		appendDetailLogJSONL(&rec, checkRes.DetailLog, domain.LogSourceRestic, domain.LogLevelInfo, u.nowFn())
+	}
 	if err != nil {
 		status := domain.RunStatusFailed
 		if isRunCanceled(runCtx, err) {

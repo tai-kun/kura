@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -143,8 +144,9 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 	if u.history != nil {
 		runs, err := u.history.QueryRuns(ctx, domain.RunFilter{Limit: 200})
 		if err == nil {
-			raw, _ := json.MarshalIndent(runs, "", "  ")
-			if err := writeZipEntry(zw, "recent_runs.json", sanitize(string(raw))); err != nil {
+			sanitizedRuns := sanitizeRunRecords(runs, sanitize)
+			raw, _ := json.MarshalIndent(sanitizedRuns, "", "  ")
+			if err := writeZipEntry(zw, "recent_runs.json", string(raw)); err != nil {
 				_ = zw.Close()
 				return err
 			}
@@ -213,13 +215,42 @@ func writeLogsToZip(zw *zip.Writer, logsDir string, sanitize func(string) string
 		if ferr != nil {
 			continue
 		}
-		raw, rerr := io.ReadAll(io.LimitReader(f, limit))
+		raw, rerr := io.ReadAll(io.LimitReader(f, limit+1))
 		_ = f.Close()
 		if rerr != nil {
 			continue
 		}
+		truncated := int64(len(raw)) > limit
+		if truncated {
+			raw = raw[:limit]
+			if lastNL := strings.LastIndexByte(string(raw), '\n'); lastNL >= 0 {
+				raw = raw[:lastNL]
+			} else {
+				raw = nil
+			}
+		}
 		totalRead += int64(len(raw))
-		if err := writeZipEntry(zw, filepath.Join("logs", name), sanitize(string(raw))); err != nil {
+		content := domain.RedactJSONL(string(raw), sanitize)
+		if truncated {
+			omittedBytes := info.Size() - int64(len(raw))
+			if omittedBytes < 1 {
+				omittedBytes = 1
+			}
+			truncLine := domain.FormatJSONLogEntry(domain.JSONLogEntry{
+				Time:   time.Now().UTC().Format(time.RFC3339Nano),
+				Level:  domain.LogLevelWarn,
+				Source: domain.LogSourceKura,
+				Event:  "log_truncated",
+				Msg:    fmt.Sprintf("diagnostic log file truncated at %d byte limit", limit),
+				Attrs:  map[string]any{"omitted_bytes": omittedBytes},
+			})
+			if content == "" {
+				content = truncLine
+			} else {
+				content += "\n" + truncLine
+			}
+		}
+		if err := writeZipEntry(zw, filepath.Join("logs", name), content); err != nil {
 			return err
 		}
 	}
@@ -390,4 +421,52 @@ func writeZipEntry(zw *zip.Writer, name, content string) error {
 		return domain.IOError(err, fmt.Sprintf("zip write %s: %v", name, err))
 	}
 	return nil
+}
+
+func sanitizeRunRecords(runs []domain.RunRecord, sanitize func(string) string) []domain.RunRecord {
+	out := make([]domain.RunRecord, len(runs))
+	for i, r := range runs {
+		r.ID = sanitize(r.ID)
+		r.ProfileID = sanitize(r.ProfileID)
+		r.TargetID = sanitize(r.TargetID)
+		r.SnapshotID = sanitize(r.SnapshotID)
+		r.ErrorCode = sanitize(r.ErrorCode)
+		if len(r.ErrorParams) > 0 {
+			if m, ok := sanitizeAnyValue(r.ErrorParams, sanitize).(map[string]any); ok {
+				r.ErrorParams = m
+			}
+		}
+		if r.DetailLog != "" {
+			r.DetailLog = domain.RedactJSONL(r.DetailLog, sanitize)
+		}
+		out[i] = r
+	}
+	return out
+}
+
+func sanitizeAnyValue(v any, sanitize func(string) string) any {
+	switch tv := v.(type) {
+	case string:
+		return sanitize(tv)
+	case []string:
+		cp := make([]string, len(tv))
+		for i, item := range tv {
+			cp[i] = sanitize(item)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(tv))
+		for i, item := range tv {
+			cp[i] = sanitizeAnyValue(item, sanitize)
+		}
+		return cp
+	case map[string]any:
+		cp := make(map[string]any, len(tv))
+		for k, val := range tv {
+			cp[k] = sanitizeAnyValue(val, sanitize)
+		}
+		return cp
+	default:
+		return v
+	}
 }
