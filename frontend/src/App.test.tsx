@@ -152,8 +152,8 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     expect(screen.getByRole("list", { name: "詳細ログ一覧" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
-    fireEvent.click(screen.getByRole("tab", { name: "生 JSONL" }));
-    expect(screen.getByRole("list", { name: "生 JSONL ログ" }).textContent).toContain(
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL形式" }));
+    expect(screen.getByRole("list", { name: "JSONL形式ログ" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
   });
@@ -347,7 +347,8 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     const detailText = screen.getByText("GET https://api.github.com/releases/latest: i/o timeout");
     expect(detailText).toBeTruthy();
     const detailBox = detailText.closest(".notif-detail-box");
-    expect(detailBox?.querySelector(".notif-detail-footer button")).not.toBeNull();
+    expect(detailBox?.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(detailBox?.querySelector("button.notif-detail-copy")).not.toBeNull();
   });
 
   it("highlights PQ-TLS not-ready status in error color with remediation help popover", async () => {

@@ -1,6 +1,8 @@
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, render, screen } from "../testUtils";
+import type { NotificationItem } from "../types/kura";
+import { NotificationCenterButton } from "./NotificationCenter";
 import { RunDetailLog } from "./RunDetailLog";
 
 afterEach(() => {
@@ -33,7 +35,7 @@ const SAMPLE_JSONL = [
 ].join("\n");
 
 describe("RunDetailLog", () => {
-  it("renders table view by default, switches to raw JSONL via click and keyboard, and unmounts inactive panels", () => {
+  it("renders table view by default, switches to JSONL view via click and keyboard, and unmounts inactive panels", () => {
     // Arrange
     render(() => <RunDetailLog runId="run-1" detail={SAMPLE_JSONL} lang="ja" />);
 
@@ -41,22 +43,22 @@ describe("RunDetailLog", () => {
     const tablist = screen.getByRole("tablist", { name: "詳細ログの表示形式" });
     expect(tablist).toBeTruthy();
     const tableTab = screen.getByRole("tab", { name: "表形式" });
-    const rawTab = screen.getByRole("tab", { name: "生 JSONL" });
+    const rawTab = screen.getByRole("tab", { name: "JSONL形式" });
     expect(tableTab.getAttribute("aria-selected")).toBe("true");
     expect(rawTab.getAttribute("aria-selected")).toBe("false");
     expect(screen.getByTestId("detail-log-count").textContent).toBe("3 行");
     expect(screen.getByRole("list", { name: "詳細ログ一覧" })).toBeTruthy();
-    expect(screen.queryByRole("list", { name: "生 JSONL ログ" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "JSONL形式ログ" })).toBeNull();
     expect(screen.getByText("backup started")).toBeTruthy();
     expect(screen.getByText("+2")).toBeTruthy();
 
-    // Act (click to Raw JSONL)
+    // Act (click to JSONL)
     fireEvent.click(rawTab);
 
     // Assert
     expect(rawTab.getAttribute("aria-selected")).toBe("true");
     expect(tableTab.getAttribute("aria-selected")).toBe("false");
-    expect(screen.getByRole("list", { name: "生 JSONL ログ" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "JSONL形式ログ" })).toBeTruthy();
     expect(screen.queryByRole("list", { name: "詳細ログ一覧" })).toBeNull();
     expect(screen.getByText(/"msg":"disk full on \/mnt\/backup"/)).toBeTruthy();
 
@@ -195,7 +197,7 @@ describe("RunDetailLog", () => {
     expect(tableItems.length).toBeLessThan(50);
 
     // Act (switch to raw tab)
-    fireEvent.click(screen.getByRole("tab", { name: "Raw JSONL" }));
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL" }));
 
     // Assert (raw tab & 5-digit gutter width)
     const rawViewport = screen.getByTestId("detail-log-raw-viewport");
@@ -236,8 +238,82 @@ describe("RunDetailLog", () => {
     render(() => <RunDetailLog runId="run-plain" detail={plainLog} lang="ja" />);
 
     // Assert
-    expect(screen.getAllByText("PLAIN")).toHaveLength(2);
+    expect(screen.getAllByText("テキスト")).toHaveLength(2);
     expect(screen.getByText("{invalid json")).toBeTruthy();
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
+  });
+
+  it("renders compact mode with streamlined columns and inspector details", () => {
+    // Arrange & Act
+    const { container } = render(() => (
+      <RunDetailLog runId="run-compact" detail={SAMPLE_JSONL} lang="ja" variant="compact" />
+    ));
+
+    // Assert
+    expect(container.querySelector(".history-detail-log-compact")).not.toBeNull();
+    expect(container.querySelector(".history-detail-log-cell-time")).toBeNull();
+    expect(container.querySelector(".history-detail-log-cell-source")).toBeNull();
+    expect(screen.getByRole("button", { name: "コピー" })).toBeTruthy();
+
+    // Act (row click reveals full time, source, and extra fields in inspector)
+    fireEvent.click(screen.getByText("backup started"));
+
+    // Assert
+    const inspector = screen.getByTestId("detail-log-inspector");
+    expect(inspector.textContent).toContain("kura");
+    expect(inspector.textContent).toContain("2026-12-10T03:04:05.120Z");
+    expect(inspector.textContent).toContain("run.start");
+  });
+
+  it("supports tabbed log view, copy, and Escape non-propagation inside NotificationCenter popover", async () => {
+    // Arrange
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const notifications: ReadonlyArray<NotificationItem> = [
+      {
+        id: "n-1",
+        severity: "warning",
+        title: "仕事用ドキュメント (Google ドライブ) : 警告",
+        description: "ロック開始から 4 分しか経過していません。",
+        detail: SAMPLE_JSONL,
+        createdAt: "2026-12-11T15:09:00+09:00",
+        read: false,
+      },
+    ];
+    render(() => <NotificationCenterButton lang="ja" notifications={notifications} />);
+
+    // Act (open popover and expand detail)
+    fireEvent.click(screen.getByTestId("notification-center-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: "詳細" }));
+
+    // Assert (table tab active by default)
+    expect(screen.getByTestId("notification-center-popover")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "表形式" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("backup started")).toBeTruthy();
+
+    // Act (open inspector and press Escape; popover must stay open)
+    fireEvent.click(screen.getByText("backup started"));
+    const inspector = screen.getByTestId("detail-log-inspector");
+    expect(inspector).toBeTruthy();
+    fireEvent.keyDown(inspector, { key: "Escape" });
+
+    // Assert (inspector closed, popover still open)
+    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    expect(screen.getByTestId("notification-center-popover")).toBeTruthy();
+
+    // Act (switch to JSONL tab and copy full log)
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL形式" }));
+    expect(screen.getByRole("list", { name: "JSONL形式ログ" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "コピー" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Assert
+    expect(writeText).toHaveBeenCalledWith(SAMPLE_JSONL);
+    expect(screen.getByRole("button", { name: "コピー済み" })).toBeTruthy();
   });
 });

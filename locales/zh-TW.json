@@ -600,10 +600,10 @@
   "common.details": "詳細資訊",
   "diagnostics.detail.log_view_label": "詳細紀錄檢視",
   "diagnostics.detail.log_tab_table": "表格",
-  "diagnostics.detail.log_tab_raw": "原始 JSONL",
+  "diagnostics.detail.log_tab_raw": "JSONL",
   "diagnostics.detail.log_lines_count": "{count} 行",
   "diagnostics.detail.log_table_label": "結構化詳細紀錄",
-  "diagnostics.detail.log_raw_label": "原始 JSONL 紀錄",
+  "diagnostics.detail.log_raw_label": "JSONL 紀錄",
   "diagnostics.detail.log_col_time": "時間",
   "diagnostics.detail.log_col_level": "層級",
   "diagnostics.detail.log_col_source": "來源",
@@ -614,9 +614,9 @@
   "diagnostics.detail.log_collapse_line": "收合行詳細資訊",
   "diagnostics.detail.log_inspector_title": "紀錄第 {line} 行詳細資訊",
   "diagnostics.detail.log_inspector_fields": "附加欄位",
-  "diagnostics.detail.log_level_debug": "DEBUG",
-  "diagnostics.detail.log_level_info": "INFO",
-  "diagnostics.detail.log_level_warn": "WARN",
-  "diagnostics.detail.log_level_error": "ERROR",
-  "diagnostics.detail.log_level_plain": "PLAIN"
+  "diagnostics.detail.log_level_debug": "偵錯",
+  "diagnostics.detail.log_level_info": "資訊",
+  "diagnostics.detail.log_level_warn": "警告",
+  "diagnostics.detail.log_level_error": "錯誤",
+  "diagnostics.detail.log_level_plain": "文字"
 }

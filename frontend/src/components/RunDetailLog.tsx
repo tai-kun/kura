@@ -13,6 +13,7 @@ export interface RunDetailLogProps {
   runId: string;
   detail: string;
   lang: Language;
+  variant?: "default" | "compact";
 }
 
 function levelBadgeClass(level: LogLevel): string {
@@ -62,6 +63,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
 
+  const isCompact = () => props.variant === "compact";
   const numberFormatter = createMemo(() => new Intl.NumberFormat(props.lang));
   const formatCount = (value: number) => numberFormatter().format(value);
 
@@ -76,6 +78,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
   let copyAllGen = 0;
   let copyLineGen = 0;
   let disposed = false;
+  let rootEl: HTMLDivElement | undefined;
 
   const clearCopyTimers = () => {
     if (copyAllTimer !== null) {
@@ -93,6 +96,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
     copyAllGen += 1;
     copyLineGen += 1;
     clearCopyTimers();
+    rootEl?.removeEventListener("keydown", handleKeyDown);
   });
 
   createEffect(
@@ -123,7 +127,21 @@ export function RunDetailLog(props: RunDetailLogProps) {
     () => `${Math.min(400, Math.max(40, parsed().maxLineLength + 10))}ch`,
   );
 
+  const compactTableViewportHeight = createMemo(() =>
+    Math.min(180, Math.max(82, parsed().entries.length * 28 + 26)),
+  );
+  const compactRawViewportHeight = createMemo(() =>
+    Math.min(180, Math.max(72, parsed().entries.length * 20 + 16)),
+  );
+
   const levelLabel = (level: LogLevel): string => t(`diagnostics.detail.log_level_${level}`);
+
+  const copyAllLabel = () =>
+    copiedAll()
+      ? t("common.copied")
+      : isCompact()
+        ? t("common.copy")
+        : t("diagnostics.detail.copy_log");
 
   const handleCopyAll = () => {
     const gen = ++copyAllGen;
@@ -176,236 +194,257 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape" && selectedIndex() !== null) {
       e.preventDefault();
+      e.stopPropagation();
       setSelectedIndex(null);
     }
   };
 
   return (
-    <Tabs defaultValue="table" class="history-detail-log" onKeyDown={handleKeyDown}>
-      <span class="sr-only" role="status" aria-live="polite" data-testid="detail-log-copy-status">
-        {copyAnnouncement()}
-      </span>
-      <div class="history-detail-log-toolbar">
-        <TabsList
-          class="history-detail-log-tabs"
-          aria-label={t("diagnostics.detail.log_view_label")}
-        >
-          <TabsTab value="table">{t("diagnostics.detail.log_tab_table")}</TabsTab>
-          <TabsTab value="raw">{t("diagnostics.detail.log_tab_raw")}</TabsTab>
-        </TabsList>
-        <div class="history-detail-log-actions">
-          <span class="history-detail-log-count" data-testid="detail-log-count">
-            {t("diagnostics.detail.log_lines_count", {
-              count: formatCount(parsed().entries.length),
-            })}
-          </span>
-          <Button type="button" class="notif-detail-copy" onClick={handleCopyAll}>
-            <Show when={copiedAll()} fallback={<CopyIcon size={12} />}>
-              <CheckIcon size={12} />
-            </Show>
-            <span>{copiedAll() ? t("common.copied") : t("diagnostics.detail.copy_log")}</span>
-          </Button>
+    <div
+      class={isCompact() ? "history-detail-log history-detail-log-compact" : "history-detail-log"}
+      data-variant={props.variant ?? "default"}
+      ref={(el) => {
+        rootEl?.removeEventListener("keydown", handleKeyDown);
+        rootEl = el;
+        el.addEventListener("keydown", handleKeyDown);
+      }}
+    >
+      <Tabs defaultValue="table" class="history-detail-log-tabs-root">
+        <span class="sr-only" role="status" aria-live="polite" data-testid="detail-log-copy-status">
+          {copyAnnouncement()}
+        </span>
+        <div class="history-detail-log-toolbar">
+          <TabsList
+            class="history-detail-log-tabs"
+            aria-label={t("diagnostics.detail.log_view_label")}
+          >
+            <TabsTab value="table">{t("diagnostics.detail.log_tab_table")}</TabsTab>
+            <TabsTab value="raw">{t("diagnostics.detail.log_tab_raw")}</TabsTab>
+          </TabsList>
+          <div class="history-detail-log-actions">
+            <span class="history-detail-log-count" data-testid="detail-log-count">
+              {t("diagnostics.detail.log_lines_count", {
+                count: formatCount(parsed().entries.length),
+              })}
+            </span>
+            <Button type="button" class="notif-detail-copy" onClick={handleCopyAll}>
+              <Show when={copiedAll()} fallback={<CopyIcon size={12} />}>
+                <CheckIcon size={12} />
+              </Show>
+              <span>{copyAllLabel()}</span>
+            </Button>
+          </div>
         </div>
-      </div>
 
-      <TabsPanel value="table" class="history-detail-log-panel">
-        <div class="history-detail-log-viewport">
-          <VirtualList
-            items={parsed().entries}
-            itemHeight={32}
-            viewportHeight={260}
-            overscan={6}
-            fillHeight
-            class="history-detail-log-table-list"
-            itemClass="history-detail-log-table-item"
-            resetScrollKey={props.runId}
-            ariaLabel={t("diagnostics.detail.log_table_label")}
-            getKey={(entry) => `${props.runId}:t:${entry.index}`}
-            stickyHeader={
-              <div class="history-detail-log-header" role="presentation">
-                <span>{t("diagnostics.detail.log_col_time")}</span>
-                <span>{t("diagnostics.detail.log_col_level")}</span>
-                <span>{t("diagnostics.detail.log_col_source")}</span>
-                <span>{t("diagnostics.detail.log_col_message")}</span>
-                <span class="history-detail-log-col-actions">
-                  {t("diagnostics.detail.log_col_actions")}
-                </span>
-              </div>
-            }
-            renderItem={(entry) => {
-              const isSelected = () => selectedIndex() === entry.index;
-              const isCopied = () => copiedLineIndex() === entry.index;
-              const formattedTime = formatLogTime(entry.time);
-              const copyLineLabel = () =>
-                isCopied()
-                  ? `${t("common.copied")} (#${formatCount(entry.lineNumber)})`
-                  : `${t("diagnostics.detail.log_copy_line")} (#${formatCount(entry.lineNumber)})`;
+        <TabsPanel value="table" class="history-detail-log-panel">
+          <div class="history-detail-log-viewport">
+            <VirtualList
+              items={parsed().entries}
+              itemHeight={isCompact() ? 28 : 32}
+              viewportHeight={isCompact() ? compactTableViewportHeight() : 260}
+              overscan={6}
+              fillHeight={!isCompact()}
+              class="history-detail-log-table-list"
+              itemClass="history-detail-log-table-item"
+              resetScrollKey={props.runId}
+              ariaLabel={t("diagnostics.detail.log_table_label")}
+              getKey={(entry) => `${props.runId}:t:${entry.index}`}
+              stickyHeader={
+                <div class="history-detail-log-header" role="presentation">
+                  <Show when={!isCompact()}>
+                    <span>{t("diagnostics.detail.log_col_time")}</span>
+                  </Show>
+                  <span>{t("diagnostics.detail.log_col_level")}</span>
+                  <Show when={!isCompact()}>
+                    <span>{t("diagnostics.detail.log_col_source")}</span>
+                  </Show>
+                  <span>{t("diagnostics.detail.log_col_message")}</span>
+                  <span class="history-detail-log-col-actions">
+                    {t("diagnostics.detail.log_col_actions")}
+                  </span>
+                </div>
+              }
+              renderItem={(entry) => {
+                const isSelected = () => selectedIndex() === entry.index;
+                const isCopied = () => copiedLineIndex() === entry.index;
+                const formattedTime = formatLogTime(entry.time);
+                const copyLineLabel = () =>
+                  isCopied()
+                    ? `${t("common.copied")} (#${formatCount(entry.lineNumber)})`
+                    : `${t("diagnostics.detail.log_copy_line")} (#${formatCount(entry.lineNumber)})`;
 
-              return (
-                <div
-                  class="history-detail-log-row"
-                  data-level={entry.level}
-                  data-selected={isSelected() || undefined}
-                >
-                  <button
-                    type="button"
-                    class="history-detail-log-row-main"
-                    aria-expanded={isSelected() ? "true" : "false"}
-                    aria-controls={isSelected() ? inspectorId() : undefined}
-                    onClick={() => toggleSelectRow(entry.index)}
+                return (
+                  <div
+                    class="history-detail-log-row"
+                    data-level={entry.level}
+                    data-selected={isSelected() || undefined}
                   >
-                    <span
-                      class="history-detail-log-cell-time mono truncate-text"
-                      title={entry.time ?? ""}
-                    >
-                      {formattedTime || "—"}
-                    </span>
-                    <span class="history-detail-log-cell-level">
-                      <span class={levelBadgeClass(entry.level)}>{levelLabel(entry.level)}</span>
-                    </span>
-                    <span
-                      class="history-detail-log-cell-source mono truncate-text"
-                      title={entry.source ?? ""}
-                    >
-                      {entry.source || "—"}
-                    </span>
-                    <span class="history-detail-log-cell-msg">
-                      <span class="truncate-text" title={entry.msg}>
-                        {entry.msg}
-                      </span>
-                      <Show when={entry.extraFields.length > 0}>
-                        <span class="history-detail-log-extra-pill">
-                          +{entry.extraFields.length}
-                        </span>
-                      </Show>
-                      <span class="history-detail-log-expand-icon" aria-hidden="true">
-                        <ChevronIcon size={12} />
-                      </span>
-                    </span>
-                  </button>
-                  <div class="history-detail-log-row-actions">
                     <button
                       type="button"
-                      class="history-detail-log-icon-btn"
-                      aria-label={copyLineLabel()}
-                      title={copyLineLabel()}
-                      onClick={() => handleCopyLine(entry)}
+                      class="history-detail-log-row-main"
+                      aria-expanded={isSelected() ? "true" : "false"}
+                      aria-controls={isSelected() ? inspectorId() : undefined}
+                      onClick={() => toggleSelectRow(entry.index)}
                     >
-                      <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
-                        <CheckIcon size={12} />
+                      <Show when={!isCompact()}>
+                        <span
+                          class="history-detail-log-cell-time mono truncate-text"
+                          title={entry.time ?? ""}
+                        >
+                          {formattedTime || "—"}
+                        </span>
                       </Show>
+                      <span class="history-detail-log-cell-level">
+                        <span class={levelBadgeClass(entry.level)}>{levelLabel(entry.level)}</span>
+                      </span>
+                      <Show when={!isCompact()}>
+                        <span
+                          class="history-detail-log-cell-source mono truncate-text"
+                          title={entry.source ?? ""}
+                        >
+                          {entry.source || "—"}
+                        </span>
+                      </Show>
+                      <span class="history-detail-log-cell-msg">
+                        <span class="truncate-text" title={entry.msg}>
+                          {entry.msg}
+                        </span>
+                        <Show when={entry.extraFields.length > 0}>
+                          <span class="history-detail-log-extra-pill">
+                            +{entry.extraFields.length}
+                          </span>
+                        </Show>
+                        <span class="history-detail-log-expand-icon" aria-hidden="true">
+                          <ChevronIcon size={12} />
+                        </span>
+                      </span>
                     </button>
+                    <div class="history-detail-log-row-actions">
+                      <button
+                        type="button"
+                        class="history-detail-log-icon-btn"
+                        aria-label={copyLineLabel()}
+                        title={copyLineLabel()}
+                        onClick={() => handleCopyLine(entry)}
+                      >
+                        <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
+                          <CheckIcon size={12} />
+                        </Show>
+                      </button>
+                    </div>
                   </div>
+                );
+              }}
+            />
+          </div>
+
+          <Show when={selectedEntry()}>
+            {(entry) => {
+              const isCopied = () => copiedLineIndex() === entry().index;
+              return (
+                <div
+                  id={inspectorId()}
+                  class="history-detail-log-inspector"
+                  role="region"
+                  aria-label={t("diagnostics.detail.log_inspector_title", {
+                    line: entry().lineNumber,
+                  })}
+                  data-testid="detail-log-inspector"
+                >
+                  <div class="history-detail-log-inspector-head">
+                    <div class="history-detail-log-inspector-meta">
+                      <span class="history-detail-log-inspector-line mono">
+                        #{entry().lineNumber}
+                      </span>
+                      <span class={levelBadgeClass(entry().level)}>
+                        {levelLabel(entry().level)}
+                      </span>
+                      <Show when={entry().source}>
+                        {(src) => <span class="badge mono">{src()}</span>}
+                      </Show>
+                      <Show when={entry().time}>
+                        {(ts) => <span class="history-detail-log-inspector-time mono">{ts()}</span>}
+                      </Show>
+                    </div>
+                    <div class="history-detail-log-inspector-actions">
+                      <Button
+                        type="button"
+                        class="notif-detail-copy"
+                        onClick={() => handleCopyLine(entry())}
+                      >
+                        <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
+                          <CheckIcon size={12} />
+                        </Show>
+                        <span>
+                          {isCopied() ? t("common.copied") : t("diagnostics.detail.log_copy_line")}
+                        </span>
+                      </Button>
+                      <button
+                        type="button"
+                        class="history-detail-log-icon-btn"
+                        aria-label={t("common.close")}
+                        title={t("common.close")}
+                        onClick={() => setSelectedIndex(null)}
+                      >
+                        <XIcon size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div class="history-detail-log-inspector-msg">{entry().msg}</div>
+                  <Show when={entry().extraFields.length > 0}>
+                    <div class="history-detail-log-inspector-fields-wrap">
+                      <div class="history-detail-log-inspector-fields-label">
+                        {t("diagnostics.detail.log_inspector_fields")}
+                      </div>
+                      <dl class="history-detail-log-inspector-fields">
+                        <For each={entry().extraFields}>
+                          {([key, value]) => (
+                            <>
+                              <dt class="mono">{key}</dt>
+                              <dd class="mono">{value}</dd>
+                            </>
+                          )}
+                        </For>
+                      </dl>
+                    </div>
+                  </Show>
                 </div>
               );
             }}
-          />
-        </div>
+          </Show>
+        </TabsPanel>
 
-        <Show when={selectedEntry()}>
-          {(entry) => {
-            const isCopied = () => copiedLineIndex() === entry().index;
-            return (
-              <div
-                id={inspectorId()}
-                class="history-detail-log-inspector"
-                role="region"
-                aria-label={t("diagnostics.detail.log_inspector_title", {
-                  line: entry().lineNumber,
-                })}
-                data-testid="detail-log-inspector"
-              >
-                <div class="history-detail-log-inspector-head">
-                  <div class="history-detail-log-inspector-meta">
-                    <span class="history-detail-log-inspector-line mono">
-                      #{entry().lineNumber}
-                    </span>
-                    <span class={levelBadgeClass(entry().level)}>{levelLabel(entry().level)}</span>
-                    <Show when={entry().source}>
-                      {(src) => <span class="badge mono">{src()}</span>}
-                    </Show>
-                    <Show when={entry().time}>
-                      {(ts) => <span class="history-detail-log-inspector-time mono">{ts()}</span>}
-                    </Show>
-                  </div>
-                  <div class="history-detail-log-inspector-actions">
-                    <Button
-                      type="button"
-                      class="notif-detail-copy"
-                      onClick={() => handleCopyLine(entry())}
-                    >
-                      <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
-                        <CheckIcon size={12} />
-                      </Show>
-                      <span>
-                        {isCopied() ? t("common.copied") : t("diagnostics.detail.log_copy_line")}
-                      </span>
-                    </Button>
-                    <button
-                      type="button"
-                      class="history-detail-log-icon-btn"
-                      aria-label={t("common.close")}
-                      title={t("common.close")}
-                      onClick={() => setSelectedIndex(null)}
-                    >
-                      <XIcon size={13} />
-                    </button>
-                  </div>
+        <TabsPanel value="raw" class="history-detail-log-panel">
+          <div
+            class="history-detail-log-viewport"
+            data-testid="detail-log-raw-viewport"
+            style={{ "--log-gutter-width": `calc(${gutterDigits()}ch + 18px)` }}
+          >
+            <VirtualList
+              items={parsed().entries}
+              itemHeight={isCompact() ? 20 : 22}
+              viewportHeight={isCompact() ? compactRawViewportHeight() : 260}
+              overscan={8}
+              fillHeight={!isCompact()}
+              horizontalScroll
+              contentMinWidth={rawContentMinWidth()}
+              class="history-detail-log-raw-list"
+              itemClass="history-detail-log-raw-item"
+              resetScrollKey={props.runId}
+              ariaLabel={t("diagnostics.detail.log_raw_label")}
+              getKey={(entry) => `${props.runId}:r:${entry.index}`}
+              renderItem={(entry) => (
+                <div class="history-detail-log-raw-row">
+                  <span class="history-detail-log-gutter" aria-hidden="true">
+                    {entry.lineNumber}
+                  </span>
+                  <span class="history-detail-log-raw-text">{entry.raw}</span>
                 </div>
-                <div class="history-detail-log-inspector-msg">{entry().msg}</div>
-                <Show when={entry().extraFields.length > 0}>
-                  <div class="history-detail-log-inspector-fields-wrap">
-                    <div class="history-detail-log-inspector-fields-label">
-                      {t("diagnostics.detail.log_inspector_fields")}
-                    </div>
-                    <dl class="history-detail-log-inspector-fields">
-                      <For each={entry().extraFields}>
-                        {([key, value]) => (
-                          <>
-                            <dt class="mono">{key}</dt>
-                            <dd class="mono">{value}</dd>
-                          </>
-                        )}
-                      </For>
-                    </dl>
-                  </div>
-                </Show>
-              </div>
-            );
-          }}
-        </Show>
-      </TabsPanel>
-
-      <TabsPanel value="raw" class="history-detail-log-panel">
-        <div
-          class="history-detail-log-viewport"
-          data-testid="detail-log-raw-viewport"
-          style={{ "--log-gutter-width": `calc(${gutterDigits()}ch + 18px)` }}
-        >
-          <VirtualList
-            items={parsed().entries}
-            itemHeight={22}
-            viewportHeight={260}
-            overscan={8}
-            fillHeight
-            horizontalScroll
-            contentMinWidth={rawContentMinWidth()}
-            class="history-detail-log-raw-list"
-            itemClass="history-detail-log-raw-item"
-            resetScrollKey={props.runId}
-            ariaLabel={t("diagnostics.detail.log_raw_label")}
-            getKey={(entry) => `${props.runId}:r:${entry.index}`}
-            renderItem={(entry) => (
-              <div class="history-detail-log-raw-row">
-                <span class="history-detail-log-gutter" aria-hidden="true">
-                  {entry.lineNumber}
-                </span>
-                <span class="history-detail-log-raw-text">{entry.raw}</span>
-              </div>
-            )}
-          />
-        </div>
-      </TabsPanel>
-    </Tabs>
+              )}
+            />
+          </div>
+        </TabsPanel>
+      </Tabs>
+    </div>
   );
 }

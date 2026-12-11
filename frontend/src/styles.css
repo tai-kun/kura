@@ -2113,7 +2113,7 @@ th {
 }
 .history-detail-log {
   --log-col-time: 92px;
-  --log-col-level: 66px;
+  --log-col-level: 74px;
   --log-col-source: 88px;
   --log-col-actions: 44px;
   display: flex;
@@ -2122,6 +2122,14 @@ th {
   flex: 1 0 auto;
   min-height: 180px;
   min-width: 0;
+}
+.history-detail-log-tabs-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: inherit;
 }
 .history-detail-log-toolbar {
   display: flex;
@@ -2276,6 +2284,8 @@ th {
   padding: 1px 6px;
   font-size: 10px;
   line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--surface);
   border: 1px solid var(--border);
 }
@@ -2466,6 +2476,75 @@ th {
   white-space: pre;
   color: var(--text-secondary);
   padding-right: 12px;
+}
+.history-detail-log-compact {
+  --log-col-level: 64px;
+  --log-col-actions: 28px;
+  flex: 0 0 auto;
+  min-height: 0;
+  gap: 6px;
+}
+.history-detail-log-compact .history-detail-log-toolbar {
+  gap: 4px 6px;
+  padding-bottom: 3px;
+}
+.history-detail-log-compact .history-detail-log-tabs {
+  gap: 2px;
+}
+.history-detail-log-compact .history-detail-log-tabs [data-slot="tabs-tab"] {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+.history-detail-log-compact .history-detail-log-actions {
+  gap: 6px;
+}
+.history-detail-log-compact .history-detail-log-viewport {
+  min-height: 0;
+  border-radius: 6px;
+}
+.history-detail-log-compact .history-detail-log-header {
+  grid-template-columns: var(--log-col-level) minmax(0, 1fr) var(--log-col-actions);
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+}
+.history-detail-log-compact .history-detail-log-row {
+  gap: 6px;
+  padding-inline: 6px;
+}
+.history-detail-log-compact .history-detail-log-row-main {
+  grid-template-columns: var(--log-col-level) minmax(0, 1fr);
+  gap: 6px;
+  font-size: 11.5px;
+}
+.history-detail-log-compact .history-detail-log-badge {
+  padding: 0 5px;
+  font-size: 9.5px;
+}
+.history-detail-log-compact .history-detail-log-icon-btn {
+  width: 22px;
+  height: 22px;
+}
+.history-detail-log-compact .history-detail-log-inspector {
+  padding: 0 8px 8px;
+  min-height: 64px;
+  max-height: 160px;
+  gap: 6px;
+}
+.history-detail-log-compact .history-detail-log-inspector-head {
+  padding: 8px 0 3px;
+  gap: 4px 6px;
+}
+.history-detail-log-compact .history-detail-log-inspector-msg {
+  font-size: 11.5px;
+}
+.history-detail-log-compact .history-detail-log-raw-list {
+  font-size: 11.5px;
+}
+.history-detail-log-compact .history-detail-log-raw-row {
+  font-size: 11.5px;
+  line-height: 20px;
 }
 .history-detail-empty {
   flex: 1;
@@ -3682,6 +3761,9 @@ th {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+.notif-detail-box-log {
+  padding: 6px;
 }
 .notif-detail-pre {
   margin: 0;
