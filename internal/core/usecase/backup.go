@@ -1215,7 +1215,7 @@ func (u *BackupUseCase) finishRun(
 			rec.ErrorCode = domain.ErrCodeEngineFailed
 		}
 		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(runErr))
-		if errMsg := domain.RedactSecrets(formatRunErrorDetail(runErr)); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
+		if errMsg := domain.RedactSecrets(formatRunErrorDetail(runErr)); errMsg != "" && !domain.DetailLogContainsMessage(rec.DetailLog, errMsg) {
 			level := domain.LogLevelError
 			if status == domain.RunStatusSkipped || status == domain.RunStatusWarning || status == domain.RunStatusCanceled {
 				level = domain.LogLevelWarn

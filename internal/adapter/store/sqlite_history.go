@@ -256,9 +256,7 @@ func (s *SQLiteHistoryStore) RecordRun(ctx context.Context, rec domain.RunRecord
 	if err := domain.CheckRunRecordInvariants(rec); err != nil {
 		return err
 	}
-	if len(rec.DetailLog) > maxStoredDetailLogBytes {
-		rec.DetailLog = domain.TruncateJSONL(rec.DetailLog, maxStoredDetailLogBytes)
-	}
+	prepareStoredDetailLog(&rec)
 
 	var finishedAt sql.NullString
 	if rec.FinishedAt != nil {
@@ -326,9 +324,7 @@ func (s *SQLiteHistoryStore) MarkRunInterruptedIfRunning(ctx context.Context, re
 	if err := domain.CheckRunRecordInvariants(rec); err != nil {
 		return false, err
 	}
-	if len(rec.DetailLog) > maxStoredDetailLogBytes {
-		rec.DetailLog = domain.TruncateJSONL(rec.DetailLog, maxStoredDetailLogBytes)
-	}
+	prepareStoredDetailLog(&rec)
 
 	var finishedAt sql.NullString
 	if rec.FinishedAt != nil {
@@ -512,12 +508,15 @@ func (s *SQLiteHistoryStore) QueryRuns(ctx context.Context, filter domain.RunFil
 		rec.SnapshotID = snapshotID.String
 		rec.ErrorCode = errorCode.String
 		rawDetail := detailLog.String
-		if rawDetail != "" && !domain.IsValidJSONL(rawDetail) {
+		if rawDetail != "" && !domain.IsUnifiedJSONL(rawDetail) {
 			fallbackTime := rec.StartedAt
 			if rec.FinishedAt != nil && !rec.FinishedAt.IsZero() {
 				fallbackTime = *rec.FinishedAt
 			}
 			rawDetail = domain.NormalizeJSONL(rawDetail, domain.LogSourceLegacy, domain.LogLevelInfo, fallbackTime)
+			if len(rawDetail) > maxStoredDetailLogBytes {
+				rawDetail = domain.TruncateJSONL(rawDetail, maxStoredDetailLogBytes)
+			}
 		}
 		rec.DetailLog = rawDetail
 		if errorParamsJS.Valid && errorParamsJS.String != "" {
@@ -741,6 +740,22 @@ func (s *SQLiteHistoryStore) SetUpdateCache(ctx context.Context, rec domain.Upda
 		rec.CheckedAt.UTC().Format(time.RFC3339Nano),
 	)
 	return err
+}
+
+func prepareStoredDetailLog(rec *domain.RunRecord) {
+	if rec.DetailLog == "" {
+		return
+	}
+	if !domain.IsUnifiedJSONL(rec.DetailLog) {
+		fallbackTime := rec.StartedAt
+		if rec.FinishedAt != nil && !rec.FinishedAt.IsZero() {
+			fallbackTime = *rec.FinishedAt
+		}
+		rec.DetailLog = domain.NormalizeJSONL(rec.DetailLog, domain.LogSourceLegacy, domain.LogLevelInfo, fallbackTime)
+	}
+	if len(rec.DetailLog) > maxStoredDetailLogBytes {
+		rec.DetailLog = domain.TruncateJSONL(rec.DetailLog, maxStoredDetailLogBytes)
+	}
 }
 
 func nullStr(s string) sql.NullString {

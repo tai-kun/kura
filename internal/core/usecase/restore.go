@@ -176,7 +176,7 @@ func (u *RestoreUseCase) PullFromMirror(ctx context.Context, profileID, targetID
 			rec.ErrorCode = domain.ErrCodeEngineFailed
 		}
 		rec.ErrorParams = domain.RedactErrorParams(domain.ErrorParams(err))
-		if errMsg := domain.RedactSecrets(formatRunErrorDetail(err)); errMsg != "" && !strings.Contains(rec.DetailLog, errMsg) {
+		if errMsg := domain.RedactSecrets(formatRunErrorDetail(err)); errMsg != "" && !domain.DetailLogContainsMessage(rec.DetailLog, errMsg) {
 			appendDetailLogEntry(&rec, domain.JSONLogEntry{
 				Time:      finishedAt.UTC().Format(time.RFC3339Nano),
 				Level:     domain.LogLevelError,

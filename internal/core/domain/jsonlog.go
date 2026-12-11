@@ -23,6 +23,8 @@ const (
 	LogSourceLegacy = "legacy"
 
 	maxJSONLogMessageBytes = 16 * 1024
+	maxJSONLogItemBytes    = 4 * 1024
+	maxJSONLogLineBytes    = 32 * 1024
 	truncationMarkerSlack  = 256
 )
 
@@ -80,6 +82,50 @@ func isUnifiedLogSource(raw string) bool {
 	}
 }
 
+func isUnifiedLogLevel(raw string) bool {
+	switch raw {
+	case LogLevelDebug, LogLevelInfo, LogLevelWarn, LogLevelError:
+		return true
+	default:
+		return false
+	}
+}
+
+func isSensitiveKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "password",
+		"passphrase",
+		"secret",
+		"token",
+		"client_secret",
+		"client-secret",
+		"access_token",
+		"access-token",
+		"refresh_token",
+		"refresh-token",
+		"id_token",
+		"id-token",
+		"api_key",
+		"api-key",
+		"apikey",
+		"private_key",
+		"private-key",
+		"credential",
+		"credentials",
+		"authorization",
+		"cookie",
+		"set-cookie",
+		"x-api-key",
+		"x-auth-token",
+		"restic_password",
+		"aws_secret_access_key",
+		"rclone_config_pass":
+		return true
+	default:
+		return false
+	}
+}
+
 // FormatJSONLogEntry normalizes, redacts, and serializes entry as a single valid JSONL line.
 func FormatJSONLogEntry(entry JSONLogEntry) string {
 	return formatJSONLogEntryWithTransform(entry, time.Now().UTC(), RedactSecrets)
@@ -103,10 +149,10 @@ func formatJSONLogEntryWithTransform(entry JSONLogEntry, fallbackTime time.Time,
 		entry.ErrorCode = transform(strings.ToValidUTF8(entry.ErrorCode, "\uFFFD"))
 	}
 	if entry.Item != "" {
-		entry.Item = transform(strings.ToValidUTF8(entry.Item, "\uFFFD"))
+		entry.Item = truncateUTF8(transform(strings.ToValidUTF8(entry.Item, "\uFFFD")), maxJSONLogItemBytes)
 	}
 	if len(entry.Attrs) > 0 {
-		if m, ok := transformJSONValue(entry.Attrs, transform).(map[string]any); ok {
+		if m, ok := TransformJSONValue(entry.Attrs, transform).(map[string]any); ok {
 			entry.Attrs = m
 		} else {
 			entry.Attrs = nil
@@ -114,9 +160,12 @@ func formatJSONLogEntryWithTransform(entry JSONLogEntry, fallbackTime time.Time,
 	}
 
 	line, err := marshalCompactJSON(entry)
-	if err != nil {
+	if err != nil || len(line) > maxJSONLogLineBytes {
 		entry.Attrs = nil
 		line, err = marshalCompactJSON(entry)
+		if err == nil && len(line) > maxJSONLogLineBytes {
+			line, err = shrinkOversizedJSONLogEntry(entry)
+		}
 		if err != nil {
 			fallback := JSONLogEntry{
 				Time:   entry.Time,
@@ -129,6 +178,21 @@ func formatJSONLogEntryWithTransform(entry JSONLogEntry, fallbackTime time.Time,
 		}
 	}
 	return line
+}
+
+func shrinkOversizedJSONLogEntry(entry JSONLogEntry) (string, error) {
+	if len(entry.Item) > 512 {
+		entry.Item = truncateUTF8(entry.Item, 512)
+	}
+	msgLimit := len(entry.Msg)
+	for {
+		line, err := marshalCompactJSON(entry)
+		if err != nil || len(line) <= maxJSONLogLineBytes || msgLimit <= 64 {
+			return line, err
+		}
+		msgLimit /= 2
+		entry.Msg = truncateUTF8(entry.Msg, msgLimit)
+	}
 }
 
 func normalizeLogTime(raw string, fallback time.Time) string {
@@ -269,12 +333,15 @@ func (b *JSONLogBuffer) WriteLine(line string) {
 
 	for len(b.tail) > 0 && b.tailBytes > b.tailLimit {
 		dropped := b.tail[0]
+		b.tail[0] = ""
 		b.tail = b.tail[1:]
 		b.omittedLines++
 		b.omittedBytes += len(dropped)
 		b.tailBytes -= len(dropped)
 		if len(b.tail) > 0 {
 			b.tailBytes--
+		} else {
+			b.tail = b.tail[:0]
 		}
 	}
 }
@@ -288,25 +355,73 @@ func (b *JSONLogBuffer) Len() int {
 	return total
 }
 
-// String renders the buffered lines as a valid JSONL string, inserting a log_truncated entry if lines were omitted.
+// String renders the buffered lines as a valid JSONL string within headLimit+tailLimit bytes,
+// inserting a log_truncated entry if lines were omitted.
 func (b *JSONLogBuffer) String() string {
 	totalLines := len(b.head) + len(b.tail)
 	if totalLines == 0 && b.omittedLines == 0 {
 		return ""
 	}
+	maxTotal := b.headLimit + b.tailLimit
 	if b.omittedLines == 0 {
 		lines := make([]string, 0, totalLines)
 		lines = append(lines, b.head...)
 		lines = append(lines, b.tail...)
-		return strings.Join(lines, "\n")
+		out := strings.Join(lines, "\n")
+		if maxTotal <= 0 || len(out) <= maxTotal {
+			return out
+		}
 	}
 
-	marker := formatLogTruncatedEntry(b.omittedLines, b.omittedBytes, time.Now().UTC())
-	lines := make([]string, 0, totalLines+1)
-	lines = append(lines, b.head...)
-	lines = append(lines, marker)
-	lines = append(lines, b.tail...)
-	return strings.Join(lines, "\n")
+	headEnd := len(b.head)
+	tailStart := 0
+	omittedLines := b.omittedLines
+	omittedBytes := b.omittedBytes
+	now := time.Now().UTC()
+
+	for {
+		if omittedLines == 0 {
+			if tailStart < len(b.tail) {
+				omittedLines++
+				omittedBytes += len(b.tail[tailStart])
+				tailStart++
+				continue
+			}
+			if headEnd > 0 {
+				headEnd--
+				omittedLines++
+				omittedBytes += len(b.head[headEnd])
+				continue
+			}
+			return ""
+		}
+
+		marker := formatLogTruncatedEntry(omittedLines, omittedBytes, now)
+		lines := make([]string, 0, headEnd+(len(b.tail)-tailStart)+1)
+		lines = append(lines, b.head[:headEnd]...)
+		lines = append(lines, marker)
+		lines = append(lines, b.tail[tailStart:]...)
+		out := strings.Join(lines, "\n")
+		if maxTotal <= 0 || len(out) <= maxTotal {
+			return out
+		}
+		if tailStart < len(b.tail) {
+			omittedLines++
+			omittedBytes += len(b.tail[tailStart])
+			tailStart++
+			continue
+		}
+		if headEnd > 0 {
+			headEnd--
+			omittedLines++
+			omittedBytes += len(b.head[headEnd])
+			continue
+		}
+		allLines := make([]string, 0, totalLines)
+		allLines = append(allLines, b.head...)
+		allLines = append(allLines, b.tail...)
+		return fitValidLinesWithinBudget(allLines, maxTotal)
+	}
 }
 
 func formatLogTruncatedEntry(omittedLines, omittedBytes int, ts time.Time) string {
@@ -442,21 +557,24 @@ func TruncateJSONL(jsonl string, maxBytes int) string {
 			continue
 		}
 
-		// When maxBytes is smaller than even the truncation marker, emit as many valid lines as fit.
-		var fit []string
-		used := 0
-		for _, l := range lines {
-			needed := len(l)
-			if len(fit) > 0 {
-				needed++
-			}
-			if used+needed <= maxBytes {
-				fit = append(fit, l)
-				used += needed
-			}
-		}
-		return strings.Join(fit, "\n")
+		return fitValidLinesWithinBudget(lines, maxBytes)
 	}
+}
+
+func fitValidLinesWithinBudget(lines []string, maxBytes int) string {
+	var fit []string
+	used := 0
+	for _, l := range lines {
+		needed := len(l)
+		if len(fit) > 0 {
+			needed++
+		}
+		if used+needed <= maxBytes {
+			fit = append(fit, l)
+			used += needed
+		}
+	}
+	return strings.Join(fit, "\n")
 }
 
 // NormalizeJSONL converts arbitrary mixed log lines (unified JSONL, rclone JSON, restic JSON, or plain text)
@@ -528,7 +646,7 @@ func NormalizeJSONLLine(line, defaultSource, defaultLevel, stream, defaultEvent 
 
 func isAlreadyUnified(obj map[string]any) bool {
 	src, hasSrc := stringField(obj, "source")
-	if !hasSrc || !isUnifiedLogSource(src) {
+	if !hasSrc || !isUnifiedLogSource(strings.ToLower(strings.TrimSpace(src))) {
 		return false
 	}
 	_, hasTime := stringField(obj, "time")
@@ -538,7 +656,7 @@ func isAlreadyUnified(obj map[string]any) bool {
 }
 
 func normalizeUnifiedObject(obj map[string]any, stream string, fallbackTime time.Time) string {
-	redacted, ok := transformJSONValue(obj, RedactSecrets).(map[string]any)
+	redacted, ok := TransformJSONValue(obj, RedactSecrets).(map[string]any)
 	if !ok {
 		redacted = map[string]any{}
 	}
@@ -635,14 +753,19 @@ func isRcloneObject(obj map[string]any, defaultSource string) bool {
 	if defaultSource == LogSourceRclone {
 		return true
 	}
-	if _, hasStats := obj["stats"]; hasStats {
-		return true
-	}
-	if _, hasObj := obj["object"]; hasObj {
-		return true
-	}
 	if src, hasSrc := stringField(obj, "source"); hasSrc && strings.Contains(src, ".go:") {
 		return true
+	}
+	if statsMap, ok := obj["stats"].(map[string]any); ok {
+		if _, hasBytes := statsMap["bytes"]; hasBytes {
+			return true
+		}
+		if _, hasTransfers := statsMap["transfers"]; hasTransfers {
+			return true
+		}
+		if _, hasChecks := statsMap["checks"]; hasChecks {
+			return true
+		}
 	}
 	return false
 }
@@ -773,7 +896,7 @@ func RedactJSONL(raw string, transform func(string) string) string {
 			}, now, transform))
 			continue
 		}
-		redacted := transformJSONValue(obj, transform)
+		redacted := TransformJSONValue(obj, transform)
 		encoded, err := marshalCompactJSON(redacted)
 		if err != nil {
 			out = append(out, formatJSONLogEntryWithTransform(JSONLogEntry{
@@ -807,6 +930,64 @@ func IsValidJSONL(raw string) bool {
 	return true
 }
 
+// IsUnifiedJSONL reports whether every non-empty line in raw is a JSON object conforming to
+// the unified log schema (non-empty time, lowercase level, unified source, and msg string).
+func IsUnifiedJSONL(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		obj, ok := decodeJSONObject(trimmed)
+		if !ok {
+			return false
+		}
+		ts, hasTime := stringField(obj, "time")
+		lvl, hasLevel := stringField(obj, "level")
+		src, hasSrc := stringField(obj, "source")
+		_, hasMsg := stringField(obj, "msg")
+		if !hasTime || strings.TrimSpace(ts) == "" || !hasLevel || !isUnifiedLogLevel(lvl) || !hasSrc || !isUnifiedLogSource(src) || !hasMsg {
+			return false
+		}
+	}
+	return true
+}
+
+// DetailLogContainsMessage reports whether any warn or error JSONL entry in detailLog
+// already contains targetMsg in its decoded msg field.
+func DetailLogContainsMessage(detailLog, targetMsg string) bool {
+	target := strings.TrimSpace(targetMsg)
+	if target == "" || strings.TrimSpace(detailLog) == "" {
+		return false
+	}
+	for _, line := range strings.Split(detailLog, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		obj, ok := decodeJSONObject(trimmed)
+		if !ok {
+			continue
+		}
+		lvl, _ := stringField(obj, "level")
+		normLvl := NormalizeLogLevel(lvl)
+		if normLvl != LogLevelError && normLvl != LogLevelWarn {
+			continue
+		}
+		msg, ok := stringField(obj, "msg")
+		if !ok || msg == "" {
+			continue
+		}
+		if msg == target || strings.Contains(msg, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func isJSONObjectLine(trimmed string) bool {
 	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' && json.Valid([]byte(trimmed))
 }
@@ -828,8 +1009,17 @@ func decodeJSONObject(trimmed string) (map[string]any, bool) {
 	return obj, true
 }
 
-func transformJSONValue(v any, transform func(string) string) any {
+// TransformJSONValue recursively transforms strings, map keys, and nested JSON structures
+// while redacting values under sensitive key names to "[REDACTED]".
+func TransformJSONValue(v any, transform func(string) string) any {
+	if transform == nil {
+		transform = RedactSecrets
+	}
 	switch tv := v.(type) {
+	case nil:
+		return nil
+	case json.Number, time.Time:
+		return tv
 	case string:
 		return transform(strings.ToValidUTF8(tv, "\uFFFD"))
 	case []string:
@@ -841,15 +1031,35 @@ func transformJSONValue(v any, transform func(string) string) any {
 	case []any:
 		cp := make([]any, len(tv))
 		for i, item := range tv {
-			cp[i] = transformJSONValue(item, transform)
+			cp[i] = TransformJSONValue(item, transform)
 		}
 		return cp
 	case map[string]any:
 		cp := make(map[string]any, len(tv))
 		for k, val := range tv {
-			cp[k] = transformJSONValue(val, transform)
+			nk := transform(strings.ToValidUTF8(k, "\uFFFD"))
+			if isSensitiveKey(k) {
+				cp[nk] = "[REDACTED]"
+				continue
+			}
+			cp[nk] = TransformJSONValue(val, transform)
 		}
 		return cp
+	case map[string]string:
+		cp := make(map[string]string, len(tv))
+		for k, val := range tv {
+			nk := transform(strings.ToValidUTF8(k, "\uFFFD"))
+			if isSensitiveKey(k) {
+				cp[nk] = "[REDACTED]"
+				continue
+			}
+			cp[nk] = transform(strings.ToValidUTF8(val, "\uFFFD"))
+		}
+		return cp
+	case error:
+		return transform(strings.ToValidUTF8(tv.Error(), "\uFFFD"))
+	case fmt.Stringer:
+		return transform(strings.ToValidUTF8(tv.String(), "\uFFFD"))
 	default:
 		return v
 	}
@@ -882,13 +1092,19 @@ func NewJSONLogHandler(w io.Writer, level slog.Leveler) slog.Handler {
 					}
 				}
 			}
+			if isSensitiveKey(a.Key) {
+				return slog.String(a.Key, "[REDACTED]")
+			}
+			for _, g := range groups {
+				if isSensitiveKey(g) {
+					return slog.String(a.Key, "[REDACTED]")
+				}
+			}
 			switch a.Value.Kind() {
 			case slog.KindString:
 				a.Value = slog.StringValue(RedactSecrets(a.Value.String()))
 			case slog.KindAny:
-				if err, ok := a.Value.Any().(error); ok && err != nil {
-					a.Value = slog.StringValue(RedactSecrets(err.Error()))
-				}
+				a.Value = slog.AnyValue(TransformJSONValue(a.Value.Any(), RedactSecrets))
 			}
 			return a
 		},

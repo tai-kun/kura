@@ -87,33 +87,16 @@ func RedactSecrets(s string) string {
 	return redactSecretLines(out)
 }
 
-// RedactErrorParams returns a shallow-copied parameter map with all string values redacted via RedactSecrets.
+// RedactErrorParams returns a deep-copied parameter map with sensitive keys and values redacted.
 func RedactErrorParams(params map[string]any) map[string]any {
 	if len(params) == 0 {
 		return nil
 	}
-	out := make(map[string]any, len(params))
-	for k, v := range params {
-		out[k] = redactAnyValue(v)
+	out, ok := TransformJSONValue(params, RedactSecrets).(map[string]any)
+	if !ok {
+		return nil
 	}
 	return out
-}
-
-func redactAnyValue(v any) any {
-	switch tv := v.(type) {
-	case string:
-		return RedactSecrets(tv)
-	case []string:
-		cp := make([]string, len(tv))
-		for i, item := range tv {
-			cp[i] = RedactSecrets(item)
-		}
-		return cp
-	case map[string]any:
-		return RedactErrorParams(tv)
-	default:
-		return v
-	}
 }
 
 func redactSecretLines(text string) string {

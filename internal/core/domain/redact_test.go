@@ -71,3 +71,33 @@ func TestRedactErrorParams_RedactsStringsWithoutMutatingInput(t *testing.T) {
 		t.Fatalf("expected non-string value preserved, got %v", redacted["count"])
 	}
 }
+
+func TestRedactErrorParams_HandlesAnySlicesAndSensitiveKeys(t *testing.T) {
+	// Arrange
+	orig := map[string]any{
+		"password": "dummy-password-val-123",
+		"items": []any{
+			"client_secret=testsec2222",
+			map[string]any{"refresh_token": "dummy-refresh-789"},
+		},
+	}
+
+	// Act
+	redacted := RedactErrorParams(orig)
+
+	// Assert
+	if redacted["password"] != "[REDACTED]" {
+		t.Fatalf("expected password key redacted, got %v", redacted["password"])
+	}
+	items, ok := redacted["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("expected []any preserved, got %T %v", redacted["items"], redacted["items"])
+	}
+	if s, _ := items[0].(string); strings.Contains(s, "testsec2222") {
+		t.Fatalf("expected []any string element redacted, got %q", s)
+	}
+	nested, _ := items[1].(map[string]any)
+	if nested["refresh_token"] != "[REDACTED]" {
+		t.Fatalf("expected nested refresh_token redacted, got %v", nested["refresh_token"])
+	}
+}

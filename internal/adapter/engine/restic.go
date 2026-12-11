@@ -30,7 +30,8 @@ const (
 	detailLogHeadBytes = 64 * 1024
 	//declscope:shared // shared output buffer limits across restic and rcloneMirror
 	detailLogTailBytes = 192 * 1024
-	maxDetailLogBytes  = detailLogHeadBytes + detailLogTailBytes
+	//declscope:shared // shared line length limit across restic and rcloneMirror stream readers
+	maxStreamLineBytes = 1024 * 1024
 	//declscope:shared // shared output buffer limits across restic and rcloneMirror
 	maxStdoutBytes        = 64 * 1024 * 1024
 	resticCancelWaitDelay = 10 * time.Second
@@ -105,28 +106,68 @@ func (e *ResticEngine) Backup(
 	if err != nil {
 		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
 	}
-	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
-	cmd.Stderr = stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		return domain.BackupResult{}, classifyResticErrorForRepo(spec.URI, "backup", ctx.Err(), -1, stderrBuf.String(), err)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return domain.BackupResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
 	}
 
-	var res domain.BackupResult
+	if err := cmd.Start(); err != nil {
+		return domain.BackupResult{}, classifyResticErrorForRepo(spec.URI, "backup", ctx.Err(), -1, "", err)
+	}
+
+	var (
+		res   domain.BackupResult
+		logMu sync.Mutex
+	)
 	detailLog := domain.NewJSONLogBuffer(detailLogHeadBytes, detailLogTailBytes)
 	nonJSONStdout := newHeadTailBuffer(8*1024, 24*1024)
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
+	rawStderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		stderrReader := io.TeeReader(stderr, rawStderrBuf)
+		// restic backup --json emits file-read error NDJSON events to stderr rather than stdout.
+		_ = readBoundedLines(stderrReader, func(rawLine []byte) {
+			line := bytes.TrimSpace(rawLine)
+			if len(line) == 0 {
+				return
+			}
+			now := time.Now().UTC()
+			ev, parseErr := parseBackupNDJSONBytes(line)
+			if parseErr == nil && ev.kind == backupEventError {
+				logMu.Lock()
+				res.SkippedCount++
+				detailLog.WriteEntry(domain.JSONLogEntry{
+					Time:   now.Format(time.RFC3339Nano),
+					Level:  domain.LogLevelError,
+					Source: domain.LogSourceRestic,
+					Event:  "file_error",
+					Stream: "stderr",
+					Item:   ev.errorItem,
+					Msg:    ev.errorMsg,
+				})
+				logMu.Unlock()
+				return
+			}
+			normalized := domain.NormalizeJSONLLine(string(line), domain.LogSourceRestic, domain.LogLevelError, "stderr", "", now)
+			logMu.Lock()
+			detailLog.WriteLine(normalized)
+			logMu.Unlock()
+		})
+		_, _ = io.Copy(io.Discard, stderrReader)
+	}()
+
+	readErr := readBoundedLines(stdout, func(rawLine []byte) {
+		line := bytes.TrimSpace(rawLine)
 		if len(line) == 0 {
-			continue
+			return
 		}
 		ev, parseErr := parseBackupNDJSONBytes(line)
 		if parseErr != nil {
 			_, _ = nonJSONStdout.Write(line)
 			_, _ = nonJSONStdout.Write([]byte("\n"))
-			continue
+			return
 		}
 		switch ev.kind {
 		case backupEventStatus:
@@ -141,6 +182,7 @@ func (e *ResticEngine) Backup(
 			res.BytesAdded = ev.summary.BytesAdded
 			res.BytesProcessed = ev.summary.BytesProcessed
 		case backupEventError:
+			logMu.Lock()
 			res.SkippedCount++
 			detailLog.WriteEntry(domain.JSONLogEntry{
 				Level:  domain.LogLevelError,
@@ -150,33 +192,13 @@ func (e *ResticEngine) Backup(
 				Item:   ev.errorItem,
 				Msg:    ev.errorMsg,
 			})
+			logMu.Unlock()
 		}
-	}
-	scanErr := sc.Err()
+	})
+	_, _ = io.Copy(io.Discard, stdout)
+	<-stderrDone
 	waitErr := cmd.Wait()
 
-	if stderrBuf.Len() > 0 {
-		now := time.Now().UTC()
-		// restic backup --json emits file-read error NDJSON events to stderr rather than stdout.
-		forEachTrimmedLine(stderrBuf.Bytes(), func(line []byte) bool {
-			ev, parseErr := parseBackupNDJSONBytes(line)
-			if parseErr == nil && ev.kind == backupEventError {
-				res.SkippedCount++
-				detailLog.WriteEntry(domain.JSONLogEntry{
-					Time:   now.Format(time.RFC3339Nano),
-					Level:  domain.LogLevelError,
-					Source: domain.LogSourceRestic,
-					Event:  "file_error",
-					Stream: "stderr",
-					Item:   ev.errorItem,
-					Msg:    ev.errorMsg,
-				})
-				return true
-			}
-			detailLog.WriteLine(domain.NormalizeJSONLLine(string(line), domain.LogSourceRestic, domain.LogLevelError, "stderr", "", now))
-			return true
-		})
-	}
 	res.DetailLog = detailLog.String()
 
 	if waitErr != nil {
@@ -188,14 +210,14 @@ func (e *ResticEngine) Backup(
 			}
 			return res, nil
 		}
-		errOutput := stderrBuf.String()
+		errOutput := rawStderrBuf.String()
 		if strings.TrimSpace(errOutput) == "" && nonJSONStdout.Len() > 0 {
 			errOutput = nonJSONStdout.String()
 		}
 		return res, classifyResticErrorForRepo(spec.URI, "backup", ctx.Err(), exitCode, errOutput, waitErr)
 	}
-	if scanErr != nil {
-		return res, domain.WrapCodedError(domain.ErrCodeEngineFailed, scanErr, map[string]any{"detail": scanErr.Error()})
+	if readErr != nil {
+		return res, domain.WrapCodedError(domain.ErrCodeEngineFailed, readErr, map[string]any{"detail": readErr.Error()})
 	}
 	return res, nil
 }
@@ -298,33 +320,80 @@ func (e *ResticEngine) Check(
 		}
 		subArgs = append(subArgs, "--read-data-subset="+subset.String())
 	}
-	stdout, stderr, runErr := e.runSubcommand(ctx, spec, req.PasswordCmd, subArgs...)
-	now := time.Now().UTC()
+	args, err := e.commandArgs(spec, req.PasswordCmd, subArgs...)
+	if err != nil {
+		return domain.CheckResult{}, err
+	}
+	cmd := exec.CommandContext(ctx, e.binaryPath, args...) //nolint:gosec // validated restic binary with -- separators and sanitized env
+	configureResticCancel(cmd)
+	cmd.Env = buildResticEnv(spec)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return domain.CheckResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return domain.CheckResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": domain.RedactSecrets(err.Error())})
+	}
+	if err := cmd.Start(); err != nil {
+		return domain.CheckResult{}, classifyResticErrorForRepo(spec.URI, "check", ctx.Err(), -1, "", err)
+	}
+
+	var logMu sync.Mutex
 	detailLog := domain.NewJSONLogBuffer(detailLogHeadBytes, detailLogTailBytes)
-	forEachTrimmedLine(stdout, func(line []byte) bool {
+	rawStderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		stderrReader := io.TeeReader(stderr, rawStderrBuf)
+		_ = readBoundedLines(stderrReader, func(rawLine []byte) {
+			line := bytes.TrimSpace(rawLine)
+			if len(line) == 0 {
+				return
+			}
+			logMu.Lock()
+			detailLog.WriteEntry(domain.JSONLogEntry{
+				Time:   time.Now().UTC().Format(time.RFC3339Nano),
+				Level:  domain.LogLevelError,
+				Source: domain.LogSourceRestic,
+				Event:  "check",
+				Stream: "stderr",
+				Msg:    string(line),
+			})
+			logMu.Unlock()
+		})
+		_, _ = io.Copy(io.Discard, stderrReader)
+	}()
+
+	readErr := readBoundedLines(stdout, func(rawLine []byte) {
+		line := bytes.TrimSpace(rawLine)
+		if len(line) == 0 {
+			return
+		}
+		logMu.Lock()
 		detailLog.WriteEntry(domain.JSONLogEntry{
-			Time:   now.Format(time.RFC3339Nano),
+			Time:   time.Now().UTC().Format(time.RFC3339Nano),
 			Level:  domain.LogLevelInfo,
 			Source: domain.LogSourceRestic,
 			Event:  "check",
 			Stream: "stdout",
 			Msg:    string(line),
 		})
-		return true
+		logMu.Unlock()
 	})
-	forEachTrimmedLine([]byte(stderr), func(line []byte) bool {
-		detailLog.WriteEntry(domain.JSONLogEntry{
-			Time:   now.Format(time.RFC3339Nano),
-			Level:  domain.LogLevelError,
-			Source: domain.LogSourceRestic,
-			Event:  "check",
-			Stream: "stderr",
-			Msg:    string(line),
-		})
-		return true
-	})
-	detail := domain.TruncateJSONL(detailLog.String(), maxDetailLogBytes)
-	return domain.CheckResult{Passed: runErr == nil, Subset: req.ReadDataSubset, DetailLog: detail}, runErr
+	_, _ = io.Copy(io.Discard, stdout)
+	<-stderrDone
+	waitErr := cmd.Wait()
+
+	var runErr error
+	if waitErr != nil {
+		runErr = classifyResticErrorForRepo(spec.URI, "check", ctx.Err(), extractExitCode(waitErr), rawStderrBuf.String(), waitErr)
+	} else if readErr != nil {
+		runErr = domain.WrapCodedError(domain.ErrCodeEngineFailed, readErr, map[string]any{"detail": readErr.Error()})
+	}
+	return domain.CheckResult{Passed: runErr == nil, Subset: req.ReadDataSubset, DetailLog: detailLog.String()}, runErr
 }
 
 // ListLocks returns all lock objects currently present in the repository without acquiring a lock.
@@ -696,6 +765,44 @@ func (e *ResticEngine) run(ctx context.Context, spec port.RepoSpec, subcmd strin
 		return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), classifyResticErrorForRepo(spec.URI, subcmd, ctx.Err(), extractExitCode(err), stderrBuf.String(), err)
 	}
 	return stdoutBuf.Bytes(), stderrBuf.String(), stdoutBuf.Truncated(), nil
+}
+
+//declscope:shared // shared bounded line reader across restic and rcloneMirror
+func readBoundedLines(r io.Reader, fn func(line []byte)) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var accum []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if len(chunk) > 0 && len(accum) < maxStreamLineBytes {
+				take := min(len(chunk), maxStreamLineBytes-len(accum))
+				accum = append(accum, chunk[:take]...)
+			}
+			continue
+		}
+		var line []byte
+		if len(accum) > 0 {
+			if len(chunk) > 0 && len(accum) < maxStreamLineBytes {
+				take := min(len(chunk), maxStreamLineBytes-len(accum))
+				accum = append(accum, chunk[:take]...)
+			}
+			line = accum
+		} else if len(chunk) > maxStreamLineBytes {
+			line = chunk[:maxStreamLineBytes]
+		} else {
+			line = chunk
+		}
+		if len(line) > 0 {
+			fn(line)
+		}
+		accum = accum[:0]
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 type limitedBuffer struct {

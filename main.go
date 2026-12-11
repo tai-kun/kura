@@ -93,6 +93,8 @@ func run(args []string) int {
 		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // app-managed JSONL log in 0700 state dir
 			defer func() { _ = lf.Close() }()
 			slog.SetDefault(slog.New(domain.NewJSONLogHandler(lf, slog.LevelInfo)))
+		} else {
+			slog.SetDefault(slog.New(slog.DiscardHandler))
 		}
 	}
 

@@ -1246,7 +1246,7 @@ func TestExportDiagnosticZIP_ValidJSONAndJSONLWithSecrets(t *testing.T) {
 	}
 	logContent := strings.Join([]string{
 		`{"time":"2026-12-10T00:00:00Z","level":"error","source":"kura","msg":"auth failed token=secretTokenXYZ client_secret=secretClientABC"}`,
-		`plain legacy line with password=plainSecret123`,
+		`plain legacy line with password=testpass1111`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(logsDir, "kura.jsonl"), []byte(logContent), 0o600); err != nil {
 		t.Fatalf("write kura.jsonl: %v", err)
@@ -1327,7 +1327,7 @@ func TestExportDiagnosticZIP_ValidJSONAndJSONLWithSecrets(t *testing.T) {
 	if !domain.IsValidJSONL(kuraLog) {
 		t.Fatalf("logs/kura.jsonl is not valid JSONL:\n%s", kuraLog)
 	}
-	for _, leaked := range []string{"secretTokenXYZ", "secretClientABC", "plainSecret123"} {
+	for _, leaked := range []string{"secretTokenXYZ", "secretClientABC", "testpass1111"} {
 		if strings.Contains(kuraLog, leaked) {
 			t.Fatalf("expected %q redacted in logs/kura.jsonl", leaked)
 		}

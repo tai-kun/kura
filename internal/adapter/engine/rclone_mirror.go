@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -272,24 +271,19 @@ func (m *RcloneMirror) runRclone(
 	scanDone := make(chan struct{})
 	go func() {
 		defer close(scanDone)
-		reader := bufio.NewReaderSize(io.TeeReader(stderrPipe, rawStderrBuf), 64*1024)
-		for {
-			line, readErr := reader.ReadBytes('\n')
-			if len(line) > 0 {
-				statsMu.Lock()
-				progress, hasProgress := tracker.consumeLine(line)
-				statsMu.Unlock()
-				if normalized := domain.NormalizeJSONLLine(string(line), domain.LogSourceRclone, domain.LogLevelInfo, "stderr", op, time.Now().UTC()); normalized != "" {
-					detailBuf.WriteLine(normalized)
-				}
-				if hasProgress && onProgress != nil {
-					onProgress(progress)
-				}
+		stderrReader := io.TeeReader(stderrPipe, rawStderrBuf)
+		_ = readBoundedLines(stderrReader, func(line []byte) {
+			statsMu.Lock()
+			progress, hasProgress := tracker.consumeLine(line)
+			statsMu.Unlock()
+			if normalized := domain.NormalizeJSONLLine(string(line), domain.LogSourceRclone, domain.LogLevelInfo, "stderr", op, time.Now().UTC()); normalized != "" {
+				detailBuf.WriteLine(normalized)
 			}
-			if readErr != nil {
-				break
+			if hasProgress && onProgress != nil {
+				onProgress(progress)
 			}
-		}
+		})
+		_, _ = io.Copy(io.Discard, stderrReader)
 	}()
 
 	<-scanDone
