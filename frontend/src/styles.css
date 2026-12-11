@@ -2115,7 +2115,7 @@ th {
   --log-col-time: 92px;
   --log-col-level: 66px;
   --log-col-source: 88px;
-  --log-col-actions: 54px;
+  --log-col-actions: 44px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2175,13 +2175,14 @@ th {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   gap: 8px;
 }
 .history-detail-log-viewport {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 140px;
+  min-height: 100px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-alt);
@@ -2190,6 +2191,10 @@ th {
 .history-detail-log-table-list,
 .history-detail-log-raw-list {
   background: var(--surface-alt);
+}
+.history-detail-log-raw-list {
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 .history-detail-log-header {
   display: grid;
@@ -2201,6 +2206,7 @@ th {
   height: 28px;
   padding: 0 8px;
   background: var(--surface);
+  border-left: 2px solid transparent;
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 11px;
@@ -2259,7 +2265,7 @@ th {
 }
 .history-detail-log-cell-time {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 .history-detail-log-cell-level {
@@ -2270,6 +2276,20 @@ th {
   padding: 1px 6px;
   font-size: 10px;
   line-height: 1.4;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.history-detail-log-badge.err {
+  background: color-mix(in srgb, var(--err) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+}
+.history-detail-log-badge.warn {
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.history-detail-log-badge.running {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .history-detail-log-cell-source {
   font-size: 11px;
@@ -2322,30 +2342,44 @@ th {
   background: var(--surface);
   border-color: var(--border);
 }
-.history-detail-log-expand-btn svg {
+.history-detail-log-expand-icon {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.history-detail-log-expand-icon svg {
   transition: transform 140ms var(--ease-out);
 }
-.history-detail-log-expand-btn[aria-expanded="true"] svg {
+.history-detail-log-row-main[aria-expanded="true"] .history-detail-log-expand-icon svg {
   transform: rotate(180deg);
 }
 .history-detail-log-inspector {
-  flex-shrink: 0;
+  flex-shrink: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 0 12px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
-  max-height: 220px;
+  min-height: 80px;
+  max-height: min(220px, 45%);
   overflow-y: auto;
 }
 .history-detail-log-inspector-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 10px;
+  padding: 10px 0 4px;
 }
 .history-detail-log-inspector-meta,
 .history-detail-log-inspector-actions {
@@ -2400,6 +2434,7 @@ th {
 .history-detail-log-inspector-fields dd {
   margin: 0;
   color: var(--text-secondary);
+  white-space: pre-wrap;
   word-break: break-word;
 }
 .history-detail-log-raw-item {
@@ -2418,7 +2453,7 @@ th {
 }
 .history-detail-log-gutter {
   flex-shrink: 0;
-  width: 48px;
+  width: var(--log-gutter-width, 48px);
   padding: 0 8px;
   text-align: right;
   color: var(--text-muted);
@@ -3258,6 +3293,12 @@ th {
   .history-grid > :nth-child(6) {
     display: none;
   }
+  .history-detail-log {
+    --log-col-time: 74px;
+    --log-col-level: 58px;
+    --log-col-source: 60px;
+    --log-col-actions: 38px;
+  }
 }
 
 /* === Toast Region (@ui-sdk/solid/toast) === */
@@ -3774,6 +3815,8 @@ th {
 .top-nav-tab-link:focus-visible,
 .diag-subtabs-list [data-slot="tabs-tab"]:focus-visible,
 .history-detail-log-tabs [data-slot="tabs-tab"]:focus-visible,
+.history-detail-log-table-list:focus-visible,
+.history-detail-log-raw-list:focus-visible,
 .history-detail-log-row-main:focus-visible,
 .history-detail-log-icon-btn:focus-visible,
 .snapshot-row:focus-visible,

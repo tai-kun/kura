@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, children, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 interface VirtualListProps<T> {
   items: ReadonlyArray<T>;
@@ -32,6 +32,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   let rafId: number | null = null;
   let pendingTop = 0;
 
+  const resolvedStickyHeader = children(() => props.stickyHeader);
+
   onCleanup(() => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
@@ -42,6 +44,10 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   createEffect(
     () => props.resetScrollKey,
     () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       if (containerNode) {
         containerNode.scrollTop = 0;
         containerNode.scrollLeft = 0;
@@ -61,7 +67,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   });
 
   const headerHeight = createMemo(() => {
-    if (!props.stickyHeader) {
+    if (!resolvedStickyHeader()) {
       return 0;
     }
     const measured = measuredHeaderHeight();
@@ -201,7 +207,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           "overflow-y": "auto",
           "scrollbar-gutter": "stable",
           position: "relative",
-          contain: props.stickyHeader ? "layout style" : "strict",
+          contain: resolvedStickyHeader() ? "layout style" : "strict",
         };
     if (props.horizontalScroll) {
       base["overflow-x"] = "auto";
@@ -247,13 +253,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       onScroll={handleScroll}
       style={containerStyle()}
     >
-      <Show when={props.stickyHeader}>
+      <Show when={resolvedStickyHeader()}>
         <div
           ref={setHeaderEl}
           class="virtual-list-sticky-header"
           style={{ position: "sticky", top: 0, "z-index": 2 }}
         >
-          {props.stickyHeader}
+          {resolvedStickyHeader()}
         </div>
       </Show>
       <Show when={!(props.items.length === 0 && props.emptyState)} fallback={props.emptyState}>

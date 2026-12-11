@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { extractErrorSummaryDetail, formatLogTime, parseDetailLog } from "./detailLog";
+import {
+  extractErrorSummaryDetail,
+  formatFieldValue,
+  formatLogTime,
+  parseDetailLog,
+} from "./detailLog";
 
 describe("parseDetailLog", () => {
   it("parses unified JSONL entries with standard fields, attrs expansion, and unknown keys", () => {
@@ -55,7 +60,7 @@ describe("parseDetailLog", () => {
     expect(second.extraFields).toEqual([["error_code", "error.engine.failed"]]);
   });
 
-  it("normalizes rclone and restic JSON variants and level aliases", () => {
+  it("normalizes rclone, restic, and syslog JSON variants and level aliases", () => {
     // Arrange
     const raw = [
       JSON.stringify({
@@ -92,13 +97,17 @@ describe("parseDetailLog", () => {
         during: "archival",
         item: "/secret",
       }),
+      JSON.stringify({ level: "crit", msg: "crit alias" }),
+      JSON.stringify({ level: "alert", msg: "alert alias" }),
+      JSON.stringify({ level: "emerg", msg: "emerg alias" }),
+      JSON.stringify({ level: "emergency", msg: "emergency alias" }),
     ].join("\n");
 
     // Act
     const { entries } = parseDetailLog(raw);
 
     // Assert
-    expect(entries).toHaveLength(6);
+    expect(entries).toHaveLength(10);
     expect(entries[0]).toMatchObject({
       time: "2026-12-10T04:00:00Z",
       level: "warn",
@@ -123,6 +132,42 @@ describe("parseDetailLog", () => {
       source: "error",
       msg: '{"message":"cannot read file"}',
     });
+    expect(entries[6].level).toBe("error");
+    expect(entries[7].level).toBe("error");
+    expect(entries[8].level).toBe("error");
+    expect(entries[9].level).toBe("error");
+  });
+
+  it("prefixes attrs keys when they collide with top-level keys", () => {
+    // Arrange
+    const raw = JSON.stringify({
+      level: "info",
+      msg: "collision test",
+      custom: "top-value",
+      attrs: { custom: "nested-value", unique: "ok" },
+    });
+
+    // Act
+    const { entries } = parseDetailLog(raw);
+
+    // Assert
+    expect(entries[0].extraFields).toEqual([
+      ["attrs.custom", "nested-value"],
+      ["unique", "ok"],
+      ["custom", "top-value"],
+    ]);
+  });
+
+  it("counts non-ASCII characters as double width in maxLineLength", () => {
+    // Arrange
+    const ascii = "abcde";
+    const cjk = "日本語";
+
+    // Act
+    const result = parseDetailLog(`${ascii}\n${cjk}`);
+
+    // Assert
+    expect(result.maxLineLength).toBe(6);
   });
 
   it("falls back gracefully to plain entries for malformed JSON, non-objects, and plain text", () => {
@@ -155,6 +200,22 @@ describe("parseDetailLog", () => {
   });
 });
 
+describe("formatFieldValue", () => {
+  it("returns [unserializable] without throwing for unserializable objects with broken toString", () => {
+    // Arrange
+    interface CircularWithBrokenToString {
+      toString: string;
+      self?: CircularWithBrokenToString;
+    }
+    const circular: CircularWithBrokenToString = { toString: "x" };
+    circular.self = circular;
+
+    // Act & Assert
+    expect(formatFieldValue(circular)).toBe("[unserializable]");
+    expect(formatFieldValue({ toString: "x" })).toBe('{"toString":"x"}');
+  });
+});
+
 describe("formatLogTime", () => {
   it("formats timestamps into HH:mm:ss and includes milliseconds when non-zero", () => {
     // Act
@@ -176,10 +237,11 @@ describe("formatLogTime", () => {
 });
 
 describe("extractErrorSummaryDetail", () => {
-  it("prefers the first error-level JSONL entry msg over earlier info lines", () => {
+  it("prefers the first error-level JSONL entry msg over earlier info and warn lines", () => {
     // Arrange
     const raw = [
       JSON.stringify({ time: "2026-12-10T03:00:00Z", level: "info", msg: "starting backup" }),
+      JSON.stringify({ time: "2026-12-10T03:00:00Z", level: "warn", msg: "retrying chunk" }),
       JSON.stringify({ time: "2026-12-10T03:00:01Z", level: "error", msg: "disk full on /mnt" }),
       JSON.stringify({ time: "2026-12-10T03:00:02Z", level: "error", msg: "second error" }),
     ].join("\n");
@@ -188,16 +250,29 @@ describe("extractErrorSummaryDetail", () => {
     expect(extractErrorSummaryDetail(raw)).toBe("disk full on /mnt");
   });
 
-  it("falls back to the first JSONL entry msg when no error line exists", () => {
+  it("prefers the first warn-level JSONL entry msg over earlier info lines when no error exists", () => {
     // Arrange
-    const raw = JSON.stringify({
-      time: "2026-12-10T03:00:00Z",
-      level: "warn",
-      msg: "partial warning",
-    });
+    const raw = [
+      JSON.stringify({ time: "2026-12-10T03:00:00Z", level: "info", msg: "starting backup" }),
+      JSON.stringify({ time: "2026-12-10T03:00:01Z", level: "warn", msg: "partial warning" }),
+      JSON.stringify({ time: "2026-12-10T03:00:02Z", level: "warn", msg: "second warning" }),
+    ].join("\n");
 
     // Act & Assert
     expect(extractErrorSummaryDetail(raw)).toBe("partial warning");
+  });
+
+  it("truncates overly long extracted messages to 500 characters", () => {
+    // Arrange
+    const longMsg = "x".repeat(800);
+    const raw = JSON.stringify({ level: "error", msg: longMsg });
+
+    // Act
+    const result = extractErrorSummaryDetail(raw);
+
+    // Assert
+    expect(result.length).toBe(500);
+    expect(result.endsWith("…")).toBe(true);
   });
 
   it("returns the first non-empty line for plain-text logs and empty string for blank logs", () => {

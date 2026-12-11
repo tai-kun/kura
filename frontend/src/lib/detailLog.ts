@@ -22,6 +22,7 @@ const LEVEL_KEYS = ["level", "lvl", "severity"] as const;
 const SOURCE_KEYS = ["source", "component", "logger", "engine"] as const;
 const MSG_KEYS = ["msg", "message", "error"] as const;
 const PRIORITY_EXTRA_KEYS = ["event", "stream", "error_code", "item"] as const;
+const MAX_ERROR_SUMMARY_LENGTH = 500;
 
 const TIME_HMS_FORMATTER = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
@@ -48,7 +49,23 @@ function isPlainRecord(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function formatFieldValue(value: unknown): string {
+function estimateDisplayWidth(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    width += text.charCodeAt(i) > 0x7f ? 2 : 1;
+  }
+  return width;
+}
+
+function truncateSummary(text: string): string {
+  if (text.length <= MAX_ERROR_SUMMARY_LENGTH) {
+    return text;
+  }
+  return `${text.slice(0, MAX_ERROR_SUMMARY_LENGTH - 1)}…`;
+}
+
+/** Formats an arbitrary log field value safely into a display string. */
+export function formatFieldValue(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
@@ -59,16 +76,16 @@ function formatFieldValue(value: unknown): string {
     return "null";
   }
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value) ?? "[unserializable]";
   } catch {
-    return String(value);
+    return "[unserializable]";
   }
 }
 
 function pickStringField(
   obj: JsonObject,
   keys: ReadonlyArray<string>,
-  consumed: Set<string>,
+  consumed?: Set<string>,
 ): string | undefined {
   for (const key of keys) {
     if (!Object.hasOwn(obj, key)) {
@@ -81,17 +98,17 @@ function pickStringField(
     if (typeof value === "string") {
       const trimmed = value.trim();
       if (trimmed.length > 0) {
-        consumed.add(key);
+        consumed?.add(key);
         return value;
       }
       continue;
     }
     if (typeof value === "number" || typeof value === "boolean") {
-      consumed.add(key);
+      consumed?.add(key);
       return String(value);
     }
     if (isPlainRecord(value) || Array.isArray(value)) {
-      consumed.add(key);
+      consumed?.add(key);
       return formatFieldValue(value);
     }
   }
@@ -117,7 +134,11 @@ function normalizeLevel(rawLevel: string | undefined, messageType: unknown): Log
       case "error":
       case "err":
       case "fatal":
+      case "crit":
       case "critical":
+      case "alert":
+      case "emerg":
+      case "emergency":
       case "panic": {
         return "error";
       }
@@ -218,7 +239,8 @@ function parseJsonLine(raw: string, index: number): ParsedLogEntry {
     const attrs = parsed.attrs;
     if (isPlainRecord(attrs)) {
       for (const [k, v] of Object.entries(attrs)) {
-        const displayKey = addedExtraKeys.has(k) ? `attrs.${k}` : k;
+        const collidesWithTopLevel = Object.hasOwn(parsed, k) && !consumed.has(k);
+        const displayKey = addedExtraKeys.has(k) || collidesWithTopLevel ? `attrs.${k}` : k;
         pushExtra(displayKey, v);
       }
     } else if (attrs !== undefined && attrs !== null) {
@@ -258,8 +280,9 @@ export function parseDetailLog(raw: string): ParsedDetailLog {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
-    if (line.length > maxLineLength) {
-      maxLineLength = line.length;
+    const lineWidth = estimateDisplayWidth(line);
+    if (lineWidth > maxLineLength) {
+      maxLineLength = lineWidth;
     }
     entries.push(parseJsonLine(line, i));
   }
@@ -291,24 +314,58 @@ export function extractErrorSummaryDetail(detailLog?: string): string {
   if (!detailLog) {
     return "";
   }
-  const { entries } = parseDetailLog(detailLog);
-  let firstFallback = "";
 
-  for (const entry of entries) {
-    const trimmedRaw = entry.raw.trim();
-    if (trimmedRaw.length === 0) {
+  let firstWarn = "";
+  let firstFallback = "";
+  let pos = 0;
+  const len = detailLog.length;
+
+  while (pos < len) {
+    const nl = detailLog.indexOf("\n", pos);
+    const end = nl === -1 ? len : nl;
+    const line = detailLog.slice(pos, end);
+    pos = nl === -1 ? len : nl + 1;
+
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
       continue;
     }
-    if (entry.isJson && entry.level === "error") {
-      const msg = entry.msg.trim();
-      if (msg.length > 0) {
-        return msg;
+
+    if (trimmed.startsWith("{")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = undefined;
+      }
+      if (isPlainRecord(parsed)) {
+        const rawLevel = pickStringField(parsed, LEVEL_KEYS);
+        const level = normalizeLevel(rawLevel, parsed.message_type);
+        const rawMsg = pickStringField(parsed, MSG_KEYS);
+        const msg =
+          rawMsg?.trim() ||
+          (typeof parsed.event === "string" && parsed.event.trim().length > 0
+            ? parsed.event.trim()
+            : trimmed);
+
+        if (level === "error" && msg.length > 0) {
+          return truncateSummary(msg);
+        }
+        if (level === "warn" && firstWarn.length === 0 && msg.length > 0) {
+          firstWarn = msg;
+        }
+        if (firstFallback.length === 0) {
+          firstFallback = msg.length > 0 ? msg : trimmed;
+        }
+        continue;
       }
     }
+
     if (firstFallback.length === 0) {
-      firstFallback = entry.isJson ? entry.msg.trim() || trimmedRaw : trimmedRaw;
+      firstFallback = trimmed;
     }
   }
 
-  return firstFallback;
+  const selected = firstWarn || firstFallback;
+  return selected ? truncateSummary(selected) : "";
 }

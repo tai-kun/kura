@@ -612,7 +612,7 @@
   "diagnostics.detail.log_copy_line": "复制该行",
   "diagnostics.detail.log_inspect_line": "展开行详情",
   "diagnostics.detail.log_collapse_line": "收起行详情",
-  "diagnostics.detail.log_inspector_title": "日志第 #{line} 行详情",
+  "diagnostics.detail.log_inspector_title": "日志第 {line} 行详情",
   "diagnostics.detail.log_inspector_fields": "附加字段",
   "diagnostics.detail.log_level_debug": "DEBUG",
   "diagnostics.detail.log_level_info": "INFO",

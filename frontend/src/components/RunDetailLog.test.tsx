@@ -69,7 +69,7 @@ describe("RunDetailLog", () => {
     expect(screen.getByRole("list", { name: "詳細ログ一覧" })).toBeTruthy();
   });
 
-  it("opens and closes the pinned row inspector, resets selection on runId change, and copies full or single-line raw text", async () => {
+  it("opens and closes the pinned row inspector with aria-controls and Escape, limits each row to 2 buttons, and resets copy/selection state on runId change", async () => {
     // Arrange
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -79,34 +79,57 @@ describe("RunDetailLog", () => {
     const [runId, setRunId] = createSignal("run-1");
     render(() => <RunDetailLog runId={runId()} detail={SAMPLE_JSONL} lang="ja" />);
 
+    const firstRowItem = screen.getAllByRole("listitem")[0];
+    expect(firstRowItem.querySelectorAll("button")).toHaveLength(2);
+    const firstRowToggle = firstRowItem.querySelector("button.history-detail-log-row-main");
+    expect(firstRowToggle?.getAttribute("aria-controls")).toBeNull();
+
     // Act (open inspector by clicking row)
     fireEvent.click(screen.getByText("backup started"));
 
     // Assert
     const inspector = screen.getByTestId("detail-log-inspector");
+    expect(inspector.getAttribute("id")).toBe("detail-log-inspector-run-1");
     expect(inspector.getAttribute("role")).toBe("region");
     expect(inspector.getAttribute("aria-label")).toBe("ログ行 #1 の詳細");
+    expect(firstRowToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(firstRowToggle?.getAttribute("aria-controls")).toBe("detail-log-inspector-run-1");
     expect(inspector.textContent).toContain("2026-12-10T03:04:05.120Z");
     expect(inspector.textContent).toContain("run.start");
     expect(inspector.textContent).toContain("files");
     expect(inspector.textContent).toContain("10");
 
-    // Act (copy full log)
+    // Act (copy full log and verify dynamic accessible name + live status)
     fireEvent.click(screen.getByRole("button", { name: "詳細ログをコピー" }));
     expect(writeText).toHaveBeenCalledWith(SAMPLE_JSONL);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "コピー済み" })).toBeTruthy();
+    expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("コピーしました");
 
     // Act (copy selected line from inspector)
-    const copyLineBtns = screen.getAllByRole("button", { name: "行をコピー" });
-    const inspectorCopyBtn = copyLineBtns.at(-1);
-    if (inspectorCopyBtn) {
-      fireEvent.click(inspectorCopyBtn);
-    }
+    const inspectorCopyBtn = screen.getByRole("button", { name: "行をコピー" });
+    fireEvent.click(inspectorCopyBtn);
     expect(writeText).toHaveBeenLastCalledWith(SAMPLE_JSONL.split("\n")[0]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "コピー済み (#1)" })).toBeTruthy();
 
-    // Act (change runId resets selected row)
+    // Act (change runId resets selected row and copiedAll state)
     await act(() => {
       setRunId("run-2");
     });
+    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
+    expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("");
+
+    // Act (re-open and close via Escape key)
+    fireEvent.click(screen.getByText("retrying chunk"));
+    const secondInspector = screen.getByTestId("detail-log-inspector");
+    expect(secondInspector.getAttribute("id")).toBe("detail-log-inspector-run-2");
+    fireEvent.keyDown(secondInspector, { key: "Escape" });
     expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
 
     // Act (re-open and close via close button)
@@ -116,7 +139,38 @@ describe("RunDetailLog", () => {
     expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
   });
 
-  it("virtualizes 10,000 log lines so DOM listitem count stays under 50 in both views", () => {
+  it("ignores stale clipboard promise resolution after runId switches", async () => {
+    // Arrange
+    let resolveCopy!: () => void;
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCopy = resolve;
+        }),
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const [runId, setRunId] = createSignal("run-a");
+    render(() => <RunDetailLog runId={runId()} detail={SAMPLE_JSONL} lang="ja" />);
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "詳細ログをコピー" }));
+    await act(() => {
+      setRunId("run-b");
+    });
+    resolveCopy();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Assert
+    expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
+    expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("");
+  });
+
+  it("virtualizes 10,000 log lines with formatted line count and 5-digit dynamic gutter width", () => {
     // Arrange
     const lines: Array<string> = [];
     for (let i = 0; i < 10_000; i += 1) {
@@ -135,7 +189,7 @@ describe("RunDetailLog", () => {
     render(() => <RunDetailLog runId="run-large" detail={largeLog} lang="en" />);
 
     // Assert (table tab)
-    expect(screen.getByTestId("detail-log-count").textContent).toBe("10000 lines");
+    expect(screen.getByTestId("detail-log-count").textContent).toBe("10,000 lines");
     const tableItems = screen.getAllByRole("listitem");
     expect(tableItems.length).toBeGreaterThan(0);
     expect(tableItems.length).toBeLessThan(50);
@@ -143,10 +197,35 @@ describe("RunDetailLog", () => {
     // Act (switch to raw tab)
     fireEvent.click(screen.getByRole("tab", { name: "Raw JSONL" }));
 
-    // Assert (raw tab)
+    // Assert (raw tab & 5-digit gutter width)
+    const rawViewport = screen.getByTestId("detail-log-raw-viewport");
+    expect(rawViewport.style.getPropertyValue("--log-gutter-width")).toBe("calc(5ch + 18px)");
     const rawItems = screen.getAllByRole("listitem");
     expect(rawItems.length).toBeGreaterThan(0);
     expect(rawItems.length).toBeLessThan(50);
+  });
+
+  it("renders Chinese inspector aria-labels without duplicate ordinal prefix", () => {
+    // Arrange & Act (zh-CN)
+    const { unmount } = render(() => (
+      <RunDetailLog runId="run-cn" detail={SAMPLE_JSONL} lang="zh-CN" />
+    ));
+    fireEvent.click(screen.getByText("backup started"));
+
+    // Assert (zh-CN)
+    expect(screen.getByTestId("detail-log-inspector").getAttribute("aria-label")).toBe(
+      "日志第 1 行详情",
+    );
+    unmount();
+
+    // Arrange & Act (zh-TW)
+    render(() => <RunDetailLog runId="run-tw" detail={SAMPLE_JSONL} lang="zh-TW" />);
+    fireEvent.click(screen.getByText("backup started"));
+
+    // Assert (zh-TW)
+    expect(screen.getByTestId("detail-log-inspector").getAttribute("aria-label")).toBe(
+      "紀錄第 1 行詳細資訊",
+    );
   });
 
   it("renders malformed JSON and plain-text lines with PLAIN badge fallback", () => {

@@ -612,7 +612,7 @@
   "diagnostics.detail.log_copy_line": "複製該行",
   "diagnostics.detail.log_inspect_line": "展開行詳細資訊",
   "diagnostics.detail.log_collapse_line": "收合行詳細資訊",
-  "diagnostics.detail.log_inspector_title": "紀錄第 #{line} 行詳細資訊",
+  "diagnostics.detail.log_inspector_title": "紀錄第 {line} 行詳細資訊",
   "diagnostics.detail.log_inspector_fields": "附加欄位",
   "diagnostics.detail.log_level_debug": "DEBUG",
   "diagnostics.detail.log_level_info": "INFO",

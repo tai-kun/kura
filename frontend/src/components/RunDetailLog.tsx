@@ -35,20 +35,49 @@ function levelBadgeClass(level: LogLevel): string {
   }
 }
 
+function writeToClipboard(text: string, onSuccess: () => void): void {
+  let clipboard: Clipboard | undefined;
+  try {
+    clipboard = navigator.clipboard;
+  } catch {
+    return;
+  }
+  if (!clipboard?.writeText) {
+    return;
+  }
+  try {
+    void clipboard
+      .writeText(text)
+      .then(() => {
+        onSuccess();
+      })
+      .catch(() => undefined);
+  } catch {
+    return;
+  }
+}
+
 /** Tabbed and virtualized viewer for run detail logs (structured table + raw JSONL). */
 export function RunDetailLog(props: RunDetailLogProps) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
 
+  const numberFormatter = createMemo(() => new Intl.NumberFormat(props.lang));
+  const formatCount = (value: number) => numberFormatter().format(value);
+
   const parsed = createMemo(() => parseDetailLog(props.detail));
   const [selectedIndex, setSelectedIndex] = createSignal<number | null>(null);
   const [copiedAll, setCopiedAll] = createSignal(false);
   const [copiedLineIndex, setCopiedLineIndex] = createSignal<number | null>(null);
+  const [copyAnnouncement, setCopyAnnouncement] = createSignal("");
 
   let copyAllTimer: number | null = null;
   let copyLineTimer: number | null = null;
+  let copyAllGen = 0;
+  let copyLineGen = 0;
+  let disposed = false;
 
-  onCleanup(() => {
+  const clearCopyTimers = () => {
     if (copyAllTimer !== null) {
       window.clearTimeout(copyAllTimer);
       copyAllTimer = null;
@@ -57,15 +86,29 @@ export function RunDetailLog(props: RunDetailLogProps) {
       window.clearTimeout(copyLineTimer);
       copyLineTimer = null;
     }
+  };
+
+  onCleanup(() => {
+    disposed = true;
+    copyAllGen += 1;
+    copyLineGen += 1;
+    clearCopyTimers();
   });
 
   createEffect(
     () => props.runId,
     () => {
+      copyAllGen += 1;
+      copyLineGen += 1;
+      clearCopyTimers();
       setSelectedIndex(null);
+      setCopiedAll(false);
       setCopiedLineIndex(null);
+      setCopyAnnouncement("");
     },
   );
+
+  const inspectorId = createMemo(() => `detail-log-inspector-${props.runId}`);
 
   const selectedEntry = createMemo<ParsedLogEntry | null>(() => {
     const idx = selectedIndex();
@@ -75,54 +118,73 @@ export function RunDetailLog(props: RunDetailLogProps) {
     return parsed().entries[idx] ?? null;
   });
 
-  const rawContentMinWidth = createMemo(() => `${Math.max(40, parsed().maxLineLength + 10)}ch`);
+  const gutterDigits = createMemo(() => Math.max(4, String(parsed().entries.length).length));
+  const rawContentMinWidth = createMemo(
+    () => `${Math.min(400, Math.max(40, parsed().maxLineLength + 10))}ch`,
+  );
 
   const levelLabel = (level: LogLevel): string => t(`diagnostics.detail.log_level_${level}`);
 
   const handleCopyAll = () => {
-    if (!navigator.clipboard?.writeText) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(props.detail)
-      .then(() => {
-        setCopiedAll(true);
-        if (copyAllTimer !== null) {
-          window.clearTimeout(copyAllTimer);
+    const gen = ++copyAllGen;
+    writeToClipboard(props.detail, () => {
+      if (disposed || gen !== copyAllGen) {
+        return;
+      }
+      setCopiedAll(true);
+      setCopyAnnouncement(t("common.copied_done"));
+      if (copyAllTimer !== null) {
+        window.clearTimeout(copyAllTimer);
+      }
+      copyAllTimer = window.setTimeout(() => {
+        copyAllTimer = null;
+        if (disposed || gen !== copyAllGen) {
+          return;
         }
-        copyAllTimer = window.setTimeout(() => {
-          copyAllTimer = null;
-          setCopiedAll(false);
-        }, 2000);
-      })
-      .catch(() => undefined);
+        setCopiedAll(false);
+        setCopyAnnouncement("");
+      }, 2000);
+    });
   };
 
   const handleCopyLine = (entry: ParsedLogEntry) => {
-    if (!navigator.clipboard?.writeText) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(entry.raw)
-      .then(() => {
-        setCopiedLineIndex(entry.index);
-        if (copyLineTimer !== null) {
-          window.clearTimeout(copyLineTimer);
+    const gen = ++copyLineGen;
+    writeToClipboard(entry.raw, () => {
+      if (disposed || gen !== copyLineGen) {
+        return;
+      }
+      setCopiedLineIndex(entry.index);
+      setCopyAnnouncement(`${t("common.copied_done")} (#${formatCount(entry.lineNumber)})`);
+      if (copyLineTimer !== null) {
+        window.clearTimeout(copyLineTimer);
+      }
+      copyLineTimer = window.setTimeout(() => {
+        copyLineTimer = null;
+        if (disposed || gen !== copyLineGen) {
+          return;
         }
-        copyLineTimer = window.setTimeout(() => {
-          copyLineTimer = null;
-          setCopiedLineIndex(null);
-        }, 2000);
-      })
-      .catch(() => undefined);
+        setCopiedLineIndex(null);
+        setCopyAnnouncement("");
+      }, 2000);
+    });
   };
 
   const toggleSelectRow = (index: number) => {
     setSelectedIndex((prev) => (prev === index ? null : index));
   };
 
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && selectedIndex() !== null) {
+      e.preventDefault();
+      setSelectedIndex(null);
+    }
+  };
+
   return (
-    <Tabs defaultValue="table" class="history-detail-log">
+    <Tabs defaultValue="table" class="history-detail-log" onKeyDown={handleKeyDown}>
+      <span class="sr-only" role="status" aria-live="polite" data-testid="detail-log-copy-status">
+        {copyAnnouncement()}
+      </span>
       <div class="history-detail-log-toolbar">
         <TabsList
           class="history-detail-log-tabs"
@@ -133,14 +195,11 @@ export function RunDetailLog(props: RunDetailLogProps) {
         </TabsList>
         <div class="history-detail-log-actions">
           <span class="history-detail-log-count" data-testid="detail-log-count">
-            {t("diagnostics.detail.log_lines_count", { count: parsed().entries.length })}
+            {t("diagnostics.detail.log_lines_count", {
+              count: formatCount(parsed().entries.length),
+            })}
           </span>
-          <Button
-            type="button"
-            class="notif-detail-copy"
-            aria-label={t("diagnostics.detail.copy_log")}
-            onClick={handleCopyAll}
-          >
+          <Button type="button" class="notif-detail-copy" onClick={handleCopyAll}>
             <Show when={copiedAll()} fallback={<CopyIcon size={12} />}>
               <CheckIcon size={12} />
             </Show>
@@ -177,6 +236,10 @@ export function RunDetailLog(props: RunDetailLogProps) {
               const isSelected = () => selectedIndex() === entry.index;
               const isCopied = () => copiedLineIndex() === entry.index;
               const formattedTime = formatLogTime(entry.time);
+              const copyLineLabel = () =>
+                isCopied()
+                  ? `${t("common.copied")} (#${formatCount(entry.lineNumber)})`
+                  : `${t("diagnostics.detail.log_copy_line")} (#${formatCount(entry.lineNumber)})`;
 
               return (
                 <div
@@ -188,6 +251,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                     type="button"
                     class="history-detail-log-row-main"
                     aria-expanded={isSelected() ? "true" : "false"}
+                    aria-controls={isSelected() ? inspectorId() : undefined}
                     onClick={() => toggleSelectRow(entry.index)}
                   >
                     <span
@@ -214,37 +278,22 @@ export function RunDetailLog(props: RunDetailLogProps) {
                           +{entry.extraFields.length}
                         </span>
                       </Show>
+                      <span class="history-detail-log-expand-icon" aria-hidden="true">
+                        <ChevronIcon size={12} />
+                      </span>
                     </span>
                   </button>
                   <div class="history-detail-log-row-actions">
                     <button
                       type="button"
                       class="history-detail-log-icon-btn"
-                      aria-label={t("diagnostics.detail.log_copy_line")}
-                      title={t("diagnostics.detail.log_copy_line")}
+                      aria-label={copyLineLabel()}
+                      title={copyLineLabel()}
                       onClick={() => handleCopyLine(entry)}
                     >
                       <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
                         <CheckIcon size={12} />
                       </Show>
-                    </button>
-                    <button
-                      type="button"
-                      class="history-detail-log-icon-btn history-detail-log-expand-btn"
-                      aria-expanded={isSelected() ? "true" : "false"}
-                      aria-label={
-                        isSelected()
-                          ? t("diagnostics.detail.log_collapse_line")
-                          : t("diagnostics.detail.log_inspect_line")
-                      }
-                      title={
-                        isSelected()
-                          ? t("diagnostics.detail.log_collapse_line")
-                          : t("diagnostics.detail.log_inspect_line")
-                      }
-                      onClick={() => toggleSelectRow(entry.index)}
-                    >
-                      <ChevronIcon size={12} />
                     </button>
                   </div>
                 </div>
@@ -258,6 +307,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
             const isCopied = () => copiedLineIndex() === entry().index;
             return (
               <div
+                id={inspectorId()}
                 class="history-detail-log-inspector"
                 role="region"
                 aria-label={t("diagnostics.detail.log_inspector_title", {
@@ -282,7 +332,6 @@ export function RunDetailLog(props: RunDetailLogProps) {
                     <Button
                       type="button"
                       class="notif-detail-copy"
-                      aria-label={t("diagnostics.detail.log_copy_line")}
                       onClick={() => handleCopyLine(entry())}
                     >
                       <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
@@ -328,7 +377,11 @@ export function RunDetailLog(props: RunDetailLogProps) {
       </TabsPanel>
 
       <TabsPanel value="raw" class="history-detail-log-panel">
-        <div class="history-detail-log-viewport">
+        <div
+          class="history-detail-log-viewport"
+          data-testid="detail-log-raw-viewport"
+          style={{ "--log-gutter-width": `calc(${gutterDigits()}ch + 18px)` }}
+        >
           <VirtualList
             items={parsed().entries}
             itemHeight={22}
