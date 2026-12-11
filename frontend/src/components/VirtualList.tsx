@@ -7,6 +7,9 @@ interface VirtualListProps<T> {
   viewportHeight: number;
   overscan?: number;
   fillHeight?: boolean;
+  variableHeight?: boolean;
+  estimateItemHeight?: (item: T, index: number) => number;
+  measureKey?: (item: T, index: number) => string;
   stickyHeader?: JSX.Element;
   emptyState?: JSX.Element;
   getKey: (item: T, index: number) => string;
@@ -21,24 +24,103 @@ interface VirtualListProps<T> {
 
 const DEFAULT_STICKY_HEADER_HEIGHT = 36;
 
+function findStartIndex(offsets: Float64Array, scrollTop: number, count: number): number {
+  if (count <= 0) {
+    return 0;
+  }
+  let lo = 0;
+  let hi = count - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= scrollTop) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function findEndIndex(offsets: Float64Array, bottom: number, count: number): number {
+  if (count <= 0) {
+    return 0;
+  }
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] < bottom) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
 export function VirtualList<T>(props: VirtualListProps<T>) {
   const [scrollTop, setScrollTop] = createSignal(0);
   const [measuredHeight, setMeasuredHeight] = createSignal<number | null>(null);
   const [measuredHeaderHeight, setMeasuredHeaderHeight] = createSignal<number | null>(null);
   const [containerEl, setContainerEl] = createSignal<HTMLDivElement | null>(null);
   const [headerEl, setHeaderEl] = createSignal<HTMLDivElement | null>(null);
+  const [heightsVersion, setHeightsVersion] = createSignal(0);
 
   let containerNode: HTMLDivElement | null = null;
   let rafId: number | null = null;
   let pendingTop = 0;
+  let disposed = false;
+  let heightFlushScheduled = false;
+
+  const measuredHeights = new Map<string, number>();
+  const elementMeasureKeys = new WeakMap<Element, string>();
+
+  const scheduleHeightFlush = () => {
+    if (heightFlushScheduled || disposed) {
+      return;
+    }
+    heightFlushScheduled = true;
+    queueMicrotask(() => {
+      heightFlushScheduled = false;
+      if (!disposed) {
+        setHeightsVersion((v) => v + 1);
+      }
+    });
+  };
+
+  const itemObserver =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver((entries) => {
+          let changed = false;
+          for (const entry of entries) {
+            const key = elementMeasureKeys.get(entry.target);
+            if (!key) {
+              continue;
+            }
+            const boxSize = entry.borderBoxSize?.[0]?.blockSize;
+            const rawHeight =
+              boxSize && boxSize > 0 ? boxSize : entry.target.getBoundingClientRect().height;
+            const rounded = Math.round(rawHeight);
+            if (rounded > 0 && measuredHeights.get(key) !== rounded) {
+              measuredHeights.set(key, rounded);
+              changed = true;
+            }
+          }
+          if (changed) {
+            scheduleHeightFlush();
+          }
+        })
+      : null;
 
   const resolvedStickyHeader = children(() => props.stickyHeader);
 
   onCleanup(() => {
+    disposed = true;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    itemObserver?.disconnect();
   });
 
   createEffect(
@@ -54,12 +136,17 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       }
       pendingTop = 0;
       setScrollTop(0);
+      if (measuredHeights.size > 0) {
+        measuredHeights.clear();
+        setHeightsVersion((v) => v + 1);
+      }
     },
   );
 
   const safeItemHeight = createMemo(() => Math.max(1, props.itemHeight));
   const overscan = () => props.overscan ?? 4;
   const fillHeight = () => props.fillHeight ?? false;
+  const variableHeight = () => props.variableHeight ?? false;
 
   const effectiveViewportHeight = createMemo(() => {
     const measured = measuredHeight();
@@ -75,19 +162,64 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   });
 
   const rawListViewport = createMemo(() => Math.max(0, effectiveViewportHeight() - headerHeight()));
-  const totalHeight = createMemo(() => props.items.length * safeItemHeight());
+
+  const variableOffsets = createMemo<Float64Array | null>(() => {
+    if (!variableHeight()) {
+      return null;
+    }
+    heightsVersion();
+    const items = props.items;
+    const count = items.length;
+    const offsets = new Float64Array(count + 1);
+    const fallbackHeight = safeItemHeight();
+    const estimate = props.estimateItemHeight;
+    const getMeasureKey = props.measureKey ?? props.getKey;
+    for (let i = 0; i < count; i += 1) {
+      const item = items[i];
+      const key = getMeasureKey(item, i);
+      const cached = measuredHeights.get(key);
+      const height =
+        cached !== undefined ? cached : Math.max(1, estimate ? estimate(item, i) : fallbackHeight);
+      offsets[i + 1] = offsets[i] + height;
+    }
+    return offsets;
+  });
+
+  const totalHeight = createMemo(() => {
+    const offsets = variableOffsets();
+    if (offsets) {
+      return offsets.at(-1) ?? 0;
+    }
+    return props.items.length * safeItemHeight();
+  });
+
   const maxScrollTop = createMemo(() => Math.max(0, totalHeight() - rawListViewport()));
   const effectiveScrollTop = createMemo(() => Math.min(scrollTop(), maxScrollTop()));
-  const visibleCount = createMemo(() =>
-    Math.max(1, Math.ceil(rawListViewport() / safeItemHeight())),
-  );
-  const startIndex = createMemo(() =>
-    Math.max(0, Math.floor(effectiveScrollTop() / safeItemHeight()) - overscan()),
-  );
-  const endIndex = createMemo(() =>
-    Math.min(props.items.length, startIndex() + visibleCount() + overscan() * 2),
-  );
-  const offsetY = createMemo(() => startIndex() * safeItemHeight());
+
+  const range = createMemo(() => {
+    const count = props.items.length;
+    if (count === 0) {
+      return { start: 0, end: 0, offsetY: 0 };
+    }
+    const offsets = variableOffsets();
+    if (offsets) {
+      const top = effectiveScrollTop();
+      const rawStart = findStartIndex(offsets, top, count);
+      const start = Math.max(0, rawStart - overscan());
+      const rawEnd = findEndIndex(offsets, top + rawListViewport(), count);
+      const end = Math.min(count, Math.max(rawStart + 1, rawEnd) + overscan());
+      return { start, end, offsetY: offsets[start] };
+    }
+    const rowH = safeItemHeight();
+    const visibleCount = Math.max(1, Math.ceil(rawListViewport() / rowH));
+    const start = Math.max(0, Math.floor(effectiveScrollTop() / rowH) - overscan());
+    const end = Math.min(count, start + visibleCount + overscan() * 2);
+    return { start, end, offsetY: start * rowH };
+  });
+
+  const startIndex = () => range().start;
+  const endIndex = () => range().end;
+  const offsetY = () => range().offsetY;
 
   const visibleSlice = createMemo(() => {
     const start = startIndex();
@@ -270,24 +402,81 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                 const entry = createMemo(() => visibleSlice().byKey.get(key), {
                   equals: (a, b) => a?.item === b?.item && a?.index === b?.index,
                 });
+                const currentMeasureKey = createMemo(() => {
+                  const e = entry();
+                  if (!e) {
+                    return "";
+                  }
+                  return props.measureKey ? props.measureKey(e.item, e.index) : key;
+                });
+                let rowNode: HTMLDivElement | undefined;
+
+                createEffect(
+                  () => [variableHeight(), currentMeasureKey()] as const,
+                  ([isVariable, mKey]) => {
+                    if (!isVariable || !rowNode || !mKey) {
+                      return;
+                    }
+                    elementMeasureKeys.set(rowNode, mKey);
+                    const h = Math.round(rowNode.getBoundingClientRect().height);
+                    if (h > 0 && measuredHeights.get(mKey) !== h) {
+                      measuredHeights.set(mKey, h);
+                      scheduleHeightFlush();
+                    }
+                  },
+                );
+
+                onCleanup(() => {
+                  if (rowNode && itemObserver) {
+                    itemObserver.unobserve(rowNode);
+                  }
+                });
+
                 return (
                   <Show when={entry()}>
                     {(e) => (
                       <div
+                        ref={(el) => {
+                          if (rowNode && rowNode !== el && itemObserver) {
+                            itemObserver.unobserve(rowNode);
+                          }
+                          rowNode = el;
+                          if (variableHeight()) {
+                            const mKey = currentMeasureKey();
+                            if (mKey) {
+                              elementMeasureKeys.set(el, mKey);
+                            }
+                            itemObserver?.observe(el);
+                          }
+                        }}
                         class={props.itemClass}
                         role="listitem"
                         aria-setsize={props.items.length}
                         aria-posinset={e().index + 1}
-                        style={{
-                          height: `${safeItemHeight()}px`,
-                          display: "flex",
-                          "align-items": "center",
-                          overflow: "visible",
-                          "min-width": 0,
-                          "box-sizing": "border-box",
-                          "border-bottom": "1px solid var(--border)",
-                          "padding-inline": "4px",
-                        }}
+                        style={
+                          variableHeight()
+                            ? {
+                                "min-height": `${safeItemHeight()}px`,
+                                display: "flex",
+                                "flex-direction": "column",
+                                "align-items": "stretch",
+                                overflow: "visible",
+                                "min-width": 0,
+                                "box-sizing": "border-box",
+                                "border-bottom": "1px solid var(--border)",
+                                "padding-inline": "4px",
+                              }
+                            : {
+                                height: `${safeItemHeight()}px`,
+                                display: "flex",
+                                "align-items": "center",
+                                overflow: "visible",
+                                "min-width": 0,
+                                "box-sizing": "border-box",
+                                "border-bottom": "1px solid var(--border)",
+                                "padding-inline": "4px",
+                              }
+                        }
                       >
                         {props.renderItem(e().item, e().index)}
                       </div>

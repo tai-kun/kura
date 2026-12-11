@@ -618,5 +618,7 @@
   "diagnostics.detail.log_level_info": "정보",
   "diagnostics.detail.log_level_warn": "경고",
   "diagnostics.detail.log_level_error": "오류",
-  "diagnostics.detail.log_level_plain": "텍스트"
+  "diagnostics.detail.log_level_plain": "텍스트",
+  "diagnostics.detail.log_expand_all": "모든 행 펼치기",
+  "diagnostics.detail.log_collapse_all": "모든 행 접기"
 }

@@ -51,7 +51,7 @@ describe("RunDetailLog", () => {
     expect(screen.queryByRole("list", { name: "JSONL形式ログ" })).toBeNull();
     expect(screen.getByText("backup started")).toBeTruthy();
     expect(screen.getByText("+2")).toBeTruthy();
-    expect(screen.getAllByRole("listitem")[0].style.height).toBe("22px");
+    expect(screen.getAllByRole("listitem")[0].style.minHeight).toBe("22px");
 
     // Act (click to JSONL)
     fireEvent.click(rawTab);
@@ -72,7 +72,7 @@ describe("RunDetailLog", () => {
     expect(screen.getByRole("list", { name: "詳細ログ一覧" })).toBeTruthy();
   });
 
-  it("opens and closes the pinned row inspector with aria-controls and Escape, limits each row to 2 buttons, and resets copy/selection state on runId change", async () => {
+  it("expands and collapses inline row details with aria-controls and Escape, limits each row to 2 buttons, and resets state on runId change", async () => {
     // Arrange
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -87,20 +87,20 @@ describe("RunDetailLog", () => {
     const firstRowToggle = firstRowItem.querySelector("button.history-detail-log-row-main");
     expect(firstRowToggle?.getAttribute("aria-controls")).toBeNull();
 
-    // Act (open inspector by clicking row)
+    // Act (open inline detail by clicking row)
     fireEvent.click(screen.getByText("backup started"));
 
     // Assert
-    const inspector = screen.getByTestId("detail-log-inspector");
-    expect(inspector.getAttribute("id")).toBe("detail-log-inspector-run-1");
-    expect(inspector.getAttribute("role")).toBe("region");
-    expect(inspector.getAttribute("aria-label")).toBe("ログ行 #1 の詳細");
+    const detail = screen.getByTestId("detail-log-row-detail-0");
+    expect(detail.getAttribute("id")).toBe("detail-log-row-run-1-0");
+    expect(detail.getAttribute("role")).toBe("region");
+    expect(detail.getAttribute("aria-label")).toBe("ログ行 #1 の詳細");
     expect(firstRowToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(firstRowToggle?.getAttribute("aria-controls")).toBe("detail-log-inspector-run-1");
-    expect(inspector.textContent).toContain("2026-12-10T03:04:05.120Z");
-    expect(inspector.textContent).toContain("run.start");
-    expect(inspector.textContent).toContain("files");
-    expect(inspector.textContent).toContain("10");
+    expect(firstRowToggle?.getAttribute("aria-controls")).toBe("detail-log-row-run-1-0");
+    expect(detail.textContent).toContain("2026-12-10T03:04:05.120Z");
+    expect(detail.textContent).toContain("run.start");
+    expect(detail.textContent).toContain("files");
+    expect(detail.textContent).toContain("10");
 
     // Act (copy full log and verify dynamic accessible name + live status)
     fireEvent.click(screen.getByRole("button", { name: "詳細ログをコピー" }));
@@ -111,35 +111,81 @@ describe("RunDetailLog", () => {
     expect(screen.getByRole("button", { name: "コピー済み" })).toBeTruthy();
     expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("コピーしました");
 
-    // Act (copy selected line from inspector)
-    const inspectorCopyBtn = screen.getByRole("button", { name: "行をコピー" });
-    fireEvent.click(inspectorCopyBtn);
+    // Act (copy first line via row action button)
+    fireEvent.click(screen.getByRole("button", { name: "行をコピー (#1)" }));
     expect(writeText).toHaveBeenLastCalledWith(SAMPLE_JSONL.split("\n")[0]);
     await act(async () => {
       await Promise.resolve();
     });
     expect(screen.getByRole("button", { name: "コピー済み (#1)" })).toBeTruthy();
 
-    // Act (change runId resets selected row and copiedAll state)
+    // Act (change runId resets expanded rows and copiedAll state)
     await act(() => {
       setRunId("run-2");
     });
-    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    expect(screen.queryByTestId("detail-log-row-detail-0")).toBeNull();
     expect(screen.getByRole("button", { name: "詳細ログをコピー" })).toBeTruthy();
     expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("");
 
     // Act (re-open and close via Escape key)
     fireEvent.click(screen.getByText("retrying chunk"));
-    const secondInspector = screen.getByTestId("detail-log-inspector");
-    expect(secondInspector.getAttribute("id")).toBe("detail-log-inspector-run-2");
-    fireEvent.keyDown(secondInspector, { key: "Escape" });
-    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    const secondDetail = screen.getByTestId("detail-log-row-detail-1");
+    expect(secondDetail.getAttribute("id")).toBe("detail-log-row-run-2-1");
+    fireEvent.keyDown(secondDetail, { key: "Escape" });
+    expect(screen.queryByTestId("detail-log-row-detail-1")).toBeNull();
 
-    // Act (re-open and close via close button)
+    // Act (re-open and close by clicking row again)
     fireEvent.click(screen.getByText("retrying chunk"));
-    expect(screen.getByTestId("detail-log-inspector")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
-    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    expect(screen.getByTestId("detail-log-row-detail-1")).toBeTruthy();
+    fireEvent.click(
+      screen.getAllByRole("listitem")[1].querySelector("button.history-detail-log-row-main")!,
+    );
+    expect(screen.queryByTestId("detail-log-row-detail-1")).toBeNull();
+  });
+
+  it("toggles all rows open and closed from the Message column header button", () => {
+    // Arrange
+    render(() => <RunDetailLog runId="run-all" detail={SAMPLE_JSONL} lang="ja" />);
+    const toggleAllBtn = screen.getByTestId("detail-log-toggle-all");
+
+    // Assert (initial collapsed state)
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("すべての行を展開");
+    expect(screen.queryByTestId("detail-log-row-detail-0")).toBeNull();
+
+    // Act (expand one row, then click toggle-all to expand remaining)
+    fireEvent.click(screen.getByText("backup started"));
+    expect(screen.getByTestId("detail-log-row-detail-0")).toBeTruthy();
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggleAllBtn);
+
+    // Assert (all rows expanded)
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("すべての行を折りたたむ");
+    expect(screen.getByTestId("detail-log-row-detail-0")).toBeTruthy();
+    expect(screen.getByTestId("detail-log-row-detail-1")).toBeTruthy();
+    expect(screen.getByTestId("detail-log-row-detail-2")).toBeTruthy();
+
+    // Act (collapse one row individually -> toggle-all becomes collapsed state again)
+    fireEvent.click(
+      screen.getAllByRole("listitem")[1].querySelector("button.history-detail-log-row-main")!,
+    );
+    expect(screen.queryByTestId("detail-log-row-detail-1")).toBeNull();
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // Act (expand all again, then collapse all)
+    fireEvent.click(toggleAllBtn);
+    expect(screen.getByTestId("detail-log-row-detail-1")).toBeTruthy();
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(toggleAllBtn);
+
+    // Assert (all rows collapsed)
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("detail-log-row-detail-0")).toBeNull();
+    expect(screen.queryByTestId("detail-log-row-detail-1")).toBeNull();
+    expect(screen.queryByTestId("detail-log-row-detail-2")).toBeNull();
   });
 
   it("ignores stale clipboard promise resolution after runId switches", async () => {
@@ -173,7 +219,7 @@ describe("RunDetailLog", () => {
     expect(screen.getByTestId("detail-log-copy-status").textContent).toBe("");
   });
 
-  it("virtualizes 10,000 log lines with formatted line count and 5-digit dynamic gutter width", () => {
+  it("virtualizes 10,000 log lines including expand-all with formatted line count and 5-digit dynamic gutter width", () => {
     // Arrange
     const lines: Array<string> = [];
     for (let i = 0; i < 10_000; i += 1) {
@@ -197,6 +243,15 @@ describe("RunDetailLog", () => {
     expect(tableItems.length).toBeGreaterThan(0);
     expect(tableItems.length).toBeLessThan(50);
 
+    // Act (expand all 10,000 lines remains virtualized)
+    const toggleAllBtn = screen.getByTestId("detail-log-toggle-all");
+    fireEvent.click(toggleAllBtn);
+    expect(toggleAllBtn.getAttribute("aria-expanded")).toBe("true");
+    const expandedItems = screen.getAllByRole("listitem");
+    expect(expandedItems.length).toBeGreaterThan(0);
+    expect(expandedItems.length).toBeLessThan(50);
+    expect(screen.getByTestId("detail-log-row-detail-0")).toBeTruthy();
+
     // Act (switch to raw tab)
     fireEvent.click(screen.getByRole("tab", { name: "JSONL" }));
 
@@ -208,7 +263,7 @@ describe("RunDetailLog", () => {
     expect(rawItems.length).toBeLessThan(50);
   });
 
-  it("renders Chinese inspector aria-labels without duplicate ordinal prefix", () => {
+  it("renders Chinese inline detail aria-labels without duplicate ordinal prefix", () => {
     // Arrange & Act (zh-CN)
     const { unmount } = render(() => (
       <RunDetailLog runId="run-cn" detail={SAMPLE_JSONL} lang="zh-CN" />
@@ -216,7 +271,7 @@ describe("RunDetailLog", () => {
     fireEvent.click(screen.getByText("backup started"));
 
     // Assert (zh-CN)
-    expect(screen.getByTestId("detail-log-inspector").getAttribute("aria-label")).toBe(
+    expect(screen.getByTestId("detail-log-row-detail-0").getAttribute("aria-label")).toBe(
       "日志第 1 行详情",
     );
     unmount();
@@ -226,7 +281,7 @@ describe("RunDetailLog", () => {
     fireEvent.click(screen.getByText("backup started"));
 
     // Assert (zh-TW)
-    expect(screen.getByTestId("detail-log-inspector").getAttribute("aria-label")).toBe(
+    expect(screen.getByTestId("detail-log-row-detail-0").getAttribute("aria-label")).toBe(
       "紀錄第 1 行詳細資訊",
     );
   });
@@ -244,7 +299,7 @@ describe("RunDetailLog", () => {
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
   });
 
-  it("renders compact mode with streamlined columns and inspector details", () => {
+  it("renders compact mode with streamlined columns and inline details", () => {
     // Arrange & Act
     const { container } = render(() => (
       <RunDetailLog runId="run-compact" detail={SAMPLE_JSONL} lang="ja" variant="compact" />
@@ -255,16 +310,16 @@ describe("RunDetailLog", () => {
     expect(container.querySelector(".history-detail-log-cell-time")).toBeNull();
     expect(container.querySelector(".history-detail-log-cell-source")).toBeNull();
     expect(screen.getByRole("button", { name: "コピー" })).toBeTruthy();
-    expect(screen.getAllByRole("listitem")[0].style.height).toBe("20px");
+    expect(screen.getAllByRole("listitem")[0].style.minHeight).toBe("20px");
 
-    // Act (row click reveals full time, source, and extra fields in inspector)
+    // Act (row click reveals full time, source, and extra fields inline)
     fireEvent.click(screen.getByText("backup started"));
 
     // Assert
-    const inspector = screen.getByTestId("detail-log-inspector");
-    expect(inspector.textContent).toContain("kura");
-    expect(inspector.textContent).toContain("2026-12-10T03:04:05.120Z");
-    expect(inspector.textContent).toContain("run.start");
+    const detail = screen.getByTestId("detail-log-row-detail-0");
+    expect(detail.textContent).toContain("kura");
+    expect(detail.textContent).toContain("2026-12-10T03:04:05.120Z");
+    expect(detail.textContent).toContain("run.start");
   });
 
   it("supports tabbed log view, copy, and Escape non-propagation inside NotificationCenter popover", async () => {
@@ -296,14 +351,14 @@ describe("RunDetailLog", () => {
     expect(screen.getByRole("tab", { name: "表形式" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("backup started")).toBeTruthy();
 
-    // Act (open inspector and press Escape; popover must stay open)
-    fireEvent.click(screen.getByText("backup started"));
-    const inspector = screen.getByTestId("detail-log-inspector");
-    expect(inspector).toBeTruthy();
-    fireEvent.keyDown(inspector, { key: "Escape" });
+    // Act (expand all rows and press Escape; popover must stay open)
+    fireEvent.click(screen.getByTestId("detail-log-toggle-all"));
+    const detail = screen.getByTestId("detail-log-row-detail-0");
+    expect(detail).toBeTruthy();
+    fireEvent.keyDown(detail, { key: "Escape" });
 
-    // Assert (inspector closed, popover still open)
-    expect(screen.queryByTestId("detail-log-inspector")).toBeNull();
+    // Assert (inline details collapsed, popover still open)
+    expect(screen.queryByTestId("detail-log-row-detail-0")).toBeNull();
     expect(screen.getByTestId("notification-center-popover")).toBeTruthy();
 
     // Act (switch to JSONL tab and copy full log)

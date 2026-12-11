@@ -618,5 +618,7 @@
   "diagnostics.detail.log_level_info": "Info",
   "diagnostics.detail.log_level_warn": "Warning",
   "diagnostics.detail.log_level_error": "Error",
-  "diagnostics.detail.log_level_plain": "Plain"
+  "diagnostics.detail.log_level_plain": "Plain",
+  "diagnostics.detail.log_expand_all": "Expand all rows",
+  "diagnostics.detail.log_collapse_all": "Collapse all rows"
 }

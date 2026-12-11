@@ -618,5 +618,7 @@
   "diagnostics.detail.log_level_info": "信息",
   "diagnostics.detail.log_level_warn": "警告",
   "diagnostics.detail.log_level_error": "错误",
-  "diagnostics.detail.log_level_plain": "文本"
+  "diagnostics.detail.log_level_plain": "文本",
+  "diagnostics.detail.log_expand_all": "展开所有行",
+  "diagnostics.detail.log_collapse_all": "折叠所有行"
 }
