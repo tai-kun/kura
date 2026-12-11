@@ -182,7 +182,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
     const DEMO_RUNS = DEMO_EMPTY ? [] : [
       { id: "r1", profileId: "work-docs", targetId: "local-ssd", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T03:00:00+09:00", finishedAt: "2026-12-04T03:01:12+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
       { id: "r2", profileId: "work-docs", targetId: "gdrive-work", operation: "backup", triggerSource: "schedule", status: "success", startedAt: "2026-12-04T04:00:00+09:00", finishedAt: "2026-12-04T04:02:05+09:00", filesNew: 14, filesChanged: 8, filesUnmodified: 1240, bytesAdded: 48234496, bytesProcessed: 4294967296, skippedCount: 0 },
-      { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1, errorCode: "error.backup.partial_warning", detailLog: "warning: 1 unreadable file skipped during scan\\n  ~/Pictures/raw/IMG_20261201_0042.dng: permission denied\\nrestic exit code: 3 (incomplete snapshot saved)" },
+      { id: "r3", profileId: "photo-library", targetId: "local-hdd", operation: "backup", triggerSource: "schedule", status: "warning", startedAt: "2026-12-01T02:30:00+09:00", finishedAt: "2026-12-01T02:44:10+09:00", filesNew: 320, filesChanged: 0, filesUnmodified: 18400, bytesAdded: 2147483648, bytesProcessed: 180388626432, skippedCount: 1, errorCode: "error.backup.partial_warning", detailLog: ${JSON.stringify("{\"time\":\"2026-12-01T02:30:00.120+09:00\",\"level\":\"info\",\"source\":\"kura\",\"event\":\"run_started\",\"msg\":\"backup started\",\"attrs\":{\"profile\":\"photo-library\",\"target\":\"local-hdd\",\"repo\":\"/mnt/backup/kura/photos\"}}\n{\"time\":\"2026-12-01T02:30:01.480+09:00\",\"level\":\"info\",\"source\":\"restic\",\"event\":\"scan_started\",\"msg\":\"scanning source directories\",\"attrs\":{\"paths\":[\"~/Pictures\"]}}\n{\"time\":\"2026-12-01T02:36:18.904+09:00\",\"level\":\"warn\",\"source\":\"restic\",\"event\":\"item_error\",\"item\":\"~/Pictures/raw/IMG_20261201_0042.dng\",\"msg\":\"~/Pictures/raw/IMG_20261201_0042.dng: permission denied\"}\n{\"time\":\"2026-12-01T02:44:09.712+09:00\",\"level\":\"warn\",\"source\":\"restic\",\"event\":\"summary\",\"msg\":\"incomplete snapshot saved (1 unreadable file skipped)\",\"attrs\":{\"files_new\":320,\"files_unmodified\":18400,\"skipped\":1,\"exit_code\":3}}\n{\"time\":\"2026-12-01T02:44:10.005+09:00\",\"level\":\"warn\",\"source\":\"kura\",\"event\":\"run_finished\",\"error_code\":\"error.backup.partial_warning\",\"msg\":\"restic exit code: 3 (incomplete snapshot saved)\",\"attrs\":{\"exit_code\":3}}")} },
       { id: "r4", profileId: "work-docs", targetId: "local-ssd", operation: "check", triggerSource: "schedule", status: "success", startedAt: "2026-11-28T05:00:00+09:00", finishedAt: "2026-11-28T05:02:18+09:00", filesNew: 0, filesChanged: 0, filesUnmodified: 0, bytesAdded: 0, bytesProcessed: 0, skippedCount: 0 },
     ];
     const DEMO_SNAPSHOTS = [
@@ -225,7 +225,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
                   skippedCount: 0,
                   errorCode: "error.lock.too_fresh",
                   errorParams: { age_minutes: 4, threshold_minutes: 30 },
-                  detailLog: "lock file age=4m (< threshold=30m)\\nrepository=rclone:kura-gdrive:KuraBackups/work-docs\\nskipping automatic unlock to avoid colliding with another active backup",
+                  detailLog: ${JSON.stringify("{\"time\":\"2026-12-06T18:10:00.085+09:00\",\"level\":\"info\",\"source\":\"kura\",\"event\":\"lock_check\",\"msg\":\"checking repository lock\",\"attrs\":{\"repository\":\"rclone:kura-gdrive:KuraBackups/work-docs\"}}\n{\"time\":\"2026-12-06T18:10:01.412+09:00\",\"level\":\"warn\",\"source\":\"kura\",\"event\":\"lock_too_fresh\",\"error_code\":\"error.lock.too_fresh\",\"msg\":\"lock file age=4m (< threshold=30m)\",\"attrs\":{\"age_minutes\":4,\"threshold_minutes\":30,\"repository\":\"rclone:kura-gdrive:KuraBackups/work-docs\"}}\n{\"time\":\"2026-12-06T18:10:01.415+09:00\",\"level\":\"warn\",\"source\":\"kura\",\"event\":\"unlock_skipped\",\"msg\":\"skipping automatic unlock to avoid colliding with another active backup\"}")},
                 };
               }
               return {
@@ -442,6 +442,24 @@ async function waitForPageTarget(cdpPort) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function parseOnlyFilter(argv, env) {
+  const tokens = [];
+  if (env.KURA_SCREENSHOTS_ONLY) {
+    tokens.push(...env.KURA_SCREENSHOTS_ONLY.split(","));
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith("--only=")) {
+      tokens.push(...arg.slice("--only=".length).split(","));
+    } else if (arg === "--only" && argv[i + 1]) {
+      tokens.push(...argv[i + 1].split(","));
+      i += 1;
+    }
+  }
+  const normalized = tokens.map((s) => s.trim()).filter(Boolean);
+  return normalized.length > 0 ? new Set(normalized) : null;
+}
+
 async function main() {
   const chromiumBin = findChromiumBinary();
   const appVersion = detectAppVersion();
@@ -516,7 +534,14 @@ async function main() {
       await sleep(100);
     };
 
+    const onlyFilter = parseOnlyFilter(process.argv.slice(2), process.env);
+    const shouldCapture = (...filenames) =>
+      !onlyFilter || filenames.some((name) => onlyFilter.has(name));
+
     const captureTo = async (dir, filename) => {
+      if (!shouldCapture(filename)) {
+        return;
+      }
       const result = await send("Page.captureScreenshot", { format: "png" });
       fs.writeFileSync(path.join(dir, filename), Buffer.from(result.data, "base64"));
       console.log(`Updated ${path.relative(repoDir, path.join(dir, filename))}`);
@@ -548,6 +573,7 @@ async function main() {
     };
 
     // --- 1. Main 4 docs/images/*.png (2560x1640, 2x) ---
+    if (shouldCapture("dashboard.png", "restore.png", "profiles.png", "diagnostics.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), {
       width: 1280,
       height: 820,
@@ -572,26 +598,34 @@ async function main() {
     await run(`document.querySelector(".history-row-btn")?.click()`);
     await sleep(250);
     await captureTo(outDir, "diagnostics.png");
+    }
 
     // --- 2. Audit screenshots (1360x880, 1x) ---
     const auditVp = { width: 1360, height: 880, scale: 1, theme: "light" };
 
     // 01: Empty home
+    if (shouldCapture("01_home_empty.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: true, theme: "light" }), auditVp);
     await captureTo(auditDir, "01_home_empty.png");
+    }
 
     // 02: Populated home (light)
+    if (shouldCapture("02_home_populated.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await captureTo(auditDir, "02_home_populated.png");
+    }
 
     // 03: Populated home (dark)
+    if (shouldCapture("03_home_populated_dark.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
       ...auditVp,
       theme: "dark",
     });
     await captureTo(auditDir, "03_home_populated_dark.png");
+    }
 
     // 04 & 05: Restore default & overwrite confirm dialog
+    if (shouldCapture("04_restore_default.png", "29_restore_compare_select_one.png", "30_restore_compare_select_two.png", "31_restore_diff_dialog.png", "05_restore_overwrite_dialog.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("復元・比較");
     await clickButton("過去の履歴を読み込む");
@@ -629,8 +663,10 @@ async function main() {
     await clickButton("元の場所へ上書き復元");
     await sleep(300);
     await captureTo(auditDir, "05_restore_overwrite_dialog.png");
+    }
 
     // 06, 07, 08: Profiles collapsed + retention popover, expanded editor, delete dialog
+    if (shouldCapture("06_profiles_collapsed_retention_popover.png", "07_profiles_expanded_editor.png", "08_profiles_delete_dialog.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("バックアップ設定");
     await run(`document.querySelector(".dotted-trigger")?.click()`);
@@ -646,8 +682,10 @@ async function main() {
     await clickButton("設定を削除");
     await sleep(250);
     await captureTo(auditDir, "08_profiles_delete_dialog.png");
+    }
 
     // 09: Diagnostics filters open
+    if (shouldCapture("09_diagnostics_filters_open.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
     await run(`document.querySelector(".history-row-btn")?.click()`);
@@ -655,8 +693,10 @@ async function main() {
     await run(`document.querySelector('.history-col-filter-trigger[aria-label*="結果"]')?.click()`);
     await sleep(250);
     await captureTo(auditDir, "09_diagnostics_filters_open.png");
+    }
 
     // 10-14 & 19: First-run wizard steps
+    if (shouldCapture("10_wizard_step1_folders_help.png", "11_wizard_step2_dest_conflict.png", "12_wizard_step3_schedule.png", "13_wizard_step4_pw_popover.png", "19_wizard_step4_password_visible.png", "14_wizard_step5_review.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("バックアップ設定");
     await clickButton("バックアップの設定");
@@ -699,8 +739,10 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "14_wizard_step5_review.png");
+    }
 
     // 15: Stress large inputs review
+    if (shouldCapture("15_stress_large_inputs_review.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("バックアップ設定");
     await clickButton("バックアップの設定");
@@ -724,8 +766,10 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "15_stress_large_inputs_review.png");
+    }
 
     // 20: Connect existing repo step 2 (password)
+    if (shouldCapture("20_connect_existing_step2_pw.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("バックアップ設定");
     await clickButton("既存のバックアップを読み込む");
@@ -733,8 +777,10 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "20_connect_existing_step2_pw.png");
+    }
 
     // 21: Wizard in dark mode
+    if (shouldCapture("21_wizard_dark.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark" }), {
       ...auditVp,
       theme: "dark",
@@ -744,8 +790,10 @@ async function main() {
     await clickButton("次へ");
     await sleep(250);
     await captureTo(auditDir, "21_wizard_dark.png");
+    }
 
     // 22: Google Drive target settings editor expanded
+    if (shouldCapture("22_profiles_gdrive_editor.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("バックアップ設定");
     await run(`(() => {
@@ -765,8 +813,10 @@ async function main() {
     })()`);
     await sleep(250);
     await captureTo(auditDir, "22_profiles_gdrive_editor.png");
+    }
 
     // 23 & 24: Toast notifications visible & bottom-right Notification Center popover open
+    if (shouldCapture("23_notifications_toast_visible.png", "24_notifications_popover_open.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await run(`(() => {
       const btns = [...document.querySelectorAll("button.target-row-action")];
@@ -785,16 +835,20 @@ async function main() {
     await run(`document.querySelector('.notif-detail-trigger')?.click()`);
     await sleep(350);
     await captureTo(auditDir, "24_notifications_popover_open.png");
+    }
 
     // 25: Diagnostics PQ-TLS not-ready red status & remediation help popover
+    if (shouldCapture("25_diagnostics_pq_tls_not_ready.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", pqTlsReady: false }), auditVp);
     await clickTab("履歴・診断");
     await clickTab("動作環境・診断");
     await run(`document.querySelector('[aria-label*="PQ-TLS"]')?.click()`);
     await sleep(300);
     await captureTo(auditDir, "25_diagnostics_pq_tls_not_ready.png");
+    }
 
     // 26: Diagnostics detail log always visible & expanded
+    if (shouldCapture("26_diagnostics_detail_log.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
     await run(`document.querySelectorAll(".history-row-btn")[2]?.click()`);
@@ -812,15 +866,19 @@ async function main() {
     })()`);
     await sleep(250);
     await captureTo(auditDir, "26_diagnostics_detail_log.png");
+    }
 
     // 27: Diagnostics 2-month range calendar popover
+    if (shouldCapture("27_diagnostics_date_range_calendar.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
     await run(`document.querySelector('.history-header-row .history-col-filter-trigger[aria-label*="開始時刻"]')?.click()`);
     await sleep(250);
     await captureTo(auditDir, "27_diagnostics_date_range_calendar.png");
+    }
 
     // 28: Diagnostics bottom-row selection footer
+    if (shouldCapture("28_diagnostics_selection_footer.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light" }), auditVp);
     await clickTab("履歴・診断");
     await run(`(() => {
@@ -829,13 +887,17 @@ async function main() {
     })()`);
     await sleep(250);
     await captureTo(auditDir, "28_diagnostics_selection_footer.png");
+    }
 
     // 32 & 33: Update-available popover (light & dark) with Markdown release notes
+    if (shouldCapture("32_update_popover_light.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "light", updateAvailable: true }), auditVp);
     await run(`document.querySelector(".status-update-available-trigger")?.click()`);
     await sleep(300);
     await captureTo(auditDir, "32_update_popover_light.png");
+    }
 
+    if (shouldCapture("33_update_popover_dark.png")) {
     await loadPage(buildAppHtml(appVersion, { empty: false, theme: "dark", updateAvailable: true }), {
       ...auditVp,
       theme: "dark",
@@ -843,6 +905,7 @@ async function main() {
     await run(`document.querySelector(".status-update-available-trigger")?.click()`);
     await sleep(300);
     await captureTo(auditDir, "33_update_popover_dark.png");
+    }
 
     ws.close();
   } finally {
