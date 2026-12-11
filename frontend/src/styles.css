@@ -2220,11 +2220,65 @@ th {
   font-size: 11px;
   font-weight: 600;
 }
+.history-detail-log-col-message {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.history-detail-log-header-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    color 120ms var(--ease-out),
+    background-color 120ms var(--ease-out),
+    border-color 120ms var(--ease-out);
+}
+.history-detail-log-header-toggle:hover {
+  color: var(--text);
+  background: var(--surface-alt);
+  border-color: var(--border);
+}
+.history-detail-log-header-toggle svg {
+  transition: transform 140ms var(--ease-out);
+}
+.history-detail-log-header-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
 .history-detail-log-col-actions {
   text-align: right;
 }
 .history-detail-log-table-item {
   padding-inline: 0 !important;
+}
+.history-detail-log-row-group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-left: 2px solid transparent;
+  transition: background-color 120ms var(--ease-out);
+}
+.history-detail-log-row-group[data-level="error"] {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 7%, transparent);
+}
+.history-detail-log-row-group[data-level="warn"] {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.history-detail-log-row-group[data-expanded] {
+  background: var(--accent-soft);
 }
 .history-detail-log-row {
   display: grid;
@@ -2232,24 +2286,12 @@ th {
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 100%;
+  min-height: 32px;
   padding-inline: 8px;
-  border-left: 2px solid transparent;
   transition: background-color 120ms var(--ease-out);
-}
-.history-detail-log-row[data-level="error"] {
-  border-left-color: var(--err);
-  background: color-mix(in srgb, var(--err) 7%, transparent);
-}
-.history-detail-log-row[data-level="warn"] {
-  border-left-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 7%, transparent);
 }
 .history-detail-log-row:hover {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
-.history-detail-log-row[data-selected] {
-  background: var(--accent-soft);
 }
 .history-detail-log-row-main {
   display: grid;
@@ -2366,33 +2408,15 @@ th {
 .history-detail-log-row-main[aria-expanded="true"] .history-detail-log-expand-icon svg {
   transform: rotate(180deg);
 }
-.history-detail-log-inspector {
-  flex-shrink: 1;
+.history-detail-log-inline-detail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 0 12px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  gap: 6px;
+  padding: 8px 10px 10px 12px;
+  border-top: 1px dashed var(--border);
   background: var(--surface);
-  min-height: 80px;
-  max-height: min(220px, 45%);
-  overflow-y: auto;
 }
-.history-detail-log-inspector-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--surface);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 10px 0 4px;
-}
-.history-detail-log-inspector-meta,
-.history-detail-log-inspector-actions {
+.history-detail-log-inline-meta {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2509,8 +2533,13 @@ th {
   height: 24px;
   padding: 0 6px;
 }
+.history-detail-log-compact .history-detail-log-header-toggle {
+  width: 18px;
+  height: 18px;
+}
 .history-detail-log-compact .history-detail-log-row {
   gap: 6px;
+  min-height: 28px;
   padding-inline: 6px;
 }
 .history-detail-log-compact .history-detail-log-row-main {
@@ -2526,15 +2555,9 @@ th {
   width: 22px;
   height: 22px;
 }
-.history-detail-log-compact .history-detail-log-inspector {
-  padding: 0 8px 8px;
-  min-height: 64px;
-  max-height: 160px;
-  gap: 6px;
-}
-.history-detail-log-compact .history-detail-log-inspector-head {
-  padding: 8px 0 3px;
-  gap: 4px 6px;
+.history-detail-log-compact .history-detail-log-inline-detail {
+  padding: 6px 8px 8px;
+  gap: 5px;
 }
 .history-detail-log-compact .history-detail-log-inspector-msg {
   font-size: 11.5px;
@@ -3899,6 +3922,7 @@ th {
 .history-detail-log-tabs [data-slot="tabs-tab"]:focus-visible,
 .history-detail-log-table-list:focus-visible,
 .history-detail-log-raw-list:focus-visible,
+.history-detail-log-header-toggle:focus-visible,
 .history-detail-log-row-main:focus-visible,
 .history-detail-log-icon-btn:focus-visible,
 .snapshot-row:focus-visible,

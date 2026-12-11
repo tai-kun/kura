@@ -618,5 +618,7 @@
   "diagnostics.detail.log_level_info": "情報",
   "diagnostics.detail.log_level_warn": "警告",
   "diagnostics.detail.log_level_error": "エラー",
-  "diagnostics.detail.log_level_plain": "テキスト"
+  "diagnostics.detail.log_level_plain": "テキスト",
+  "diagnostics.detail.log_expand_all": "すべての行を展開",
+  "diagnostics.detail.log_collapse_all": "すべての行を折りたたむ"
 }
