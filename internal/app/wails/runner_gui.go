@@ -140,7 +140,7 @@ func RunGUI(
 		Name:                       "main",
 		Title:                      "Kura",
 		Width:                      1360,
-		Height:                     880,
+		Height:                     1360,
 		MinWidth:                   960,
 		MinHeight:                  680,
 		DevToolsEnabled:            false,

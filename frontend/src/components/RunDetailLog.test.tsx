@@ -51,6 +51,7 @@ describe("RunDetailLog", () => {
     expect(screen.queryByRole("list", { name: "JSONL形式ログ" })).toBeNull();
     expect(screen.getByText("backup started")).toBeTruthy();
     expect(screen.getByText("+2")).toBeTruthy();
+    expect(screen.getAllByRole("listitem")[0].style.minHeight).toBe("22px");
 
     // Act (click to JSONL)
     fireEvent.click(rawTab);
@@ -309,6 +310,7 @@ describe("RunDetailLog", () => {
     expect(container.querySelector(".history-detail-log-cell-time")).toBeNull();
     expect(container.querySelector(".history-detail-log-cell-source")).toBeNull();
     expect(screen.getByRole("button", { name: "コピー" })).toBeTruthy();
+    expect(screen.getAllByRole("listitem")[0].style.minHeight).toBe("20px");
 
     // Act (row click reveals full time, source, and extra fields inline)
     fireEvent.click(screen.getByText("backup started"));

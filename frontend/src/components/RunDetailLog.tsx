@@ -138,7 +138,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
   );
 
   const estimateTableRowHeight = (entry: ParsedLogEntry, index: number): number => {
-    const base = isCompact() ? 28 : 32;
+    const base = isCompact() ? 20 : 22;
     if (!isRowExpanded(index)) {
       return base;
     }
@@ -152,9 +152,9 @@ export function RunDetailLog(props: RunDetailLogProps) {
     const cap = hasAnyExpanded() ? 240 : 180;
     const estimatedTotal = parsed().entries.reduce(
       (sum, entry) => sum + estimateTableRowHeight(entry, entry.index),
-      26,
+      22,
     );
-    return Math.min(cap, Math.max(82, estimatedTotal));
+    return Math.min(cap, Math.max(62, estimatedTotal));
   });
   const compactRawViewportHeight = createMemo(() =>
     Math.min(180, Math.max(72, parsed().entries.length * 20 + 16)),
@@ -285,7 +285,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
           <div class="history-detail-log-viewport">
             <VirtualList
               items={parsed().entries}
-              itemHeight={isCompact() ? 28 : 32}
+              itemHeight={isCompact() ? 20 : 22}
               viewportHeight={isCompact() ? compactTableViewportHeight() : 260}
               overscan={6}
               fillHeight={!isCompact()}
@@ -320,7 +320,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                         data-testid="detail-log-toggle-all"
                         onClick={toggleAllRows}
                       >
-                        <ChevronIcon size={12} />
+                        <ChevronIcon size={11} />
                       </button>
                     </Show>
                   </div>
@@ -384,7 +384,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                             </span>
                           </Show>
                           <span class="history-detail-log-expand-icon" aria-hidden="true">
-                            <ChevronIcon size={12} />
+                            <ChevronIcon size={11} />
                           </span>
                         </span>
                       </button>
@@ -396,8 +396,8 @@ export function RunDetailLog(props: RunDetailLogProps) {
                           title={copyLineLabel()}
                           onClick={() => handleCopyLine(entry)}
                         >
-                          <Show when={isCopied()} fallback={<CopyIcon size={12} />}>
-                            <CheckIcon size={12} />
+                          <Show when={isCopied()} fallback={<CopyIcon size={11} />}>
+                            <CheckIcon size={11} />
                           </Show>
                         </button>
                       </div>

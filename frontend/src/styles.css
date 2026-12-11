@@ -2210,14 +2210,15 @@ th {
     var(--log-col-time) var(--log-col-level) var(--log-col-source) minmax(0, 1fr)
     var(--log-col-actions);
   align-items: center;
-  gap: 8px;
-  height: 28px;
+  gap: 6px;
+  height: 22px;
   padding: 0 8px;
   background: var(--surface);
   border-left: 2px solid transparent;
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1;
   font-weight: 600;
 }
 .history-detail-log-col-message {
@@ -2231,8 +2232,8 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -2284,9 +2285,9 @@ th {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--log-col-actions);
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: 22px;
   padding-inline: 8px;
   transition: background-color 120ms var(--ease-out);
 }
@@ -2300,7 +2301,7 @@ th {
       1fr
     );
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   height: 100%;
   padding: 0;
@@ -2308,13 +2309,15 @@ th {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.25;
   text-align: left;
   cursor: pointer;
   min-width: 0;
 }
 .history-detail-log-cell-time {
   font-size: 11px;
+  line-height: 1.2;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -2323,7 +2326,7 @@ th {
   align-items: center;
 }
 .history-detail-log-badge {
-  padding: 1px 6px;
+  padding: 0 5px;
   font-size: 10px;
   line-height: 1.4;
   white-space: nowrap;
@@ -2345,25 +2348,26 @@ th {
 }
 .history-detail-log-cell-source {
   font-size: 11px;
+  line-height: 1.2;
   color: var(--text-secondary);
 }
 .history-detail-log-cell-msg {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   color: var(--text);
 }
 .history-detail-log-extra-pill {
   flex-shrink: 0;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.5;
+  font-size: 9.5px;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
 .history-detail-log-row-actions {
@@ -2376,11 +2380,11 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -2529,31 +2533,34 @@ th {
 }
 .history-detail-log-compact .history-detail-log-header {
   grid-template-columns: var(--log-col-level) minmax(0, 1fr) var(--log-col-actions);
-  gap: 6px;
-  height: 24px;
+  gap: 5px;
+  height: 21px;
   padding: 0 6px;
+  font-size: 10px;
 }
 .history-detail-log-compact .history-detail-log-header-toggle {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
 }
 .history-detail-log-compact .history-detail-log-row {
-  gap: 6px;
-  min-height: 28px;
+  gap: 5px;
+  min-height: 20px;
   padding-inline: 6px;
 }
 .history-detail-log-compact .history-detail-log-row-main {
   grid-template-columns: var(--log-col-level) minmax(0, 1fr);
-  gap: 6px;
-  font-size: 11.5px;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.2;
 }
 .history-detail-log-compact .history-detail-log-badge {
-  padding: 0 5px;
+  padding: 0 4px;
   font-size: 9.5px;
+  line-height: 1.35;
 }
 .history-detail-log-compact .history-detail-log-icon-btn {
-  width: 22px;
-  height: 22px;
+  width: 17px;
+  height: 17px;
 }
 .history-detail-log-compact .history-detail-log-inline-detail {
   padding: 6px 8px 8px;
