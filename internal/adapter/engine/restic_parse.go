@@ -27,10 +27,11 @@ const (
 )
 
 type backupEvent struct {
-	kind     backupEventKind
-	progress domain.Progress
-	summary  domain.BackupResult
-	errorMsg string
+	kind      backupEventKind
+	progress  domain.Progress
+	summary   domain.BackupResult
+	errorMsg  string
+	errorItem string
 }
 
 func parseBackupNDJSONLine(line string) (backupEvent, error) {
@@ -89,7 +90,7 @@ func parseBackupNDJSONBytes(line []byte) (backupEvent, error) {
 		if raw.Item != "" {
 			msg = raw.Item + ": " + msg
 		}
-		return backupEvent{kind: backupEventError, errorMsg: msg}, nil
+		return backupEvent{kind: backupEventError, errorMsg: msg, errorItem: raw.Item}, nil
 	default:
 		return backupEvent{kind: backupEventUnknown}, nil
 	}

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -263,42 +263,41 @@ func (m *RcloneMirror) runRclone(
 		return port.MirrorSyncResult{}, domain.WrapCodedError(domain.ErrCodeEngineFailed, err, map[string]any{"detail": err.Error()})
 	}
 
-	stderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+	rawStderrBuf := newHeadTailBuffer(detailLogHeadBytes, detailLogTailBytes)
+	detailBuf := domain.NewJSONLogBuffer(detailLogHeadBytes, detailLogTailBytes)
 	var tracker rcloneMirrorStatsTracker
 	var statsMu sync.Mutex
 
 	scanDone := make(chan struct{})
 	go func() {
 		defer close(scanDone)
-		reader := bufio.NewReaderSize(io.TeeReader(stderrPipe, stderrBuf), 64*1024)
-		for {
-			line, readErr := reader.ReadBytes('\n')
-			if len(line) > 0 {
-				statsMu.Lock()
-				progress, hasProgress := tracker.consumeLine(line)
-				statsMu.Unlock()
-				if hasProgress && onProgress != nil {
-					onProgress(progress)
-				}
+		stderrReader := io.TeeReader(stderrPipe, rawStderrBuf)
+		_ = readBoundedLines(stderrReader, func(line []byte) {
+			statsMu.Lock()
+			progress, hasProgress := tracker.consumeLine(line)
+			statsMu.Unlock()
+			if normalized := domain.NormalizeJSONLLine(string(line), domain.LogSourceRclone, domain.LogLevelInfo, "stderr", op, time.Now().UTC()); normalized != "" {
+				detailBuf.WriteLine(normalized)
 			}
-			if readErr != nil {
-				break
+			if hasProgress && onProgress != nil {
+				onProgress(progress)
 			}
-		}
+		})
+		_, _ = io.Copy(io.Discard, stderrReader)
 	}()
 
-	waitErr := cmd.Wait()
 	<-scanDone
+	waitErr := cmd.Wait()
 
-	stderrStr := stderrBuf.String()
+	detailLog := detailBuf.String()
 	if waitErr != nil {
 		return port.MirrorSyncResult{
-			DetailLog: stderrStr,
-		}, classifyResticErrorForRepo(spec.URI, op, ctx.Err(), extractExitCode(waitErr), stderrStr, waitErr)
+			DetailLog: detailLog,
+		}, classifyResticErrorForRepo(spec.URI, op, ctx.Err(), extractExitCode(waitErr), rawStderrBuf.String(), waitErr)
 	}
 
 	statsMu.Lock()
-	res := tracker.summarize(stderrStr)
+	res := tracker.summarize(detailLog)
 	statsMu.Unlock()
 	return res, nil
 }

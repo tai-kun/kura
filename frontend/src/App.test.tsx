@@ -148,7 +148,12 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
     const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
     expect(copyBtn.textContent).toContain("詳細ログをコピー");
-    expect(document.querySelector(".history-detail-log-pre")?.textContent).toBe(
+    expect(screen.getByRole("tab", { name: "表形式" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("list", { name: "詳細ログ一覧" }).textContent).toContain(
+      "disk full on /mnt/backup",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL形式" }));
+    expect(screen.getByRole("list", { name: "JSONL形式ログ" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
   });
@@ -342,7 +347,8 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     const detailText = screen.getByText("GET https://api.github.com/releases/latest: i/o timeout");
     expect(detailText).toBeTruthy();
     const detailBox = detailText.closest(".notif-detail-box");
-    expect(detailBox?.querySelector(".notif-detail-footer button")).not.toBeNull();
+    expect(detailBox?.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(detailBox?.querySelector("button.notif-detail-copy")).not.toBeNull();
   });
 
   it("highlights PQ-TLS not-ready status in error color with remediation help popover", async () => {

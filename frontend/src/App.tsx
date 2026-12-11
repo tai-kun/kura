@@ -31,6 +31,7 @@ import { For, Loading, Match, Show, Switch, createMemo, createSignal, onCleanup 
 import { createSecondaryTarget, kuraApi, openExternalUrl, parseKuraError } from "./api/kura";
 import type { ParsedKuraError } from "./api/kura";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { extractErrorSummaryDetail } from "./lib/detailLog";
 import { getLanguageOptions, isSupportedLanguage, translate } from "./lib/i18n";
 import { FieldHelp } from "./components/FieldHelp";
 import {
@@ -421,10 +422,7 @@ function AppWorkspace() {
       }
     }
     if (!("detail" in params) && rec.detailLog) {
-      const firstLine = rec.detailLog
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.length > 0);
+      const firstLine = extractErrorSummaryDetail(rec.detailLog);
       if (firstLine) {
         params.detail = firstLine;
       }

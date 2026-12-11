@@ -2,7 +2,7 @@ import { Button } from "@ui-sdk/solid/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/solid/toast";
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { formatDateTime } from "../lib/formatters";
 import { tLang } from "../lib/i18n";
 import {
@@ -16,13 +16,12 @@ import {
   AlertTriangleIcon,
   BellIcon,
   CheckCircleIcon,
-  CheckIcon,
   ChevronRightIcon,
-  CopyIcon,
   InfoCircleIcon,
   XCircleIcon,
   XIcon,
 } from "./Icons";
+import { RunDetailLog } from "./RunDetailLog";
 
 function SeverityIcon(props: { severity: NotificationSeverity }) {
   return (
@@ -52,37 +51,9 @@ function SeverityIcon(props: { severity: NotificationSeverity }) {
   );
 }
 
-function NotificationDetailCollapsible(props: { detail: string; lang: Language }) {
+function NotificationDetailCollapsible(props: { id: string; detail: string; lang: Language }) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
-  const [copied, setCopied] = createSignal(false);
-  let copyTimer: number | null = null;
-
-  onCleanup(() => {
-    if (copyTimer !== null) {
-      window.clearTimeout(copyTimer);
-      copyTimer = null;
-    }
-  });
-
-  const handleCopy = () => {
-    if (!navigator.clipboard?.writeText) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(props.detail)
-      .then(() => {
-        setCopied(true);
-        if (copyTimer !== null) {
-          window.clearTimeout(copyTimer);
-        }
-        copyTimer = window.setTimeout(() => {
-          copyTimer = null;
-          setCopied(false);
-        }, 2000);
-      })
-      .catch(() => undefined);
-  };
 
   return (
     <div class="notif-detail-wrap">
@@ -92,21 +63,13 @@ function NotificationDetailCollapsible(props: { detail: string; lang: Language }
           <span>{t("common.details")}</span>
         </CollapsibleTrigger>
         <CollapsiblePanel class="notif-detail-panel">
-          <div class="notif-detail-box">
-            <pre class="notif-detail-pre">{props.detail}</pre>
-            <div class="notif-detail-footer">
-              <Button
-                type="button"
-                class="notif-detail-copy"
-                aria-label={t("common.copy_details")}
-                onClick={handleCopy}
-              >
-                <Show when={copied()} fallback={<CopyIcon size={13} />}>
-                  <CheckIcon size={13} />
-                </Show>
-                <span>{copied() ? t("common.copied") : t("common.copy")}</span>
-              </Button>
-            </div>
+          <div class="notif-detail-box notif-detail-box-log">
+            <RunDetailLog
+              runId={`notif-${props.id}`}
+              detail={props.detail}
+              lang={props.lang}
+              variant="compact"
+            />
           </div>
         </CollapsiblePanel>
       </Collapsible>
@@ -245,7 +208,11 @@ export function NotificationCenterButton(props: {
                     </Show>
                     <Show when={n.detail}>
                       {(detail) => (
-                        <NotificationDetailCollapsible detail={detail()} lang={props.lang} />
+                        <NotificationDetailCollapsible
+                          id={n.id}
+                          detail={detail()}
+                          lang={props.lang}
+                        />
                       )}
                     </Show>
                     <div class="notif-item-time">{formatDateTime(n.createdAt, props.lang)}</div>

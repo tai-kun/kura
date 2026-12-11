@@ -7,6 +7,7 @@ import {
   parseKuraError,
   resetFallbackApiForTest,
 } from "../api/kura";
+import { extractErrorSummaryDetail } from "../lib/detailLog";
 import { isSupportedLanguage } from "../lib/i18n";
 import { BUILTIN_DEFAULT_EXCLUDE_PATTERNS, INPUT_LIMITS } from "../lib/limits";
 import type {
@@ -152,10 +153,7 @@ function formatRunErrorDetailFromStore(rec: RunRecord): string | undefined {
     }
   }
   if (!("detail" in params) && rec.detailLog) {
-    const firstLine = rec.detailLog
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
+    const firstLine = extractErrorSummaryDetail(rec.detailLog);
     if (firstLine) {
       params.detail = firstLine;
     }

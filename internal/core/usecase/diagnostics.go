@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/domain"
 	"github.com/tai-kun/kura/internal/core/port"
@@ -120,8 +122,8 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 
 	if u.envChecker != nil {
 		health := u.envChecker.Check(ctx, cfg, u.appVersion)
-		raw, _ := json.MarshalIndent(health, "", "  ")
-		if err := writeZipEntry(zw, "env_health.json", sanitize(string(raw))); err != nil {
+		encoded, _ := marshalSanitizedJSON(health, sanitize)
+		if err := writeZipEntry(zw, "env_health.json", encoded); err != nil {
 			_ = zw.Close()
 			return err
 		}
@@ -133,8 +135,8 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 			return err
 		}
 	} else {
-		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := writeZipEntry(zw, "config.json", sanitize(string(raw))); err != nil {
+		encoded, _ := marshalSanitizedJSON(cfg, sanitize)
+		if err := writeZipEntry(zw, "config.json", encoded); err != nil {
 			_ = zw.Close()
 			return err
 		}
@@ -143,8 +145,9 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 	if u.history != nil {
 		runs, err := u.history.QueryRuns(ctx, domain.RunFilter{Limit: 200})
 		if err == nil {
-			raw, _ := json.MarshalIndent(runs, "", "  ")
-			if err := writeZipEntry(zw, "recent_runs.json", sanitize(string(raw))); err != nil {
+			sanitizedRuns := sanitizeRunRecords(runs, sanitize)
+			raw, _ := json.MarshalIndent(sanitizedRuns, "", "  ")
+			if err := writeZipEntry(zw, "recent_runs.json", string(raw)); err != nil {
 				_ = zw.Close()
 				return err
 			}
@@ -175,6 +178,10 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 }
 
 func writeLogsToZip(zw *zip.Writer, logsDir string, sanitize func(string) string) error {
+	return writeLogsToZipWithLimits(zw, logsDir, sanitize, maxDiagLogFileBytes, maxDiagTotalLogBytes)
+}
+
+func writeLogsToZipWithLimits(zw *zip.Writer, logsDir string, sanitize func(string) string, maxFileBytes, maxTotalBytes int64) error {
 	root, err := os.OpenRoot(logsDir)
 	if err != nil {
 		return nil //nolint:nilerr // missing logs directory is non-fatal for diagnostics
@@ -201,11 +208,11 @@ func writeLogsToZip(zw *zip.Writer, logsDir string, sanitize func(string) string
 		if lerr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		remaining := maxDiagTotalLogBytes - totalRead
+		remaining := maxTotalBytes - totalRead
 		if remaining <= 0 {
 			break
 		}
-		limit := int64(maxDiagLogFileBytes)
+		limit := maxFileBytes
 		if remaining < limit {
 			limit = remaining
 		}
@@ -213,17 +220,68 @@ func writeLogsToZip(zw *zip.Writer, logsDir string, sanitize func(string) string
 		if ferr != nil {
 			continue
 		}
-		raw, rerr := io.ReadAll(io.LimitReader(f, limit))
+		raw, truncated, omittedBytes, rerr := readLatestLogTail(f, info.Size(), limit)
 		_ = f.Close()
 		if rerr != nil {
 			continue
 		}
 		totalRead += int64(len(raw))
-		if err := writeZipEntry(zw, filepath.Join("logs", name), sanitize(string(raw))); err != nil {
+		content := domain.RedactJSONL(string(raw), sanitize)
+		if truncated {
+			if omittedBytes < 1 {
+				omittedBytes = 1
+			}
+			truncLine := domain.FormatJSONLogEntry(domain.JSONLogEntry{
+				Time:   time.Now().UTC().Format(time.RFC3339Nano),
+				Level:  domain.LogLevelWarn,
+				Source: domain.LogSourceKura,
+				Event:  "log_truncated",
+				Msg:    fmt.Sprintf("diagnostic log file truncated to latest %d bytes", limit),
+				Attrs:  map[string]any{"omitted_bytes": omittedBytes},
+			})
+			if content == "" {
+				content = truncLine
+			} else {
+				content = truncLine + "\n" + content
+			}
+		}
+		if err := writeZipEntry(zw, filepath.Join("logs", name), content); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func readLatestLogTail(f *os.File, fileSize, limit int64) ([]byte, bool, int64, error) {
+	if fileSize > limit {
+		offset := fileSize - limit
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, false, 0, err
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, limit))
+		if err != nil {
+			return nil, false, 0, err
+		}
+		raw, dropped := dropLeadingPartialLine(raw)
+		return raw, true, offset + dropped, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if int64(len(raw)) > limit {
+		offset := int64(len(raw)) - limit
+		raw, dropped := dropLeadingPartialLine(raw[offset:])
+		return raw, true, offset + dropped, nil
+	}
+	return raw, false, 0, nil
+}
+
+func dropLeadingPartialLine(raw []byte) ([]byte, int64) {
+	if firstNL := bytes.IndexByte(raw, '\n'); firstNL >= 0 {
+		return raw[firstNL+1:], int64(firstNL + 1)
+	}
+	return nil, int64(len(raw))
 }
 
 // RedactDiagnosticText unconditionally strips secrets and optionally anonymizes home paths, hostnames, and usernames.
@@ -390,4 +448,44 @@ func writeZipEntry(zw *zip.Writer, name, content string) error {
 		return domain.IOError(err, fmt.Sprintf("zip write %s: %v", name, err))
 	}
 	return nil
+}
+
+func marshalSanitizedJSON(v any, sanitize func(string) string) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "{}", err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return "{}", err
+	}
+	sanitized := domain.TransformJSONValue(decoded, sanitize)
+	out, err := json.MarshalIndent(sanitized, "", "  ")
+	if err != nil {
+		return "{}", err
+	}
+	return string(out), nil
+}
+
+func sanitizeRunRecords(runs []domain.RunRecord, sanitize func(string) string) []domain.RunRecord {
+	out := make([]domain.RunRecord, len(runs))
+	for i, r := range runs {
+		r.ID = sanitize(r.ID)
+		r.ProfileID = sanitize(r.ProfileID)
+		r.TargetID = sanitize(r.TargetID)
+		r.SnapshotID = sanitize(r.SnapshotID)
+		r.ErrorCode = sanitize(r.ErrorCode)
+		if len(r.ErrorParams) > 0 {
+			if m, ok := domain.TransformJSONValue(r.ErrorParams, sanitize).(map[string]any); ok {
+				r.ErrorParams = m
+			}
+		}
+		if r.DetailLog != "" {
+			r.DetailLog = domain.RedactJSONL(r.DetailLog, sanitize)
+		}
+		out[i] = r
+	}
+	return out
 }

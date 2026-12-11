@@ -83,14 +83,18 @@ func run(args []string) int {
 		return 1
 	}
 
-	// Structured diagnostic logs are fixed to English; password-helper suppresses all log output.
+	// password-helper must never emit log output because restic reads stdout verbatim.
 	isPasswordHelper := len(args) > 0 && args[0] == "password-helper"
-	if !isPasswordHelper {
+	if isPasswordHelper {
+		slog.SetDefault(slog.New(slog.DiscardHandler))
+	} else {
 		_ = os.MkdirAll(plat.Paths.StateDir, 0o700)
 		logPath := filepath.Join(plat.Paths.StateDir, "kura.jsonl")
 		if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // app-managed JSONL log in 0700 state dir
 			defer func() { _ = lf.Close() }()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(lf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			slog.SetDefault(slog.New(domain.NewJSONLogHandler(lf, slog.LevelInfo)))
+		} else {
+			slog.SetDefault(slog.New(slog.DiscardHandler))
 		}
 	}
 
@@ -102,6 +106,7 @@ func run(args []string) int {
 	configStore := store.NewTOMLConfigStore(configPath, version)
 	historyStore, err := store.NewSQLiteHistoryStore(ctx, historyPath)
 	if err != nil {
+		slog.Error("failed to open history store", "event", "startup_error", "error", err)
 		fmt.Fprintf(os.Stderr, "failed to open history store: %v\n", err)
 		return 1
 	}
@@ -109,6 +114,7 @@ func run(args []string) int {
 
 	translator, err := i18n.NewEmbeddedTranslator()
 	if err != nil {
+		slog.Error("failed to load locale catalogs", "event", "startup_error", "error", err)
 		fmt.Fprintf(os.Stderr, "failed to load locale catalogs: %v\n", err)
 		return 1
 	}
@@ -231,6 +237,7 @@ func run(args []string) int {
 
 	distFS, err := loadFrontendAssets()
 	if err != nil {
+		slog.Error("failed to load embedded frontend assets", "event", "startup_error", "error", err)
 		fmt.Fprintf(os.Stderr, "failed to load embedded frontend assets: %v\n", err)
 		return 1
 	}
@@ -244,6 +251,7 @@ func run(args []string) int {
 		backupUC.WaitActiveRuns(5 * time.Second)
 		_ = restoreUC.UnmountAll()
 	}); err != nil {
+		slog.Error("GUI exited with error", "event", "gui_error", "error", err)
 		fmt.Fprintf(os.Stderr, "GUI exited with error: %v\n", err)
 		return 1
 	}
