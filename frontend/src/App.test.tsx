@@ -148,7 +148,12 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
     const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
     expect(copyBtn.textContent).toContain("詳細ログをコピー");
-    expect(document.querySelector(".history-detail-log-pre")?.textContent).toBe(
+    expect(screen.getByRole("tab", { name: "表形式" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("list", { name: "詳細ログ一覧" }).textContent).toContain(
+      "disk full on /mnt/backup",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "生 JSONL" }));
+    expect(screen.getByRole("list", { name: "生 JSONL ログ" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
   });

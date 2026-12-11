@@ -1,0 +1,314 @@
+export type LogLevel = "debug" | "info" | "warn" | "error" | "plain";
+
+export interface ParsedLogEntry {
+  index: number;
+  lineNumber: number;
+  raw: string;
+  isJson: boolean;
+  time?: string;
+  level: LogLevel;
+  source?: string;
+  msg: string;
+  extraFields: ReadonlyArray<readonly [string, string]>;
+}
+
+export interface ParsedDetailLog {
+  entries: ReadonlyArray<ParsedLogEntry>;
+  maxLineLength: number;
+}
+
+const TIME_KEYS = ["time", "ts", "timestamp"] as const;
+const LEVEL_KEYS = ["level", "lvl", "severity"] as const;
+const SOURCE_KEYS = ["source", "component", "logger", "engine"] as const;
+const MSG_KEYS = ["msg", "message", "error"] as const;
+const PRIORITY_EXTRA_KEYS = ["event", "stream", "error_code", "item"] as const;
+
+const TIME_HMS_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+const TIME_HMS_MS_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  hourCycle: "h23",
+});
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonObject | ReadonlyArray<JsonValue>;
+interface JsonObject {
+  [key: string]: JsonValue | undefined;
+}
+
+function isPlainRecord(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatFieldValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (value === null) {
+    return "null";
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function pickStringField(
+  obj: JsonObject,
+  keys: ReadonlyArray<string>,
+  consumed: Set<string>,
+): string | undefined {
+  for (const key of keys) {
+    if (!Object.hasOwn(obj, key)) {
+      continue;
+    }
+    const value = obj[key];
+    if (value === undefined || value === null) {
+      continue;
+    }
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        consumed.add(key);
+        return value;
+      }
+      continue;
+    }
+    if (typeof value === "number" || typeof value === "boolean") {
+      consumed.add(key);
+      return String(value);
+    }
+    if (isPlainRecord(value) || Array.isArray(value)) {
+      consumed.add(key);
+      return formatFieldValue(value);
+    }
+  }
+  return undefined;
+}
+
+function normalizeLevel(rawLevel: string | undefined, messageType: unknown): LogLevel {
+  if (rawLevel) {
+    switch (rawLevel.trim().toLowerCase()) {
+      case "debug":
+      case "trace": {
+        return "debug";
+      }
+      case "info":
+      case "information":
+      case "notice": {
+        return "info";
+      }
+      case "warn":
+      case "warning": {
+        return "warn";
+      }
+      case "error":
+      case "err":
+      case "fatal":
+      case "critical":
+      case "panic": {
+        return "error";
+      }
+      default: {
+        break;
+      }
+    }
+  }
+  if (typeof messageType === "string" && messageType.trim().toLowerCase() === "error") {
+    return "error";
+  }
+  return rawLevel ? "plain" : "info";
+}
+
+function parseJsonLine(raw: string, index: number): ParsedLogEntry {
+  const lineNumber = index + 1;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  if (!isPlainRecord(parsed)) {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  const consumed = new Set<string>();
+  const time = pickStringField(parsed, TIME_KEYS, consumed);
+  const rawLevel = pickStringField(parsed, LEVEL_KEYS, consumed);
+  const level = normalizeLevel(rawLevel, parsed.message_type);
+
+  let source = pickStringField(parsed, SOURCE_KEYS, consumed);
+  if (!source && typeof parsed.message_type === "string" && parsed.message_type.trim().length > 0) {
+    source = parsed.message_type.trim();
+    consumed.add("message_type");
+  }
+
+  let msg = pickStringField(parsed, MSG_KEYS, consumed);
+  if (!msg) {
+    if (typeof parsed.event === "string" && parsed.event.trim().length > 0) {
+      msg = parsed.event;
+    } else {
+      msg = trimmed;
+    }
+  }
+
+  const extraFields: Array<readonly [string, string]> = [];
+  const addedExtraKeys = new Set<string>();
+
+  const pushExtra = (key: string, value: unknown) => {
+    if (value === undefined) {
+      return;
+    }
+    const formatted = formatFieldValue(value);
+    extraFields.push([key, formatted]);
+    addedExtraKeys.add(key);
+  };
+
+  for (const key of PRIORITY_EXTRA_KEYS) {
+    if (Object.hasOwn(parsed, key) && !consumed.has(key)) {
+      consumed.add(key);
+      pushExtra(key, parsed[key]);
+    }
+  }
+
+  if (Object.hasOwn(parsed, "attrs") && !consumed.has("attrs")) {
+    consumed.add("attrs");
+    const attrs = parsed.attrs;
+    if (isPlainRecord(attrs)) {
+      for (const [k, v] of Object.entries(attrs)) {
+        const displayKey = addedExtraKeys.has(k) ? `attrs.${k}` : k;
+        pushExtra(displayKey, v);
+      }
+    } else if (attrs !== undefined && attrs !== null) {
+      pushExtra("attrs", attrs);
+    }
+  }
+
+  for (const [key, value] of Object.entries(parsed)) {
+    if (consumed.has(key)) {
+      continue;
+    }
+    pushExtra(key, value);
+  }
+
+  return {
+    index,
+    lineNumber,
+    raw,
+    isJson: true,
+    time,
+    level,
+    source,
+    msg,
+    extraFields,
+  };
+}
+
+/** Parses a JSONL or legacy plain-text detail log into structured entries. */
+export function parseDetailLog(raw: string): ParsedDetailLog {
+  const normalized = raw.replace(/(?:\r?\n)+$/, "");
+  if (normalized.length === 0) {
+    return { entries: [], maxLineLength: 0 };
+  }
+  const lines = normalized.split(/\r?\n/);
+  const entries: Array<ParsedLogEntry> = [];
+  let maxLineLength = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (line.length > maxLineLength) {
+      maxLineLength = line.length;
+    }
+    entries.push(parseJsonLine(line, i));
+  }
+
+  return { entries, maxLineLength };
+}
+
+/** Formats an ISO timestamp string into local HH:mm:ss (or HH:mm:ss.SSS when fractional ms are present). */
+export function formatLogTime(iso?: string): string {
+  if (!iso) {
+    return "";
+  }
+  const trimmed = iso.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) {
+    return trimmed;
+  }
+  if (date.getMilliseconds() !== 0) {
+    return TIME_HMS_MS_FORMATTER.format(date);
+  }
+  return TIME_HMS_FORMATTER.format(date);
+}
+
+/** Extracts a concise human-readable error message from a JSONL or plain-text detail log. */
+export function extractErrorSummaryDetail(detailLog?: string): string {
+  if (!detailLog) {
+    return "";
+  }
+  const { entries } = parseDetailLog(detailLog);
+  let firstFallback = "";
+
+  for (const entry of entries) {
+    const trimmedRaw = entry.raw.trim();
+    if (trimmedRaw.length === 0) {
+      continue;
+    }
+    if (entry.isJson && entry.level === "error") {
+      const msg = entry.msg.trim();
+      if (msg.length > 0) {
+        return msg;
+      }
+    }
+    if (firstFallback.length === 0) {
+      firstFallback = entry.isJson ? entry.msg.trim() || trimmedRaw : trimmedRaw;
+    }
+  }
+
+  return firstFallback;
+}

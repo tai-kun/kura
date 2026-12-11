@@ -21,14 +21,8 @@ import { intlLocale, tLang } from "../lib/i18n";
 import type { NormalizedRunRecord, TranslateFn } from "../state/kuraSelectors";
 import type { Language, Profile, RunRecord } from "../types/kura";
 import { ConfirmDialog, EmptyState } from "./FormControls";
-import {
-  CheckIcon,
-  ChevronIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  CopyIcon,
-  MinusIcon,
-} from "./Icons";
+import { CheckIcon, ChevronIcon, ChevronLeftIcon, ChevronRightIcon, MinusIcon } from "./Icons";
+import { RunDetailLog } from "./RunDetailLog";
 import { VirtualList } from "./VirtualList";
 
 export interface RunHistoryFilterOption {
@@ -205,57 +199,6 @@ function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"
     default:
       return "badge warn";
   }
-}
-
-function RunDetailLog(props: { detail: string; lang: Language }) {
-  const t = (key: string) => tLang(props.lang, key);
-  const [copied, setCopied] = createSignal(false);
-  let copyTimer: number | null = null;
-
-  onCleanup(() => {
-    if (copyTimer !== null) {
-      window.clearTimeout(copyTimer);
-      copyTimer = null;
-    }
-  });
-
-  const handleCopy = () => {
-    if (!navigator.clipboard?.writeText) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(props.detail)
-      .then(() => {
-        setCopied(true);
-        if (copyTimer !== null) {
-          window.clearTimeout(copyTimer);
-        }
-        copyTimer = window.setTimeout(() => {
-          copyTimer = null;
-          setCopied(false);
-        }, 2000);
-      })
-      .catch(() => undefined);
-  };
-
-  return (
-    <div class="history-detail-log">
-      <div class="history-detail-log-actions">
-        <Button
-          type="button"
-          class="notif-detail-copy"
-          aria-label={t("diagnostics.detail.copy_log")}
-          onClick={handleCopy}
-        >
-          <Show when={copied()} fallback={<CopyIcon size={12} />}>
-            <CheckIcon size={12} />
-          </Show>
-          <span>{copied() ? t("common.copied") : t("diagnostics.detail.copy_log")}</span>
-        </Button>
-      </div>
-      <pre class="history-detail-log-pre">{props.detail}</pre>
-    </div>
-  );
 }
 
 function ColumnFilterHeader(props: {
@@ -974,7 +917,9 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                   </Show>
                 </dl>
                 <Show when={run().detailLog}>
-                  {(detail) => <RunDetailLog detail={detail()} lang={props.lang} />}
+                  {(detail) => (
+                    <RunDetailLog runId={run().id} detail={detail()} lang={props.lang} />
+                  )}
                 </Show>
               </div>
             )}

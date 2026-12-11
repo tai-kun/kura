@@ -12,6 +12,11 @@ interface VirtualListProps<T> {
   getKey: (item: T, index: number) => string;
   renderItem: (item: T, index: number) => JSX.Element;
   ariaLabel: string;
+  class?: string;
+  itemClass?: string;
+  horizontalScroll?: boolean;
+  contentMinWidth?: string;
+  resetScrollKey?: string;
 }
 
 const DEFAULT_STICKY_HEADER_HEIGHT = 36;
@@ -23,6 +28,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   const [containerEl, setContainerEl] = createSignal<HTMLDivElement | null>(null);
   const [headerEl, setHeaderEl] = createSignal<HTMLDivElement | null>(null);
 
+  let containerNode: HTMLDivElement | null = null;
   let rafId: number | null = null;
   let pendingTop = 0;
 
@@ -32,6 +38,18 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       rafId = null;
     }
   });
+
+  createEffect(
+    () => props.resetScrollKey,
+    () => {
+      if (containerNode) {
+        containerNode.scrollTop = 0;
+        containerNode.scrollLeft = 0;
+      }
+      pendingTop = 0;
+      setScrollTop(0);
+    },
+  );
 
   const safeItemHeight = createMemo(() => Math.max(1, props.itemHeight));
   const overscan = () => props.overscan ?? 4;
@@ -156,7 +174,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     }
     rafId = requestAnimationFrame(() => {
       rafId = null;
-      const el = containerEl();
+      const el = containerNode;
       const domMax = el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
       const effectiveMax = Math.max(maxScrollTop(), domMax);
       const nextTop = Math.min(pendingTop, effectiveMax);
@@ -167,8 +185,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     });
   };
 
-  const containerStyle = createMemo<JSX.CSSProperties>(() =>
-    fillHeight()
+  const containerStyle = createMemo<JSX.CSSProperties>(() => {
+    const base: JSX.CSSProperties = fillHeight()
       ? {
           height: "100%",
           flex: 1,
@@ -184,12 +202,45 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           "scrollbar-gutter": "stable",
           position: "relative",
           contain: props.stickyHeader ? "layout style" : "strict",
-        },
-  );
+        };
+    if (props.horizontalScroll) {
+      base["overflow-x"] = "auto";
+    }
+    return base;
+  });
+
+  const spacerStyle = createMemo<JSX.CSSProperties>(() => {
+    const style: JSX.CSSProperties = {
+      height: `${totalHeight()}px`,
+      position: "relative",
+    };
+    if (props.contentMinWidth) {
+      style["min-width"] = props.contentMinWidth;
+    }
+    return style;
+  });
+
+  const viewportSliceStyle = createMemo<JSX.CSSProperties>(() => {
+    const style: JSX.CSSProperties = {
+      position: "absolute",
+      "inset-inline": 0,
+      top: 0,
+      transform: `translate3d(0, ${offsetY()}px, 0)`,
+      "will-change": "transform",
+    };
+    if (props.contentMinWidth) {
+      style["min-width"] = props.contentMinWidth;
+    }
+    return style;
+  });
 
   return (
     <div
-      ref={setContainerEl}
+      ref={(el) => {
+        containerNode = el;
+        setContainerEl(el);
+      }}
+      class={props.class}
       role="list"
       tabindex={0}
       aria-label={props.ariaLabel}
@@ -206,16 +257,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         </div>
       </Show>
       <Show when={!(props.items.length === 0 && props.emptyState)} fallback={props.emptyState}>
-        <div style={{ height: `${totalHeight()}px`, position: "relative" }}>
-          <div
-            style={{
-              position: "absolute",
-              "inset-inline": 0,
-              top: 0,
-              transform: `translate3d(0, ${offsetY()}px, 0)`,
-              "will-change": "transform",
-            }}
-          >
+        <div style={spacerStyle()}>
+          <div style={viewportSliceStyle()}>
             <For each={visibleKeys()}>
               {(key) => {
                 const entry = createMemo(() => visibleSlice().byKey.get(key), {
@@ -225,6 +268,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                   <Show when={entry()}>
                     {(e) => (
                       <div
+                        class={props.itemClass}
                         role="listitem"
                         aria-setsize={props.items.length}
                         aria-posinset={e().index + 1}
