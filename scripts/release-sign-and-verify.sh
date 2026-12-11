@@ -66,6 +66,8 @@ for archive in "${archives[@]}"; do
           win_archive_path="$(cygpath -w "${archive_path}")"
           win_verify_dir="$(cygpath -w "${VERIFY_DIR}")"
         fi
+        # PowerShell reads $env:... directly; single quotes prevent bash expansion.
+        # shellcheck disable=SC2016
         PS_ARCHIVE_PATH="${win_archive_path}" PS_DEST_DIR="${win_verify_dir}" \
           powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:PS_ARCHIVE_PATH -DestinationPath $env:PS_DEST_DIR -Force'
       fi
