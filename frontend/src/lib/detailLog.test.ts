@@ -4,6 +4,7 @@ import {
   estimateLogTextWidth,
   formatFieldValue,
   formatLogEntryText,
+  formatLogEntryTextLines,
   formatLogTime,
   parseDetailLog,
 } from "./detailLog";
@@ -311,5 +312,27 @@ describe("formatLogEntryText", () => {
     expect(formatLogEntryText(parsed.entries[1])).toBe("raw plain line");
     expect(estimateLogTextWidth("abc")).toBe(3);
     expect(estimateLogTextWidth("日本語")).toBe(6);
+  });
+
+  it("splits multiline rclone stats messages into single-line rows without embedded newlines or tabs", () => {
+    const raw = JSON.stringify({
+      time: "2026-12-10T03:04:05Z",
+      level: "info",
+      source: "rclone",
+      msg: "\nTransferred:   \t 0 B / 0 B, -, 0 B/s\r\nChecks: 42 / 42, 100%\nElapsed time: 1.2s\n\n",
+      stats: { transfers: 0 },
+    });
+    const parsed = parseDetailLog(raw);
+
+    const lines = formatLogEntryTextLines(parsed.entries[0]);
+
+    expect(lines).toHaveLength(4);
+    for (const line of lines) {
+      expect(line).not.toMatch(/[\r\n\t]/);
+    }
+    expect(lines[0]).toContain("[INFO] [rclone] Transferred:      0 B / 0 B, -, 0 B/s");
+    expect(lines[1]).toBe("  Checks: 42 / 42, 100%");
+    expect(lines[2]).toBe("  Elapsed time: 1.2s");
+    expect(lines[3]).toContain('stats={"transfers":0}');
   });
 });
