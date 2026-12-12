@@ -76,6 +76,7 @@
   "diagnostics.detail.empty": "從清單選擇紀錄以檢視詳細資訊",
   "diagnostics.detail.resize_label": "調整執行紀錄清單與詳細資訊面板大小",
   "diagnostics.detail.duration": "耗時",
+  "diagnostics.detail.operation_label": "作業內容",
   "diagnostics.status.running_ellipsis": "執行中…",
   "diagnostics.select_all": "全選",
   "diagnostics.select_row": "選擇此紀錄",

@@ -76,6 +76,7 @@
   "diagnostics.detail.empty": "一覧から履歴を選択すると詳細が表示されます",
   "diagnostics.detail.resize_label": "実行履歴一覧と詳細ペインのサイズ変更",
   "diagnostics.detail.duration": "所要時間",
+  "diagnostics.detail.operation_label": "作業内容",
   "diagnostics.status.running_ellipsis": "実行中…",
   "diagnostics.select_all": "すべて選択",
   "diagnostics.select_row": "この履歴を選択",

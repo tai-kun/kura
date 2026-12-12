@@ -916,18 +916,10 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                 <dl class="detail-grid history-detail-meta" style={{ "margin-top": 0 }}>
                   <dt>{props.t("diagnostics.col.started_at")}</dt>
                   <dd>{formatDateTime(run().startedAt, props.lang)}</dd>
+                  <dt>{props.t("diagnostics.detail.operation_label")}</dt>
+                  <dd>{props.opLabel(run().operation)}</dd>
                   <dt>{props.t("diagnostics.col.finished_at")}</dt>
                   <dd>{formatRunFinishedAt(run(), props.lang, props.t)}</dd>
-                  <Show when={selectedDuration()}>
-                    {(dur) => (
-                      <>
-                        <dt>{props.t("diagnostics.detail.duration")}</dt>
-                        <dd>{dur()}</dd>
-                      </>
-                    )}
-                  </Show>
-                  <dt>{props.t("diagnostics.col.operation")}</dt>
-                  <dd>{props.opLabel(run().operation)}</dd>
                   <dt>{props.t("diagnostics.detail.files_label")}</dt>
                   <dd>
                     {props.t("diagnostics.detail.files_value", {
@@ -936,6 +928,8 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                       unmodified: run().filesUnmodified,
                     })}
                   </dd>
+                  <dt>{props.t("diagnostics.detail.duration")}</dt>
+                  <dd>{selectedDuration() ?? "—"}</dd>
                   <dt>{props.t("diagnostics.detail.bytes_label")}</dt>
                   <dd>
                     {isGDriveRun(run())

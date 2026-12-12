@@ -76,6 +76,7 @@
   "diagnostics.detail.empty": "목록에서 기록을 선택하면 상세 정보가 표시됩니다",
   "diagnostics.detail.resize_label": "실행 기록 목록과 상세 패널 크기 조절",
   "diagnostics.detail.duration": "소요 시간",
+  "diagnostics.detail.operation_label": "작업 내용",
   "diagnostics.status.running_ellipsis": "실행 중…",
   "diagnostics.select_all": "모두 선택",
   "diagnostics.select_row": "이 기록 선택",

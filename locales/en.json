@@ -76,6 +76,7 @@
   "diagnostics.detail.empty": "Select a run from the list to view details",
   "diagnostics.detail.resize_label": "Resize run history list and details pane",
   "diagnostics.detail.duration": "Duration",
+  "diagnostics.detail.operation_label": "Operation",
   "diagnostics.status.running_ellipsis": "Running…",
   "diagnostics.select_all": "Select all",
   "diagnostics.select_row": "Select this run",
