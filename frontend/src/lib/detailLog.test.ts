@@ -335,4 +335,33 @@ describe("formatLogEntryText", () => {
     expect(lines[2]).toBe("  Elapsed time: 1.2s");
     expect(lines[3]).toContain('stats={"transfers":0}');
   });
+
+  it("unwraps legacy JSONL entries whose msg is itself structured JSONL", () => {
+    const inner = JSON.stringify({
+      time: "2026-12-12T09:00:01.000Z",
+      level: "warn",
+      source: "rclone",
+      event: "sync",
+      msg: "retrying upload",
+      attrs: { attempt: 2 },
+    });
+    const wrapped = JSON.stringify({
+      time: "2026-12-12T10:00:00.000Z",
+      level: "info",
+      source: "legacy",
+      event: "raw_line",
+      msg: inner,
+    });
+
+    const parsed = parseDetailLog(wrapped);
+    expect(parsed.entries).toHaveLength(1);
+    const entry = parsed.entries[0];
+    expect(entry?.time).toBe("2026-12-12T09:00:01.000Z");
+    expect(entry?.level).toBe("warn");
+    expect(entry?.source).toBe("rclone");
+    expect(entry?.msg).toBe("retrying upload");
+    expect(entry?.extraFields).toContainEqual(["event", "sync"]);
+    expect(entry?.extraFields).toContainEqual(["attempt", "2"]);
+    expect(entry?.extraFields).not.toContainEqual(["event", "raw_line"]);
+  });
 });

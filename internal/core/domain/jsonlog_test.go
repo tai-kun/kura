@@ -547,3 +547,85 @@ func TestDetailLogContainsMessage_HandlesJSONEscapes(t *testing.T) {
 		t.Fatalf("expected DetailLogContainsMessage to return false for non-matching message")
 	}
 }
+
+func TestNormalizeJSONL_UnwrapsDoubleWrappedLegacyJSONL(t *testing.T) {
+	// Arrange
+	fallback := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	innerUnified := `{"time":"2026-12-12T09:00:01Z","level":"warn","source":"rclone","event":"sync","msg":"retrying upload","attrs":{"attempt":2}}`
+	wrappedUnified, _ := json.Marshal(JSONLogEntry{
+		Time:   "2026-12-12T10:00:00Z",
+		Level:  LogLevelInfo,
+		Source: LogSourceLegacy,
+		Event:  "raw_line",
+		Msg:    innerUnified,
+	})
+	innerRestic := `{"message_type":"error","item":"/data/secret.txt","error":{"message":"permission denied"}}`
+	wrappedRestic, _ := json.Marshal(JSONLogEntry{
+		Time:   "2026-12-12T10:00:02Z",
+		Level:  LogLevelInfo,
+		Source: LogSourceLegacy,
+		Event:  "raw_line",
+		Msg:    innerRestic,
+	})
+	multiInner := `{"time":"2026-12-12T09:00:03Z","level":"info","source":"kura","msg":"line one"}` + "\n" +
+		`{"time":"2026-12-12T09:00:04Z","level":"error","source":"rclone","msg":"line two"}`
+	wrappedMulti, _ := json.Marshal(JSONLogEntry{
+		Time:   "2026-12-12T10:00:05Z",
+		Level:  LogLevelInfo,
+		Source: LogSourceLegacy,
+		Event:  "raw_line",
+		Msg:    multiInner,
+	})
+
+	// Act & Assert: IsUnifiedJSONL flags wrapped entries for re-normalization
+	if IsUnifiedJSONL(string(wrappedUnified)) {
+		t.Fatalf("expected double-wrapped legacy JSONL to return false from IsUnifiedJSONL")
+	}
+
+	raw := strings.Join([]string{string(wrappedUnified), string(wrappedRestic), string(wrappedMulti)}, "\n")
+	out := NormalizeJSONL(raw, LogSourceLegacy, LogLevelInfo, fallback)
+	if !IsUnifiedJSONL(out) {
+		t.Fatalf("expected unwrapped output to be unified JSONL, got %q", out)
+	}
+
+	lines := strings.Split(out, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 unwrapped lines, got %d: %q", len(lines), out)
+	}
+
+	entries := make([]JSONLogEntry, 0, len(lines))
+	for _, line := range lines {
+		var e JSONLogEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("unmarshal unwrapped line: %v", err)
+		}
+		entries = append(entries, e)
+	}
+
+	if entries[0].Source != LogSourceRclone || entries[0].Level != LogLevelWarn || entries[0].Msg != "retrying upload" || entries[0].Time != "2026-12-12T09:00:01Z" {
+		t.Fatalf("unexpected unwrapped unified entry: %+v", entries[0])
+	}
+	if entries[1].Source != LogSourceRestic || entries[1].Level != LogLevelError || entries[1].Msg != "permission denied" || entries[1].Item != "/data/secret.txt" {
+		t.Fatalf("unexpected unwrapped restic entry: %+v", entries[1])
+	}
+	if entries[2].Source != LogSourceKura || entries[2].Msg != "line one" {
+		t.Fatalf("unexpected unwrapped multi line 1: %+v", entries[2])
+	}
+	if entries[3].Source != LogSourceRclone || entries[3].Level != LogLevelError || entries[3].Msg != "line two" {
+		t.Fatalf("unexpected unwrapped multi line 2: %+v", entries[3])
+	}
+
+	// Direct FormatJSONLogEntry also respects inner JSONL
+	direct := FormatJSONLogEntry(JSONLogEntry{
+		Source: LogSourceLegacy,
+		Event:  "raw_line",
+		Msg:    innerUnified,
+	})
+	var directEntry JSONLogEntry
+	if err := json.Unmarshal([]byte(direct), &directEntry); err != nil {
+		t.Fatalf("unmarshal direct entry: %v", err)
+	}
+	if directEntry.Source != LogSourceRclone || directEntry.Level != LogLevelWarn || directEntry.Msg != "retrying upload" {
+		t.Fatalf("expected FormatJSONLogEntry to respect inner JSONL, got %+v", directEntry)
+	}
+}

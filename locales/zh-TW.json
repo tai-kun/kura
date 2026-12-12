@@ -624,5 +624,9 @@
   "diagnostics.detail.log_level_error": "錯誤",
   "diagnostics.detail.log_level_plain": "文字",
   "diagnostics.detail.log_expand_all": "展開所有行",
-  "diagnostics.detail.log_collapse_all": "折疊所有行"
+  "diagnostics.detail.log_collapse_all": "折疊所有行",
+  "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} 行",
+  "diagnostics.detail.log_level_filter_label": "依層級篩選",
+  "diagnostics.detail.log_level_filter_clear": "顯示全部",
+  "diagnostics.detail.log_level_filter_empty": "沒有符合所選層級的紀錄"
 }

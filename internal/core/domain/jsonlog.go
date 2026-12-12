@@ -135,6 +135,7 @@ func formatJSONLogEntryWithTransform(entry JSONLogEntry, fallbackTime time.Time,
 	if transform == nil {
 		transform = RedactSecrets
 	}
+	entry = unwrapEntryMessage(entry, fallbackTime, 0)
 	entry.Time = normalizeLogTime(entry.Time, fallbackTime)
 	entry.Level = NormalizeLogLevel(entry.Level)
 	entry.Source = NormalizeLogSource(entry.Source)
@@ -297,13 +298,16 @@ func (b *JSONLogBuffer) WriteLine(line string) {
 	if trimmed == "" {
 		return
 	}
-	if !isJSONObjectLine(trimmed) || !utf8.ValidString(trimmed) {
+	sanitized := strings.ToValidUTF8(trimmed, "\uFFFD")
+	if !isJSONObjectLine(sanitized) {
 		trimmed = FormatJSONLogEntry(JSONLogEntry{
 			Level:  LogLevelInfo,
 			Source: LogSourceKura,
 			Event:  "raw_line",
-			Msg:    strings.ToValidUTF8(trimmed, "\uFFFD"),
+			Msg:    sanitized,
 		})
+	} else if sanitized != trimmed {
+		trimmed = NormalizeJSONLLine(sanitized, LogSourceKura, LogLevelInfo, "", "", time.Now().UTC())
 	}
 
 	if !b.headFull {
@@ -453,14 +457,17 @@ func TruncateJSONL(jsonl string, maxBytes int) string {
 		if trimmed == "" {
 			continue
 		}
-		if !isJSONObjectLine(trimmed) || !utf8.ValidString(trimmed) {
+		sanitized := strings.ToValidUTF8(trimmed, "\uFFFD")
+		if !isJSONObjectLine(sanitized) {
 			trimmed = formatJSONLogEntryWithTransform(JSONLogEntry{
 				Time:   now.Format(time.RFC3339Nano),
 				Level:  LogLevelInfo,
 				Source: LogSourceLegacy,
 				Event:  "raw_line",
-				Msg:    strings.ToValidUTF8(trimmed, "\uFFFD"),
+				Msg:    sanitized,
 			}, now, RedactSecrets)
+		} else if sanitized != trimmed {
+			trimmed = NormalizeJSONLLine(sanitized, LogSourceLegacy, LogLevelInfo, "", "", now)
 		}
 		lines = append(lines, trimmed)
 	}
@@ -596,16 +603,23 @@ func NormalizeJSONL(raw, defaultSource, defaultLevel string, fallbackTime time.T
 		if trimmed == "" {
 			continue
 		}
-		out = append(out, NormalizeJSONLLine(trimmed, defaultSource, defaultLevel, "", "", fallbackTime))
+		out = append(out, normalizeJSONLLineExpanded(trimmed, defaultSource, defaultLevel, "", "", fallbackTime)...)
 	}
 	return strings.Join(out, "\n")
 }
 
 // NormalizeJSONLLine normalizes a single log line into the unified JSONL schema with optional stream and default event.
 func NormalizeJSONLLine(line, defaultSource, defaultLevel, stream, defaultEvent string, fallbackTime time.Time) string {
-	trimmed := strings.TrimSpace(line)
+	lines := normalizeJSONLLineExpanded(line, defaultSource, defaultLevel, stream, defaultEvent, fallbackTime)
+	return strings.Join(lines, "\n")
+}
+
+const maxJSONLUnwrapDepth = 4
+
+func normalizeJSONLLineExpanded(line, defaultSource, defaultLevel, stream, defaultEvent string, fallbackTime time.Time) []string {
+	trimmed := strings.TrimSpace(strings.ToValidUTF8(line, "\uFFFD"))
 	if trimmed == "" {
-		return ""
+		return nil
 	}
 	if fallbackTime.IsZero() {
 		fallbackTime = time.Now().UTC()
@@ -622,26 +636,228 @@ func NormalizeJSONLLine(line, defaultSource, defaultLevel, stream, defaultEvent 
 		if event == "" {
 			event = "raw_line"
 		}
-		return formatJSONLogEntryWithTransform(JSONLogEntry{
+		return []string{formatJSONLogEntryWithTransform(JSONLogEntry{
 			Time:   fallbackTime.Format(time.RFC3339Nano),
 			Level:  normLevel,
 			Source: normSource,
 			Event:  event,
 			Stream: stream,
 			Msg:    trimmed,
-		}, fallbackTime, RedactSecrets)
+		}, fallbackTime, RedactSecrets)}
+	}
+
+	// If a single JSON log wrapper carries multiple newline-separated JSONL objects in msg,
+	// expand them into individual normalized entries while inheriting outer fallback metadata.
+	if msgVal, hasMsg := stringField(obj, "msg"); hasMsg && strings.Contains(msgVal, "\n") {
+		if innerObjs, multi := parseWrappedJSONLObjects(msgVal); multi && len(innerObjs) > 1 {
+			outerEntry := objectToBaseEntry(obj, normSource, normLevel, stream, defaultEvent)
+			innerFallback := parseTimeOrFallback(outerEntry.Time, fallbackTime)
+			innerEvent := outerEntry.Event
+			if innerEvent == "raw_line" {
+				innerEvent = ""
+			}
+			expanded := make([]string, 0, len(innerObjs))
+			for _, innerObj := range innerObjs {
+				entry := normalizeObjectToEntry(innerObj, outerEntry.Source, outerEntry.Level, outerEntry.Stream, innerEvent, innerFallback, 1)
+				expanded = append(expanded, formatJSONLogEntryWithTransform(entry, innerFallback, RedactSecrets))
+			}
+			return expanded
+		}
 	}
 
 	if isAlreadyUnified(obj) {
-		return normalizeUnifiedObject(obj, stream, fallbackTime)
+		msgVal, _ := stringField(obj, "msg")
+		if !isWrappedStructuredJSONL(msgVal) {
+			return []string{normalizeUnifiedObject(obj, stream, fallbackTime)}
+		}
+	}
+
+	entry := normalizeObjectToEntry(obj, normSource, normLevel, stream, defaultEvent, fallbackTime, 0)
+	return []string{formatJSONLogEntryWithTransform(entry, fallbackTime, RedactSecrets)}
+}
+
+func isStructuredLogObject(obj map[string]any) bool {
+	if isAlreadyUnified(obj) {
+		return true
+	}
+	if msgType, ok := stringField(obj, "message_type"); ok && strings.TrimSpace(msgType) != "" {
+		return true
+	}
+	if isRcloneObject(obj, "") {
+		return true
+	}
+	for _, k := range []string{"msg", "message", "error", "level", "lvl", "severity", "time", "ts", "timestamp", "source", "event"} {
+		v, ok := obj[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			if strings.TrimSpace(tv) != "" {
+				return true
+			}
+		case map[string]any:
+			if k == "error" && len(tv) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseWrappedJSONLObjects(raw string) ([]map[string]any, bool) {
+	sanitized := strings.TrimSpace(strings.ToValidUTF8(raw, "\uFFFD"))
+	if sanitized == "" || sanitized[0] != '{' {
+		return nil, false
+	}
+	if obj, ok := decodeJSONObject(sanitized); ok {
+		if isStructuredLogObject(obj) {
+			return []map[string]any{obj}, true
+		}
+		return nil, false
+	}
+	if !strings.Contains(sanitized, "\n") {
+		return nil, false
+	}
+	lines := strings.Split(sanitized, "\n")
+	objs := make([]map[string]any, 0, len(lines))
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		obj, ok := decodeJSONObject(t)
+		if !ok || !isStructuredLogObject(obj) {
+			return nil, false
+		}
+		objs = append(objs, obj)
+	}
+	return objs, len(objs) > 0
+}
+
+func isWrappedStructuredJSONL(msg string) bool {
+	_, ok := parseWrappedJSONLObjects(msg)
+	return ok
+}
+
+func parseTimeOrFallback(raw string, fallback time.Time) time.Time {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+			return parsed.UTC()
+		}
+		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			return parsed.UTC()
+		}
+	}
+	if fallback.IsZero() {
+		return time.Now().UTC()
+	}
+	return fallback.UTC()
+}
+
+func unwrapEntryMessage(entry JSONLogEntry, fallbackTime time.Time, depth int) JSONLogEntry {
+	if depth >= maxJSONLUnwrapDepth {
+		return entry
+	}
+	trimmed := strings.TrimSpace(strings.ToValidUTF8(entry.Msg, "\uFFFD"))
+	if trimmed == "" || trimmed[0] != '{' {
+		return entry
+	}
+	innerObj, ok := decodeJSONObject(trimmed)
+	if !ok || !isStructuredLogObject(innerObj) {
+		return entry
+	}
+	outerFallback := parseTimeOrFallback(entry.Time, fallbackTime)
+	outerSource := NormalizeLogSource(entry.Source)
+	outerLevel := NormalizeLogLevel(entry.Level)
+	outerEvent := entry.Event
+	if outerEvent == "raw_line" {
+		outerEvent = ""
+	}
+	unwrapped := normalizeObjectToEntry(innerObj, outerSource, outerLevel, entry.Stream, outerEvent, outerFallback, depth+1)
+	if unwrapped.Time == "" {
+		unwrapped.Time = entry.Time
+	}
+	if unwrapped.ErrorCode == "" {
+		unwrapped.ErrorCode = entry.ErrorCode
+	}
+	if unwrapped.Item == "" {
+		unwrapped.Item = entry.Item
+	}
+	if len(entry.Attrs) > 0 {
+		if unwrapped.Attrs == nil {
+			unwrapped.Attrs = make(map[string]any, len(entry.Attrs))
+		}
+		for k, v := range entry.Attrs {
+			if _, exists := unwrapped.Attrs[k]; !exists {
+				unwrapped.Attrs[k] = v
+			}
+		}
+	}
+	return unwrapped
+}
+
+func normalizeObjectToEntry(obj map[string]any, defaultSource, defaultLevel, stream, defaultEvent string, fallbackTime time.Time, depth int) JSONLogEntry {
+	entry := objectToBaseEntry(obj, defaultSource, defaultLevel, stream, defaultEvent)
+	return unwrapEntryMessage(entry, fallbackTime, depth)
+}
+
+func objectToBaseEntry(obj map[string]any, defaultSource, defaultLevel, stream, defaultEvent string) JSONLogEntry {
+	if isAlreadyUnified(obj) {
+		return unifiedObjectToEntry(obj, stream)
 	}
 	if msgType, hasRestic := stringField(obj, "message_type"); hasRestic && msgType != "" {
-		return normalizeResticObject(obj, msgType, normLevel, stream, fallbackTime)
+		return resticObjectToEntry(obj, msgType, defaultLevel, stream)
 	}
-	if isRcloneObject(obj, normSource) {
-		return normalizeRcloneObject(obj, normLevel, stream, defaultEvent, fallbackTime)
+	if isRcloneObject(obj, defaultSource) {
+		return rcloneObjectToEntry(obj, defaultLevel, stream, defaultEvent)
 	}
-	return normalizeGenericObject(obj, normSource, normLevel, stream, defaultEvent, fallbackTime)
+	return genericObjectToEntry(obj, defaultSource, defaultLevel, stream, defaultEvent)
+}
+
+func unifiedObjectToEntry(obj map[string]any, stream string) JSONLogEntry {
+	timeVal, _ := stringField(obj, "time")
+	levelVal, _ := stringField(obj, "level")
+	srcVal, _ := stringField(obj, "source")
+	msgVal, _ := stringField(obj, "msg")
+	eventVal, _ := stringField(obj, "event")
+	stVal, _ := stringField(obj, "stream")
+	if stVal == "" {
+		stVal = stream
+	}
+	errCode, _ := stringField(obj, "error_code")
+	itemVal, _ := stringField(obj, "item")
+
+	attrs := make(map[string]any)
+	if rawAttrs, ok := obj["attrs"].(map[string]any); ok {
+		for k, v := range rawAttrs {
+			attrs[k] = v
+		}
+	}
+	for k, v := range obj {
+		switch k {
+		case "time", "level", "source", "msg", "event", "stream", "error_code", "item", "attrs":
+			continue
+		default:
+			attrs[k] = v
+		}
+	}
+	if len(attrs) == 0 {
+		attrs = nil
+	}
+
+	return JSONLogEntry{
+		Time:      timeVal,
+		Level:     NormalizeLogLevel(levelVal),
+		Source:    NormalizeLogSource(srcVal),
+		Event:     eventVal,
+		Stream:    stVal,
+		ErrorCode: errCode,
+		Item:      itemVal,
+		Msg:       msgVal,
+		Attrs:     attrs,
+	}
 }
 
 func isAlreadyUnified(obj map[string]any) bool {
@@ -688,7 +904,7 @@ func normalizeUnifiedObject(obj map[string]any, stream string, fallbackTime time
 	return line
 }
 
-func normalizeResticObject(obj map[string]any, msgType, defaultLevel, stream string, fallbackTime time.Time) string {
+func resticObjectToEntry(obj map[string]any, msgType, defaultLevel, stream string) JSONLogEntry {
 	ts, _ := stringField(obj, "time")
 	item, _ := stringField(obj, "item")
 	level := defaultLevel
@@ -737,7 +953,7 @@ func normalizeResticObject(obj map[string]any, msgType, defaultLevel, stream str
 		attrs = nil
 	}
 
-	return formatJSONLogEntryWithTransform(JSONLogEntry{
+	return JSONLogEntry{
 		Time:   ts,
 		Level:  level,
 		Source: LogSourceRestic,
@@ -746,7 +962,7 @@ func normalizeResticObject(obj map[string]any, msgType, defaultLevel, stream str
 		Item:   item,
 		Msg:    msg,
 		Attrs:  attrs,
-	}, fallbackTime, RedactSecrets)
+	}
 }
 
 func isRcloneObject(obj map[string]any, defaultSource string) bool {
@@ -770,7 +986,7 @@ func isRcloneObject(obj map[string]any, defaultSource string) bool {
 	return false
 }
 
-func normalizeRcloneObject(obj map[string]any, defaultLevel, stream, defaultEvent string, fallbackTime time.Time) string {
+func rcloneObjectToEntry(obj map[string]any, defaultLevel, stream, defaultEvent string) JSONLogEntry {
 	ts, _ := stringField(obj, "time")
 	lvl, hasLvl := stringField(obj, "level")
 	if !hasLvl || lvl == "" {
@@ -799,7 +1015,7 @@ func normalizeRcloneObject(obj map[string]any, defaultLevel, stream, defaultEven
 		attrs = nil
 	}
 
-	return formatJSONLogEntryWithTransform(JSONLogEntry{
+	return JSONLogEntry{
 		Time:   ts,
 		Level:  lvl,
 		Source: LogSourceRclone,
@@ -808,64 +1024,90 @@ func normalizeRcloneObject(obj map[string]any, defaultLevel, stream, defaultEven
 		Item:   item,
 		Msg:    msg,
 		Attrs:  attrs,
-	}, fallbackTime, RedactSecrets)
+	}
 }
 
-func normalizeGenericObject(obj map[string]any, defaultSource, defaultLevel, stream, defaultEvent string, fallbackTime time.Time) string {
-	ts, _ := stringField(obj, "time")
-	lvl, hasLvl := stringField(obj, "level")
-	if !hasLvl || lvl == "" {
+func firstStringField(obj map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if val, ok := stringField(obj, key); ok && strings.TrimSpace(val) != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func genericObjectToEntry(obj map[string]any, defaultSource, defaultLevel, stream, defaultEvent string) JSONLogEntry {
+	ts := firstStringField(obj, "time", "ts", "timestamp")
+	lvl := firstStringField(obj, "level", "lvl", "severity")
+	if lvl == "" {
 		lvl = defaultLevel
 	}
-	msg, _ := stringField(obj, "msg")
-	if msg == "" {
-		msg, _ = stringField(obj, "message")
+	source := defaultSource
+	if rawSrc := firstStringField(obj, "source", "component", "logger", "engine"); rawSrc != "" {
+		lowerSrc := strings.ToLower(strings.TrimSpace(rawSrc))
+		if isUnifiedLogSource(lowerSrc) && (lowerSrc != LogSourceLegacy || source == LogSourceLegacy) {
+			source = lowerSrc
+		}
 	}
-	event, _ := stringField(obj, "event")
+	msg := firstStringField(obj, "msg", "message", "error")
+	event := firstStringField(obj, "event")
 	if event == "" {
 		event = defaultEvent
 	}
-	errCode, _ := stringField(obj, "error_code")
-	item, _ := stringField(obj, "item")
-	if item == "" {
-		item, _ = stringField(obj, "object")
-	}
-	st, _ := stringField(obj, "stream")
+	errCode := firstStringField(obj, "error_code")
+	item := firstStringField(obj, "item", "object")
+	st := firstStringField(obj, "stream")
 	if st == "" {
 		st = stream
 	}
 
 	attrs := make(map[string]any)
+	if rawAttrs, ok := obj["attrs"].(map[string]any); ok {
+		for k, v := range rawAttrs {
+			attrs[k] = v
+		}
+	}
 	for k, v := range obj {
 		switch k {
-		case "time", "level", "source", "msg", "message", "event", "stream", "error_code", "item", "object":
+		case "time", "ts", "timestamp", "level", "lvl", "severity", "source", "component", "logger", "engine", "msg", "message", "error", "event", "stream", "error_code", "item", "object", "attrs":
 			continue
 		default:
 			attrs[k] = v
 		}
 	}
 	if msg == "" {
-		rawLine, _ := marshalCompactJSON(obj)
-		msg = rawLine
-		if event == "" {
-			event = "raw_line"
+		switch {
+		case event != "":
+			msg = event
+		case item != "":
+			msg = item
+		case errCode != "":
+			msg = errCode
+		case len(attrs) > 0:
+			rawAttrs, _ := marshalCompactJSON(attrs)
+			msg = rawAttrs
+			if event == "" {
+				event = "raw_line"
+			}
+		default:
+			msg = ""
 		}
 	}
 	if len(attrs) == 0 {
 		attrs = nil
 	}
 
-	return formatJSONLogEntryWithTransform(JSONLogEntry{
+	return JSONLogEntry{
 		Time:      ts,
 		Level:     lvl,
-		Source:    defaultSource,
+		Source:    source,
 		Event:     event,
 		Stream:    st,
 		ErrorCode: errCode,
 		Item:      item,
 		Msg:       msg,
 		Attrs:     attrs,
-	}, fallbackTime, RedactSecrets)
+	}
 }
 
 // RedactJSONL parses each JSONL line, recursively applies transform to every string value,
@@ -881,7 +1123,7 @@ func RedactJSONL(raw string, transform func(string) string) string {
 	rawLines := strings.Split(raw, "\n")
 	out := make([]string, 0, len(rawLines))
 	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(strings.ToValidUTF8(line, "\uFFFD"))
 		if trimmed == "" {
 			continue
 		}
@@ -948,8 +1190,11 @@ func IsUnifiedJSONL(raw string) bool {
 		ts, hasTime := stringField(obj, "time")
 		lvl, hasLevel := stringField(obj, "level")
 		src, hasSrc := stringField(obj, "source")
-		_, hasMsg := stringField(obj, "msg")
+		msgVal, hasMsg := stringField(obj, "msg")
 		if !hasTime || strings.TrimSpace(ts) == "" || !hasLevel || !isUnifiedLogLevel(lvl) || !hasSrc || !isUnifiedLogSource(src) || !hasMsg {
+			return false
+		}
+		if isWrappedStructuredJSONL(msgVal) {
 			return false
 		}
 	}
