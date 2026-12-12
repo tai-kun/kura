@@ -1,4 +1,6 @@
 import { Button } from "@ui-sdk/solid/button";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
@@ -22,6 +24,9 @@ export interface RunDetailLogProps {
 }
 
 type LogViewTab = "text" | "table" | "raw";
+
+const ALL_LOG_LEVELS: ReadonlyArray<LogLevel> = ["error", "warn", "info", "debug", "plain"];
+const HORIZONTAL_SCROLL_BOTTOM_PADDING = 24;
 
 function levelBadgeClass(level: LogLevel): string {
   switch (level) {
@@ -77,8 +82,46 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const currentRunId = createMemo(() => props.runId);
   const currentDetail = createMemo(() => props.detail);
   const parsed = createMemo(() => parseDetailLog(currentDetail()));
+
+  const [activeTab, setActiveTab] = createSignal<LogViewTab>("text");
+  const [selectedLevels, setSelectedLevels] = createSignal<ReadonlySet<LogLevel>>(new Set());
+  const [levelPopoverOpen, setLevelPopoverOpen] = createSignal(false);
+  const [allExpanded, setAllExpanded] = createSignal(false);
+  const [toggledIndices, setToggledIndices] = createSignal<ReadonlySet<number>>(new Set());
+  const [copiedAll, setCopiedAll] = createSignal(false);
+  const [copiedLineIndex, setCopiedLineIndex] = createSignal<number | null>(null);
+  const [copyAnnouncement, setCopyAnnouncement] = createSignal("");
+
+  const levelCounts = createMemo<Record<LogLevel, number>>(() => {
+    const counts: Record<LogLevel, number> = {
+      error: 0,
+      warn: 0,
+      info: 0,
+      debug: 0,
+      plain: 0,
+    };
+    for (const entry of parsed().entries) {
+      counts[entry.level] += 1;
+    }
+    return counts;
+  });
+
+  const visibleFilterLevels = createMemo(() =>
+    ALL_LOG_LEVELS.filter((lvl) => lvl !== "plain" || levelCounts().plain > 0),
+  );
+
+  const hasLevelFilter = () => selectedLevels().size > 0;
+
+  const filteredEntries = createMemo(() => {
+    const selected = selectedLevels();
+    if (selected.size === 0) {
+      return parsed().entries;
+    }
+    return parsed().entries.filter((entry) => selected.has(entry.level));
+  });
+
   const textLines = createMemo(() => {
-    const entries = parsed().entries;
+    const entries = filteredEntries();
     const lines: Array<{
       entry: ParsedLogEntry;
       text: string;
@@ -105,12 +148,19 @@ export function RunDetailLog(props: RunDetailLogProps) {
     return { lines, maxWidth };
   });
 
-  const [activeTab, setActiveTab] = createSignal<LogViewTab>("text");
-  const [allExpanded, setAllExpanded] = createSignal(false);
-  const [toggledIndices, setToggledIndices] = createSignal<ReadonlySet<number>>(new Set());
-  const [copiedAll, setCopiedAll] = createSignal(false);
-  const [copiedLineIndex, setCopiedLineIndex] = createSignal<number | null>(null);
-  const [copyAnnouncement, setCopyAnnouncement] = createSignal("");
+  const filteredRawMaxLineLength = createMemo(() => {
+    if (!hasLevelFilter()) {
+      return parsed().maxLineLength;
+    }
+    let maxWidth = 0;
+    for (const entry of filteredEntries()) {
+      const width = estimateLogTextWidth(entry.raw);
+      if (width > maxWidth) {
+        maxWidth = width;
+      }
+    }
+    return maxWidth;
+  });
 
   let copyAllTimer: number | null = null;
   let copyLineTimer: number | null = null;
@@ -155,6 +205,8 @@ export function RunDetailLog(props: RunDetailLogProps) {
       copyAllGen += 1;
       copyLineGen += 1;
       clearCopyTimers();
+      setSelectedLevels(new Set<LogLevel>());
+      setLevelPopoverOpen(false);
       setAllExpanded(false);
       setToggledIndices(new Set<number>());
       setCopiedAll(false);
@@ -163,20 +215,50 @@ export function RunDetailLog(props: RunDetailLogProps) {
     },
   );
 
+  const toggleLevel = (level: LogLevel) => {
+    setSelectedLevels((prev) => {
+      const next = new Set(prev);
+      if (next.has(level)) {
+        next.delete(level);
+      } else {
+        next.add(level);
+      }
+      return next;
+    });
+  };
+
+  const clearLevelFilter = () => {
+    setSelectedLevels(new Set<LogLevel>());
+  };
+
   const isRowExpanded = (index: number): boolean =>
     allExpanded() ? !toggledIndices().has(index) : toggledIndices().has(index);
 
   const expandedCount = createMemo(() => {
-    const total = parsed().entries.length;
-    if (total === 0) {
+    const entries = filteredEntries();
+    if (entries.length === 0) {
       return 0;
     }
-    const overrides = toggledIndices().size;
-    return allExpanded() ? Math.max(0, total - overrides) : Math.min(total, overrides);
+    const toggled = toggledIndices();
+    let count = 0;
+    if (allExpanded()) {
+      for (const entry of entries) {
+        if (!toggled.has(entry.index)) {
+          count += 1;
+        }
+      }
+      return count;
+    }
+    for (const entry of entries) {
+      if (toggled.has(entry.index)) {
+        count += 1;
+      }
+    }
+    return count;
   });
 
   const isAllExpanded = createMemo(
-    () => parsed().entries.length > 0 && expandedCount() === parsed().entries.length,
+    () => filteredEntries().length > 0 && expandedCount() === filteredEntries().length,
   );
 
   const hasAnyExpanded = createMemo(() => expandedCount() > 0);
@@ -186,7 +268,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
     () => `${Math.min(400, Math.max(40, textLines().maxWidth + 10))}ch`,
   );
   const rawContentMinWidth = createMemo(
-    () => `${Math.min(400, Math.max(40, parsed().maxLineLength + 10))}ch`,
+    () => `${Math.min(400, Math.max(40, filteredRawMaxLineLength() + 10))}ch`,
   );
 
   const estimateTableRowHeight = (entry: ParsedLogEntry, index: number): number => {
@@ -202,20 +284,47 @@ export function RunDetailLog(props: RunDetailLogProps) {
 
   const compactTableViewportHeight = createMemo(() => {
     const cap = hasAnyExpanded() ? 240 : 180;
-    const estimatedTotal = parsed().entries.reduce(
+    const estimatedTotal = filteredEntries().reduce(
       (sum, entry) => sum + estimateTableRowHeight(entry, entry.index),
-      24,
+      32,
     );
     return Math.min(cap, Math.max(62, estimatedTotal));
   });
   const compactTextViewportHeight = createMemo(() =>
-    Math.min(180, Math.max(72, textLines().lines.length * 20 + 16)),
+    Math.min(
+      180,
+      Math.max(72, textLines().lines.length * 20 + HORIZONTAL_SCROLL_BOTTOM_PADDING + 12),
+    ),
   );
   const compactRawViewportHeight = createMemo(() =>
-    Math.min(180, Math.max(72, parsed().entries.length * 20 + 16)),
+    Math.min(
+      180,
+      Math.max(72, filteredEntries().length * 20 + HORIZONTAL_SCROLL_BOTTOM_PADDING + 12),
+    ),
   );
 
   const levelLabel = (level: LogLevel): string => t(`diagnostics.detail.log_level_${level}`);
+
+  const levelFilterPill = createMemo(() => {
+    const selected = selectedLevels();
+    if (selected.size === 0) {
+      return null;
+    }
+    if (selected.size === 1) {
+      const [only] = selected;
+      return only ? levelLabel(only) : null;
+    }
+    return formatCount(selected.size);
+  });
+
+  const levelFilterAriaLabel = () => {
+    const base = t("diagnostics.detail.log_level_filter_label");
+    const selected = [...selectedLevels()];
+    if (selected.length === 0) {
+      return base;
+    }
+    return `${base}: ${selected.map((lvl) => levelLabel(lvl)).join(", ")}`;
+  };
 
   const toggleAllLabel = () =>
     isAllExpanded()
@@ -236,7 +345,11 @@ export function RunDetailLog(props: RunDetailLogProps) {
         ? textLines()
             .lines.map((line) => line.text)
             .join("\n")
-        : currentDetail();
+        : hasLevelFilter()
+          ? filteredEntries()
+              .map((entry) => entry.raw)
+              .join("\n")
+          : currentDetail();
     writeToClipboard(payload, () => {
       if (disposed || gen !== copyAllGen) {
         return;
@@ -305,6 +418,16 @@ export function RunDetailLog(props: RunDetailLogProps) {
     }
   };
 
+  const renderFilterEmptyState = () =>
+    hasLevelFilter() ? (
+      <div class="history-detail-log-empty" data-testid="detail-log-filter-empty">
+        <span>{t("diagnostics.detail.log_level_filter_empty")}</span>
+        <Button type="button" class="btn-compact" onClick={clearLevelFilter}>
+          {t("diagnostics.detail.log_level_filter_clear")}
+        </Button>
+      </div>
+    ) : undefined;
+
   return (
     <div
       class={isCompact() ? "history-detail-log history-detail-log-compact" : "history-detail-log"}
@@ -337,10 +460,76 @@ export function RunDetailLog(props: RunDetailLogProps) {
             <TabsTab value="raw">{t("diagnostics.detail.log_tab_raw")}</TabsTab>
           </TabsList>
           <div class="history-detail-log-actions">
+            <Popover open={levelPopoverOpen()} onOpenChange={setLevelPopoverOpen}>
+              <PopoverTrigger
+                class="history-detail-log-level-trigger"
+                data-active={hasLevelFilter() || undefined}
+                data-testid="detail-log-level-filter"
+                aria-label={levelFilterAriaLabel()}
+              >
+                <span class="history-col-filter-label">
+                  {t("diagnostics.detail.log_col_level")}
+                </span>
+                <Show when={levelFilterPill()}>
+                  {(pill) => <span class="history-col-filter-pill">{pill()}</span>}
+                </Show>
+                <ChevronIcon size={11} class="history-col-filter-chevron" />
+              </PopoverTrigger>
+              <PopoverContent
+                class="history-filter-popover history-detail-log-level-popover"
+                side="bottom"
+                align="end"
+                sideOffset={6}
+              >
+                <div
+                  role="group"
+                  aria-label={t("diagnostics.detail.log_level_filter_label")}
+                  class="history-detail-log-level-menu"
+                >
+                  <For each={visibleFilterLevels()}>
+                    {(lvl) => {
+                      const checked = () => selectedLevels().has(lvl);
+                      return (
+                        <label
+                          class="history-detail-log-level-option"
+                          data-selected={checked() || undefined}
+                        >
+                          <Checkbox checked={checked()} onCheckedChange={() => toggleLevel(lvl)}>
+                            <CheckboxIndicator>
+                              <CheckIcon size={11} />
+                            </CheckboxIndicator>
+                          </Checkbox>
+                          <span class={levelBadgeClass(lvl)}>{levelLabel(lvl)}</span>
+                          <span class="history-detail-log-level-count mono">
+                            {formatCount(levelCounts()[lvl])}
+                          </span>
+                        </label>
+                      );
+                    }}
+                  </For>
+                  <Show when={hasLevelFilter()}>
+                    <div class="history-detail-log-level-footer">
+                      <Button
+                        type="button"
+                        class="btn-compact history-detail-log-level-clear"
+                        onClick={clearLevelFilter}
+                      >
+                        {t("diagnostics.detail.log_level_filter_clear")}
+                      </Button>
+                    </div>
+                  </Show>
+                </div>
+              </PopoverContent>
+            </Popover>
             <span class="history-detail-log-count" data-testid="detail-log-count">
-              {t("diagnostics.detail.log_lines_count", {
-                count: formatCount(parsed().entries.length),
-              })}
+              {hasLevelFilter()
+                ? t("diagnostics.detail.log_lines_filtered_count", {
+                    shown: formatCount(filteredEntries().length),
+                    total: formatCount(parsed().entries.length),
+                  })
+                : t("diagnostics.detail.log_lines_count", {
+                    count: formatCount(parsed().entries.length),
+                  })}
             </span>
             <Button type="button" class="notif-detail-copy" onClick={handleCopyAll}>
               <Show when={copiedAll()} fallback={<CopyIcon size={12} />}>
@@ -364,11 +553,13 @@ export function RunDetailLog(props: RunDetailLogProps) {
               overscan={8}
               fillHeight={!isCompact()}
               horizontalScroll
+              bottomPadding={HORIZONTAL_SCROLL_BOTTOM_PADDING}
               contentMinWidth={textContentMinWidth()}
               class="history-detail-log-raw-list history-detail-log-text-list"
               itemClass="history-detail-log-raw-item"
               resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_text_label")}
+              emptyState={renderFilterEmptyState()}
               getKey={(item) => `${currentRunId()}:x:${item.entry.index}:${item.subIndex}`}
               renderItem={(item) => (
                 <div
@@ -389,12 +580,13 @@ export function RunDetailLog(props: RunDetailLogProps) {
         <TabsPanel value="table" class="history-detail-log-panel">
           <div class="history-detail-log-viewport">
             <VirtualList
-              items={parsed().entries}
+              items={filteredEntries()}
               itemHeight={isCompact() ? 22 : 24}
               viewportHeight={isCompact() ? compactTableViewportHeight() : 260}
               overscan={6}
               fillHeight={!isCompact()}
               variableHeight
+              bottomPadding={8}
               estimateItemHeight={estimateTableRowHeight}
               measureKey={(entry) =>
                 `${currentRunId()}:t:${entry.index}:${isRowExpanded(entry.index) ? 1 : 0}`
@@ -403,6 +595,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
               itemClass="history-detail-log-table-item"
               resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_table_label")}
+              emptyState={renderFilterEmptyState()}
               getKey={(entry) => `${currentRunId()}:t:${entry.index}`}
               stickyHeader={
                 <div class="history-detail-log-header" role="presentation">
@@ -415,7 +608,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                   </Show>
                   <div class="history-detail-log-col-message">
                     <span>{t("diagnostics.detail.log_col_message")}</span>
-                    <Show when={parsed().entries.length > 0}>
+                    <Show when={filteredEntries().length > 0}>
                       <button
                         type="button"
                         class="history-detail-log-header-toggle"
@@ -568,17 +761,19 @@ export function RunDetailLog(props: RunDetailLogProps) {
             style={{ "--log-gutter-width": `calc(${gutterDigits()}ch + 18px)` }}
           >
             <VirtualList
-              items={parsed().entries}
+              items={filteredEntries()}
               itemHeight={isCompact() ? 20 : 22}
               viewportHeight={isCompact() ? compactRawViewportHeight() : 260}
               overscan={8}
               fillHeight={!isCompact()}
               horizontalScroll
+              bottomPadding={HORIZONTAL_SCROLL_BOTTOM_PADDING}
               contentMinWidth={rawContentMinWidth()}
               class="history-detail-log-raw-list"
               itemClass="history-detail-log-raw-item"
               resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_raw_label")}
+              emptyState={renderFilterEmptyState()}
               getKey={(entry) => `${currentRunId()}:r:${entry.index}`}
               renderItem={(entry) => (
                 <div class="history-detail-log-raw-row">

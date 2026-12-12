@@ -153,48 +153,58 @@ function normalizeLevel(rawLevel: string | undefined, messageType: unknown): Log
   return rawLevel ? "plain" : "info";
 }
 
-function parseJsonLine(raw: string, index: number): ParsedLogEntry {
-  const lineNumber = index + 1;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{")) {
-    return {
-      index,
-      lineNumber,
-      raw,
-      isJson: false,
-      level: "plain",
-      msg: raw,
-      extraFields: [],
-    };
-  }
+const MAX_UNWRAP_DEPTH = 4;
 
+const STRUCTURED_LOG_HINT_KEYS = [
+  ...TIME_KEYS,
+  ...LEVEL_KEYS,
+  ...SOURCE_KEYS,
+  ...MSG_KEYS,
+  "message_type",
+  "event",
+] as const;
+
+function isStructuredLogRecord(obj: JsonObject): boolean {
+  for (const key of STRUCTURED_LOG_HINT_KEYS) {
+    if (!Object.hasOwn(obj, key)) {
+      continue;
+    }
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return true;
+    }
+    if (key === "error" && isPlainRecord(val) && Object.keys(val).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function tryParseStructuredJsonObject(raw: string): JsonObject | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return null;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return {
-      index,
-      lineNumber,
-      raw,
-      isJson: false,
-      level: "plain",
-      msg: raw,
-      extraFields: [],
-    };
+    return null;
   }
-
-  if (!isPlainRecord(parsed)) {
-    return {
-      index,
-      lineNumber,
-      raw,
-      isJson: false,
-      level: "plain",
-      msg: raw,
-      extraFields: [],
-    };
+  if (!isPlainRecord(parsed) || !isStructuredLogRecord(parsed)) {
+    return null;
   }
+  return parsed;
+}
 
+function parseJsonObject(
+  parsed: JsonObject,
+  raw: string,
+  index: number,
+  depth: number,
+): ParsedLogEntry {
+  const lineNumber = index + 1;
+  const trimmed = raw.trim();
   const consumed = new Set<string>();
   const time = pickStringField(parsed, TIME_KEYS, consumed);
   const rawLevel = pickStringField(parsed, LEVEL_KEYS, consumed);
@@ -206,6 +216,24 @@ function parseJsonLine(raw: string, index: number): ParsedLogEntry {
     consumed.add("message_type");
   }
 
+  let msgFromString = false;
+  for (const key of MSG_KEYS) {
+    if (!Object.hasOwn(parsed, key)) {
+      continue;
+    }
+    const val = parsed[key];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    if (typeof val === "string") {
+      if (val.trim().length > 0) {
+        msgFromString = true;
+        break;
+      }
+      continue;
+    }
+    break;
+  }
   let msg = pickStringField(parsed, MSG_KEYS, consumed);
   if (!msg) {
     if (typeof parsed.event === "string" && parsed.event.trim().length > 0) {
@@ -255,6 +283,43 @@ function parseJsonLine(raw: string, index: number): ParsedLogEntry {
     pushExtra(key, value);
   }
 
+  if (depth < MAX_UNWRAP_DEPTH && msgFromString) {
+    const innerObj = tryParseStructuredJsonObject(msg);
+    if (innerObj) {
+      const innerHasExplicitLevel =
+        pickStringField(innerObj, LEVEL_KEYS) !== undefined ||
+        (typeof innerObj.message_type === "string" &&
+          innerObj.message_type.trim().toLowerCase() === "error");
+      const inner = parseJsonObject(innerObj, raw, index, depth + 1);
+      const mergedExtras: Array<readonly [string, string]> = [...inner.extraFields];
+      const innerKeys = new Set(inner.extraFields.map(([k]) => k));
+      for (const [k, v] of extraFields) {
+        if (k === "event" && v === "raw_line") {
+          continue;
+        }
+        if (!innerKeys.has(k)) {
+          mergedExtras.push([k, v]);
+        }
+      }
+      const resolvedSource =
+        inner.source && inner.source.toLowerCase() !== "legacy"
+          ? inner.source
+          : (source ?? inner.source);
+      const resolvedLevel = innerHasExplicitLevel && inner.level !== "plain" ? inner.level : level;
+      return {
+        index,
+        lineNumber,
+        raw,
+        isJson: true,
+        time: inner.time ?? time,
+        level: resolvedLevel,
+        source: resolvedSource,
+        msg: inner.msg,
+        extraFields: mergedExtras,
+      };
+    }
+  }
+
   return {
     index,
     lineNumber,
@@ -266,6 +331,51 @@ function parseJsonLine(raw: string, index: number): ParsedLogEntry {
     msg,
     extraFields,
   };
+}
+
+function parseJsonLine(raw: string, index: number): ParsedLogEntry {
+  const lineNumber = index + 1;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  if (!isPlainRecord(parsed)) {
+    return {
+      index,
+      lineNumber,
+      raw,
+      isJson: false,
+      level: "plain",
+      msg: raw,
+      extraFields: [],
+    };
+  }
+
+  return parseJsonObject(parsed, raw, index, 0);
 }
 
 /** Parses a JSONL or legacy plain-text detail log into structured entries. */

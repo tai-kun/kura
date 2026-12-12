@@ -304,3 +304,46 @@ func TestSQLiteHistoryStore_NoDoubleTruncationForJSONLogBuffer(t *testing.T) {
 		t.Fatalf("expected exactly 1 log_truncated marker, got %d", count)
 	}
 }
+
+func TestSQLiteHistoryStore_UnwrapsStoredLegacyJSONL(t *testing.T) {
+	// Arrange
+	ctx := context.Background()
+	st, err := NewSQLiteHistoryStore(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteHistoryStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Now().UTC()
+	wrapped := `{"time":"2026-12-12T01:02:03Z","level":"info","source":"legacy","event":"raw_line","msg":"{\"time\":\"2026-12-12T01:00:00Z\",\"level\":\"warn\",\"source\":\"rclone\",\"event\":\"retry\",\"msg\":\"retrying upload\"}"}`
+	_, err = st.db.ExecContext(ctx,
+		`INSERT INTO runs (id, profile_id, target_id, operation, trigger_source, status, started_at, finished_at, detail_log) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"legacy-double-wrapped", "p1", "t1", string(domain.RunOpSync), string(domain.TriggerManual), string(domain.RunStatusSuccess),
+		now.Format(sortableTimestampLayout), now.Add(time.Minute).Format(sortableTimestampLayout),
+		wrapped,
+	)
+	if err != nil {
+		t.Fatalf("insert double-wrapped legacy row: %v", err)
+	}
+
+	// Act
+	runs, err := st.QueryRuns(ctx, domain.RunFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryRuns: %v", err)
+	}
+
+	// Assert
+	if len(runs) != 1 {
+		t.Fatalf("expected 1 run, got %d", len(runs))
+	}
+	got := runs[0].DetailLog
+	if !domain.IsUnifiedJSONL(got) {
+		t.Fatalf("expected unified JSONL, got %q", got)
+	}
+	if strings.Contains(got, `"source":"legacy"`) {
+		t.Fatalf("expected legacy wrapper to be unwrapped, got %q", got)
+	}
+	if !strings.Contains(got, `"source":"rclone"`) || !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"msg":"retrying upload"`) {
+		t.Fatalf("expected inner JSONL fields preserved, got %q", got)
+	}
+}

@@ -624,5 +624,9 @@
   "diagnostics.detail.log_level_error": "Error",
   "diagnostics.detail.log_level_plain": "Plain",
   "diagnostics.detail.log_expand_all": "Expand all rows",
-  "diagnostics.detail.log_collapse_all": "Collapse all rows"
+  "diagnostics.detail.log_collapse_all": "Collapse all rows",
+  "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} lines",
+  "diagnostics.detail.log_level_filter_label": "Filter by level",
+  "diagnostics.detail.log_level_filter_clear": "Show all",
+  "diagnostics.detail.log_level_filter_empty": "No log lines match the selected levels"
 }

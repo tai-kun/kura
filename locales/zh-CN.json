@@ -624,5 +624,9 @@
   "diagnostics.detail.log_level_error": "错误",
   "diagnostics.detail.log_level_plain": "文本",
   "diagnostics.detail.log_expand_all": "展开所有行",
-  "diagnostics.detail.log_collapse_all": "折叠所有行"
+  "diagnostics.detail.log_collapse_all": "折叠所有行",
+  "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} 行",
+  "diagnostics.detail.log_level_filter_label": "按级别筛选",
+  "diagnostics.detail.log_level_filter_clear": "显示全部",
+  "diagnostics.detail.log_level_filter_empty": "没有符合所选级别的日志"
 }

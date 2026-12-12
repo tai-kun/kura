@@ -18,6 +18,7 @@ interface VirtualListProps<T> {
   class?: string;
   itemClass?: string;
   horizontalScroll?: boolean;
+  bottomPadding?: number;
   contentMinWidth?: string;
   resetScrollKey?: string;
 }
@@ -206,7 +207,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     return props.items.length * safeItemHeight();
   });
 
-  const maxScrollTop = createMemo(() => Math.max(0, totalHeight() - rawListViewport()));
+  const bottomPadding = createMemo(() =>
+    Math.max(0, props.bottomPadding ?? (props.horizontalScroll ? 24 : 0)),
+  );
+
+  const maxScrollTop = createMemo(() =>
+    Math.max(0, totalHeight() + bottomPadding() - rawListViewport()),
+  );
   const effectiveScrollTop = createMemo(() => Math.min(scrollTop(), maxScrollTop()));
 
   const range = createMemo(() => {
@@ -348,7 +355,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           contain: "layout style",
         }
       : {
-          height: `${Math.min(props.viewportHeight, Math.max(safeItemHeight(), totalHeight() + headerHeight()))}px`,
+          height: `${Math.min(props.viewportHeight, Math.max(safeItemHeight(), totalHeight() + bottomPadding() + headerHeight()))}px`,
           "overflow-y": "auto",
           "scrollbar-gutter": "stable",
           position: "relative",
@@ -362,7 +369,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
 
   const spacerStyle = createMemo<JSX.CSSProperties>(() => {
     const style: JSX.CSSProperties = {
-      height: `${totalHeight()}px`,
+      height: `${totalHeight() + bottomPadding()}px`,
       position: "relative",
     };
     if (props.contentMinWidth) {
@@ -477,7 +484,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                                 "min-width": 0,
                                 "box-sizing": "border-box",
                                 "border-bottom": "1px solid var(--border)",
-                                "padding-inline": "4px",
+                                "padding-inline": resolvedStickyHeader() ? "0" : "4px",
                               }
                             : {
                                 height: `${safeItemHeight()}px`,
@@ -487,7 +494,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                                 "min-width": 0,
                                 "box-sizing": "border-box",
                                 "border-bottom": "1px solid var(--border)",
-                                "padding-inline": "4px",
+                                "padding-inline": resolvedStickyHeader() ? "0" : "4px",
                               }
                         }
                       >

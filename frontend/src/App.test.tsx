@@ -148,18 +148,18 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
     const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
     expect(copyBtn.textContent).toContain("詳細ログをコピー");
-    expect(screen.getByRole("tab", { name: "テキスト形式" }).getAttribute("aria-selected")).toBe(
+    expect(screen.getByRole("tab", { name: "テキスト" }).getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(screen.getByRole("list", { name: "テキスト形式ログ" }).textContent).toContain(
+    expect(screen.getByRole("list", { name: "テキストログ" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
     expect(screen.getByRole("list", { name: "詳細ログ一覧" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
-    fireEvent.click(screen.getByRole("tab", { name: "JSONL形式" }));
-    expect(screen.getByRole("list", { name: "JSONL形式ログ" }).textContent).toContain(
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL" }));
+    expect(screen.getByRole("list", { name: "JSONLログ" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
   });

@@ -43,18 +43,18 @@ describe("RunDetailLog", () => {
     const tablist = screen.getByRole("tablist", { name: "詳細ログの表示形式" });
     expect(tablist).toBeTruthy();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["テキスト形式", "表形式", "JSONL形式"]);
-    const textTab = screen.getByRole("tab", { name: "テキスト形式" });
-    const tableTab = screen.getByRole("tab", { name: "表形式" });
-    const rawTab = screen.getByRole("tab", { name: "JSONL形式" });
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["テキスト", "表", "JSONL"]);
+    const textTab = screen.getByRole("tab", { name: "テキスト" });
+    const tableTab = screen.getByRole("tab", { name: "表" });
+    const rawTab = screen.getByRole("tab", { name: "JSONL" });
     expect(textTab.getAttribute("aria-selected")).toBe("true");
     expect(tableTab.getAttribute("aria-selected")).toBe("false");
     expect(rawTab.getAttribute("aria-selected")).toBe("false");
     expect(screen.getByTestId("detail-log-count").textContent).toBe("3 行");
-    expect(screen.getByRole("list", { name: "テキスト形式ログ" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "テキストログ" })).toBeTruthy();
     expect(screen.queryByRole("list", { name: "詳細ログ一覧" })).toBeNull();
-    expect(screen.queryByRole("list", { name: "JSONL形式ログ" })).toBeNull();
-    expect(screen.getByRole("list", { name: "テキスト形式ログ" }).textContent).toContain(
+    expect(screen.queryByRole("list", { name: "JSONLログ" })).toBeNull();
+    expect(screen.getByRole("list", { name: "テキストログ" }).textContent).toContain(
       "backup started",
     );
 
@@ -65,7 +65,7 @@ describe("RunDetailLog", () => {
     expect(tableTab.getAttribute("aria-selected")).toBe("true");
     expect(textTab.getAttribute("aria-selected")).toBe("false");
     expect(screen.getByRole("list", { name: "詳細ログ一覧" })).toBeTruthy();
-    expect(screen.queryByRole("list", { name: "テキスト形式ログ" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "テキストログ" })).toBeNull();
     expect(screen.getByText("backup started")).toBeTruthy();
     expect(screen.getByText("+2")).toBeTruthy();
     expect(screen.getAllByRole("listitem")[0].style.minHeight).toBe("24px");
@@ -76,7 +76,7 @@ describe("RunDetailLog", () => {
     // Assert
     expect(rawTab.getAttribute("aria-selected")).toBe("true");
     expect(tableTab.getAttribute("aria-selected")).toBe("false");
-    expect(screen.getByRole("list", { name: "JSONL形式ログ" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "JSONLログ" })).toBeTruthy();
     expect(screen.queryByRole("list", { name: "詳細ログ一覧" })).toBeNull();
     expect(screen.getByText(/"msg":"disk full on \/mnt\/backup"/)).toBeTruthy();
 
@@ -99,7 +99,7 @@ describe("RunDetailLog", () => {
     const [runId, setRunId] = createSignal("run-1");
     const [detailText, setDetailText] = createSignal(SAMPLE_JSONL);
     render(() => <RunDetailLog runId={runId()} detail={detailText()} lang="ja" />);
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
 
     const firstRowItem = screen.getAllByRole("listitem")[0];
     expect(firstRowItem.querySelectorAll("button")).toHaveLength(2);
@@ -173,7 +173,7 @@ describe("RunDetailLog", () => {
   it("toggles all rows open and closed from the Message column header button", () => {
     // Arrange
     render(() => <RunDetailLog runId="run-all" detail={SAMPLE_JSONL} lang="ja" />);
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
     const toggleAllBtn = screen.getByTestId("detail-log-toggle-all");
 
     // Assert (initial collapsed state)
@@ -328,10 +328,14 @@ describe("RunDetailLog", () => {
 
     // Act
     render(() => <RunDetailLog runId="run-plain" detail={plainLog} lang="ja" />);
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
 
     // Assert
-    expect(screen.getAllByText("テキスト")).toHaveLength(2);
+    const list = screen.getByRole("list", { name: "詳細ログ一覧" });
+    const plainBadges = [...list.querySelectorAll(".history-detail-log-badge")].filter(
+      (el) => el.textContent === "テキスト",
+    );
+    expect(plainBadges).toHaveLength(2);
     expect(screen.getByText("{invalid json")).toBeTruthy();
     expect(screen.getByText("disk full on /mnt/backup")).toBeTruthy();
   });
@@ -341,7 +345,7 @@ describe("RunDetailLog", () => {
     const { container } = render(() => (
       <RunDetailLog runId="run-compact" detail={SAMPLE_JSONL} lang="ja" variant="compact" />
     ));
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
 
     // Assert
     expect(container.querySelector(".history-detail-log-compact")).not.toBeNull();
@@ -386,12 +390,12 @@ describe("RunDetailLog", () => {
 
     // Assert (text tab active by default)
     expect(screen.getByTestId("notification-center-popover")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "テキスト形式" }).getAttribute("aria-selected")).toBe(
+    expect(screen.getByRole("tab", { name: "テキスト" }).getAttribute("aria-selected")).toBe(
       "true",
     );
 
     // Act (switch to table tab, expand all rows and press Escape; popover must stay open)
-    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
     expect(screen.getByText("backup started")).toBeTruthy();
     fireEvent.click(screen.getByTestId("detail-log-toggle-all"));
     const detail = screen.getByTestId("detail-log-row-detail-0");
@@ -403,8 +407,8 @@ describe("RunDetailLog", () => {
     expect(screen.getByTestId("notification-center-popover")).toBeTruthy();
 
     // Act (switch to JSONL tab and copy full log)
-    fireEvent.click(screen.getByRole("tab", { name: "JSONL形式" }));
-    expect(screen.getByRole("list", { name: "JSONL形式ログ" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL" }));
+    expect(screen.getByRole("list", { name: "JSONLログ" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "コピー" }));
     await act(async () => {
       await Promise.resolve();
@@ -462,5 +466,88 @@ describe("RunDetailLog", () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     const copied = String(writeText.mock.calls[0]?.[0] ?? "");
     expect(copied.split("\n")).toHaveLength(4);
+  });
+
+  it("filters text, table, and JSONL views with multi-select log levels", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const detail = [
+      JSON.stringify({
+        time: "2026-12-12T03:00:00.000Z",
+        level: "info",
+        source: "kura",
+        msg: "info line",
+      }),
+      JSON.stringify({
+        time: "2026-12-12T03:00:01.000Z",
+        level: "warn",
+        source: "rclone",
+        msg: "warn line",
+      }),
+      JSON.stringify({
+        time: "2026-12-12T03:00:02.000Z",
+        level: "error",
+        source: "restic",
+        msg: "error line",
+      }),
+      JSON.stringify({
+        time: "2026-12-12T03:00:03.000Z",
+        level: "debug",
+        source: "kura",
+        msg: "debug line",
+      }),
+    ].join("\n");
+
+    render(() => <RunDetailLog runId="run-filter" detail={detail} lang="ja" />);
+
+    expect(screen.getByTestId("detail-log-count").textContent).toBe("4 行");
+
+    // Open level filter popover and select Error + Warning (multi-select)
+    fireEvent.click(screen.getByTestId("detail-log-level-filter"));
+    const group = screen.getByRole("group", { name: "レベルで絞り込み" });
+    const checkboxes = [...group.querySelectorAll<HTMLElement>('[role="checkbox"]')];
+    // Order: error, warn, info, debug
+    fireEvent.click(checkboxes[0]);
+    fireEvent.click(checkboxes[1]);
+
+    expect(screen.getByTestId("detail-log-count").textContent).toBe("2 / 4 行");
+
+    // Text tab shows only warn + error
+    const textList = screen.getByRole("list", { name: "テキストログ" });
+    expect(textList.textContent).toContain("warn line");
+    expect(textList.textContent).toContain("error line");
+    expect(textList.textContent).not.toContain("info line");
+    expect(textList.textContent).not.toContain("debug line");
+
+    // Copy in text tab copies only filtered lines
+    fireEvent.click(screen.getByRole("button", { name: "詳細ログをコピー" }));
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0]?.[0]).toContain("warn line");
+    expect(writeText.mock.calls[0]?.[0]).toContain("error line");
+    expect(writeText.mock.calls[0]?.[0]).not.toContain("info line");
+
+    // Table tab also shows only warn + error
+    fireEvent.click(screen.getByRole("tab", { name: "表" }));
+    const tableList = screen.getByRole("list", { name: "詳細ログ一覧" });
+    expect(tableList.textContent).toContain("warn line");
+    expect(tableList.textContent).toContain("error line");
+    expect(tableList.textContent).not.toContain("info line");
+
+    // JSONL tab also shows only warn + error
+    fireEvent.click(screen.getByRole("tab", { name: "JSONL" }));
+    const rawList = screen.getByRole("list", { name: "JSONLログ" });
+    expect(rawList.textContent).toContain("warn line");
+    expect(rawList.textContent).toContain("error line");
+    expect(rawList.textContent).not.toContain("info line");
+
+    // Re-open level filter popover and clear to restore all 4 lines
+    fireEvent.click(screen.getByTestId("detail-log-level-filter"));
+    fireEvent.click(screen.getByRole("button", { name: "すべて表示" }));
+    expect(screen.getByTestId("detail-log-count").textContent).toBe("4 行");
   });
 });
