@@ -207,15 +207,22 @@ function ColumnFilterHeader(props: {
   options: ReadonlyArray<RunHistoryFilterOption>;
   align?: "start" | "center";
   onChange: (value: string) => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  const handleOpenChange = (next: boolean) => {
+    if (open() !== next) {
+      setOpen(next);
+      props.onOpenChange?.(next);
+    }
+  };
   const isActive = () => props.value.length > 0;
   const activeOption = createMemo(() =>
     isActive() ? props.options.find((opt) => opt.value === props.value) : undefined,
   );
 
   return (
-    <Popover open={open()} onOpenChange={setOpen}>
+    <Popover open={open()} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         class={`history-col-filter-trigger${props.align === "center" ? " is-centered" : ""}`}
         data-active={isActive() || undefined}
@@ -241,7 +248,7 @@ function ColumnFilterHeader(props: {
                   data-selected={checked() || undefined}
                   onClick={() => {
                     props.onChange(opt.value);
-                    setOpen(false);
+                    handleOpenChange(false);
                   }}
                 >
                   <span class="truncate-text">{opt.label}</span>
@@ -266,8 +273,15 @@ function DateRangeFilterHeader(props: {
   t: TranslateFn;
   compact?: boolean;
   onChange: (value: DateRangeFilter | null) => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  const handleOpenChange = (next: boolean) => {
+    if (open() !== next) {
+      setOpen(next);
+      props.onOpenChange?.(next);
+    }
+  };
   const [resetSeq, setResetSeq] = createSignal(0);
   const isActive = createMemo(() => props.value !== null);
   let wasActive = false;
@@ -299,7 +313,7 @@ function DateRangeFilterHeader(props: {
       : props.label;
 
   return (
-    <Popover open={open()} onOpenChange={setOpen}>
+    <Popover open={open()} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         class={`history-col-filter-trigger${props.compact ? " is-compact" : ""}`}
         data-active={isActive() || undefined}
@@ -397,6 +411,10 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
   const [checkedIds, setCheckedIds] = createSignal<ReadonlySet<string>>(new Set());
   const [confirmDeleteOpen, setConfirmDeleteOpen] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
+  const [openPopoverCount, setOpenPopoverCount] = createSignal(0);
+  const handleFilterPopoverOpenChange = (isOpen: boolean) => {
+    setOpenPopoverCount((count) => Math.max(0, count + (isOpen ? 1 : -1)));
+  };
   let listPaneNode: HTMLDivElement | null = null;
   let footerScrollRaf: number | null = null;
 
@@ -455,9 +473,12 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
   const opOptions = createMemo<Array<RunHistoryFilterOption>>(() => [
     { value: "", label: props.t("diagnostics.filter.all") },
     { value: "backup", label: props.opLabel("backup") },
+    { value: "sync", label: props.opLabel("sync") },
+    { value: "pull", label: props.opLabel("pull") },
     { value: "prune", label: props.opLabel("prune") },
     { value: "check", label: props.opLabel("check") },
     { value: "restore", label: props.opLabel("restore") },
+    { value: "unlock", label: props.opLabel("unlock") },
   ]);
 
   const statusOptions = createMemo<Array<RunHistoryFilterOption>>(() => [
@@ -593,6 +614,15 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
     props.selectedRunId ? (filteredRuns().find((r) => r.id === props.selectedRunId) ?? null) : null,
   );
 
+  const isGDriveRun = (rec: NormalizedRunRecord): boolean => {
+    if (rec.operation === "sync") {
+      return true;
+    }
+    const prof = props.profiles.find((p) => p.id === rec.profileId);
+    const tgt = prof?.targets.find((t) => t.id === rec.targetId);
+    return tgt?.type === "gdrive";
+  };
+
   const selectedDuration = createMemo(() => {
     const rec = selectedRun();
     return rec ? formatRunDuration(rec.startedAt, rec.finishedAt, props.lang) : null;
@@ -620,6 +650,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
               t={props.t}
               compact
               onChange={props.onStartedAtFilterChange}
+              onOpenChange={handleFilterPopoverOpenChange}
             />
             <DateRangeFilterHeader
               label={props.t("diagnostics.col.finished_at")}
@@ -629,6 +660,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
               t={props.t}
               compact
               onChange={props.onFinishedAtFilterChange}
+              onOpenChange={handleFilterPopoverOpenChange}
             />
           </div>
           <Show when={hasActiveFilter()}>
@@ -682,6 +714,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                     lang={props.lang}
                     t={props.t}
                     onChange={props.onStartedAtFilterChange}
+                    onOpenChange={handleFilterPopoverOpenChange}
                   />
                   <DateRangeFilterHeader
                     label={props.t("diagnostics.col.finished_at")}
@@ -690,18 +723,21 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                     lang={props.lang}
                     t={props.t}
                     onChange={props.onFinishedAtFilterChange}
+                    onOpenChange={handleFilterPopoverOpenChange}
                   />
                   <ColumnFilterHeader
                     label={props.t("diagnostics.col.target")}
                     value={props.profileFilter}
                     options={profileOptions()}
                     onChange={props.onProfileFilterChange}
+                    onOpenChange={handleFilterPopoverOpenChange}
                   />
                   <ColumnFilterHeader
                     label={props.t("diagnostics.col.operation")}
                     value={props.opFilter}
                     options={opOptions()}
                     onChange={props.onOpFilterChange}
+                    onOpenChange={handleFilterPopoverOpenChange}
                   />
                   <ColumnFilterHeader
                     label={props.t("diagnostics.col.status")}
@@ -709,6 +745,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                     options={statusOptions()}
                     align="center"
                     onChange={props.onStatusFilterChange}
+                    onOpenChange={handleFilterPopoverOpenChange}
                   />
                   <span class="history-col-label history-col-numeric">
                     {props.t("diagnostics.col.skipped")}
@@ -838,6 +875,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
 
         <ResizableHandle
           class="history-resize-handle"
+          disabled={openPopoverCount() > 0}
           aria-label={props.t("diagnostics.detail.resize_label")}
         >
           <div class="history-resize-grip" aria-hidden="true" />
@@ -875,7 +913,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                     {props.t("common.close")}
                   </Button>
                 </div>
-                <dl class="detail-grid" style={{ "margin-top": 0 }}>
+                <dl class="detail-grid history-detail-meta" style={{ "margin-top": 0 }}>
                   <dt>{props.t("diagnostics.col.started_at")}</dt>
                   <dd>{formatDateTime(run().startedAt, props.lang)}</dd>
                   <dt>{props.t("diagnostics.col.finished_at")}</dt>
@@ -900,10 +938,14 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                   </dd>
                   <dt>{props.t("diagnostics.detail.bytes_label")}</dt>
                   <dd>
-                    {props.t("diagnostics.detail.bytes_value", {
-                      added: props.formatBytes(run().bytesAdded),
-                      processed: props.formatBytes(run().bytesProcessed),
-                    })}
+                    {isGDriveRun(run())
+                      ? props.t("diagnostics.detail.bytes_value_added_only", {
+                          added: props.formatBytes(run().bytesAdded),
+                        })
+                      : props.t("diagnostics.detail.bytes_value", {
+                          added: props.formatBytes(run().bytesAdded),
+                          processed: props.formatBytes(run().bytesProcessed),
+                        })}
                   </dd>
                   <Show when={run().errorCode}>
                     {(code) => (

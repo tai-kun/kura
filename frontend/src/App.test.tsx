@@ -148,7 +148,13 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
     expect(screen.queryByRole("button", { name: /詳細ログを隠す|詳細ログを表示/ })).toBeNull();
     const copyBtn = screen.getByRole("button", { name: "詳細ログをコピー" });
     expect(copyBtn.textContent).toContain("詳細ログをコピー");
-    expect(screen.getByRole("tab", { name: "表形式" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "テキスト形式" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("list", { name: "テキスト形式ログ" }).textContent).toContain(
+      "disk full on /mnt/backup",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "表形式" }));
     expect(screen.getByRole("list", { name: "詳細ログ一覧" }).textContent).toContain(
       "disk full on /mnt/backup",
     );
@@ -1869,8 +1875,105 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
 
     await renderApp();
 
-    const estimateEl = screen.getByText(/アップロード予測:\s*約\s*15\.0 MiB/);
+    const estimateEl = screen.getByText(/予定データ量:\s*約\s*15\.0 MiB/);
     expect(estimateEl).toBeTruthy();
     expect(estimateEl.getAttribute("title")).toContain("前回の同期以降のローカルバックアップ増分");
+  });
+
+  it("shows incremental-only bytes for Google Drive runs, lists all operations in filter, disables resize handle while date popover is open, and shows red env warning badges", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const baseTarget = prof.targets[0];
+    prof.targets.push({
+      ...baseTarget,
+      id: "gdrive",
+      type: "gdrive",
+      primary: false,
+      mode: "read_write",
+      enabled: true,
+      options: { remote: "gdrive", path: "kura-backup" },
+    });
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.system, "healthCheck").mockResolvedValue({
+      healthy: true,
+      os: "linux",
+      arch: "amd64",
+      appVersion: "1.0.0",
+      restic: {
+        available: true,
+        version: "restic 0.18.0",
+        path: "/usr/bin/restic",
+      },
+      rclone: {
+        available: true,
+        version: "rclone v1.73.0",
+        path: "/usr/bin/rclone",
+        goVersion: "go1.23.0",
+        pqTlsReady: false,
+        configPath: "/home/user/.config/rclone/rclone.conf",
+      },
+      fuse: { supported: true, available: true, binary: "fusermount3" },
+      schedulerOk: true,
+      checkedAt: "2026-04-12T00:00:00Z",
+    });
+    vi.spyOn(kuraApi.backup, "listRuns").mockResolvedValue([
+      {
+        id: "run-gd",
+        profileId: "work",
+        targetId: "gdrive",
+        operation: "sync",
+        triggerSource: "manual",
+        status: "success",
+        startedAt: "2026-12-10T02:00:00Z",
+        finishedAt: "2026-12-10T02:01:00Z",
+        filesNew: 3,
+        filesChanged: 1,
+        filesUnmodified: 10,
+        bytesAdded: 5 * 1024 * 1024,
+        bytesProcessed: 5 * 1024 * 1024,
+        skippedCount: 0,
+      },
+    ]);
+    await renderApp();
+
+    // Assert: red badge count on 履歴・診断 includes env warnings (pqTlsReady: false => 1)
+    const diagTab = screen.getByRole("tab", { name: /履歴・診断/ });
+    const diagBadge = diagTab.querySelector(".badge.err");
+    expect(diagBadge?.textContent).toBe("1");
+
+    // Act: open 履歴・診断
+    fireEvent.click(diagTab);
+
+    // Assert: 動作環境・診断 subtab has red warning count badge
+    const envTab = screen.getByRole("tab", { name: /動作環境・診断/ });
+    const envBadge = envTab.querySelector(".badge.err");
+    expect(envBadge?.textContent).toBe("1");
+
+    // Assert: operation filter lists all 7 valid operations including 同期 and ロック解除
+    fireEvent.click(screen.getByRole("button", { name: "作業" }));
+    const opRadios = screen.getAllByRole("radio").map((el) => el.textContent?.trim());
+    expect(opRadios).toContain("同期");
+    expect(opRadios).toContain("バックアップ");
+    expect(opRadios).toContain("クラウド取得");
+    expect(opRadios).toContain("古い履歴の整理");
+    expect(opRadios).toContain("整合性チェック");
+    expect(opRadios).toContain("復元");
+    expect(opRadios).toContain("ロック解除");
+    fireEvent.click(screen.getByRole("radio", { name: "すべて" }));
+
+    // Assert: opening date popover disables the background ResizableHandle
+    const resizeHandle = document.querySelector(".history-resize-handle");
+    expect(resizeHandle?.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
+    expect(resizeHandle?.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "開始時刻" }));
+    expect(resizeHandle?.hasAttribute("data-disabled")).toBe(false);
+
+    // Assert: Google Drive run detail shows only 増分 (no 合計) and retains file breakdown
+    const rowBtn = screen.getByRole("button", { name: /仕事用 \/ Google ドライブ/ });
+    fireEvent.click(rowBtn);
+    expect(screen.getByText("増分 5.0 MiB")).toBeTruthy();
+    expect(screen.queryByText(/合計/)).toBeNull();
+    expect(screen.getByText("新規 3 / 変更 1 / 未変更 10")).toBeTruthy();
   });
 });

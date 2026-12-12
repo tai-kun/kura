@@ -18,6 +18,7 @@ import {
   changeStoreTheme,
   clearNotifications,
   computeUnreadDiagnostics,
+  countEnvWarnings,
   dismissNotification,
   getInitialLoadPromise,
   getKuraSnapshot,
@@ -762,5 +763,51 @@ describe("kuraStore declarative backup actions, deduplicated notifications & ada
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("countEnvWarnings", () => {
+  it("counts active environment diagnostics warnings accurately", () => {
+    const clean: EnvHealth = {
+      healthy: true,
+      os: "linux",
+      arch: "amd64",
+      appVersion: "1.0.0",
+      restic: {
+        available: true,
+        version: "restic 0.18.0",
+        path: "/usr/bin/restic",
+      },
+      rclone: {
+        available: true,
+        version: "rclone v1.73.0",
+        path: "/usr/bin/rclone",
+        goVersion: "go1.24.0",
+        pqTlsReady: true,
+        configPath: "/home/user/.config/rclone/rclone.conf",
+      },
+      fuse: { supported: true, available: true, binary: "fusermount3" },
+      schedulerOk: true,
+      checkedAt: "2026-04-12T00:00:00Z",
+    };
+    expect(countEnvWarnings(clean)).toBe(0);
+    expect(
+      countEnvWarnings({
+        ...clean,
+        rclone: { ...clean.rclone, pqTlsReady: false },
+      }),
+    ).toBe(1);
+    expect(
+      countEnvWarnings({
+        ...clean,
+        restic: { ...clean.restic, available: false },
+        rclone: { ...clean.rclone, available: false, pqTlsReady: false },
+        fuse: { ...clean.fuse, available: false },
+        schedulerOk: false,
+        healthy: false,
+      }),
+    ).toBe(4);
+    expect(countEnvWarnings(clean, "failed to probe")).toBe(1);
+    expect(countEnvWarnings(null, "failed to probe")).toBe(1);
   });
 });

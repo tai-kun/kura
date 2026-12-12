@@ -290,6 +290,37 @@ export function parseDetailLog(raw: string): ParsedDetailLog {
   return { entries, maxLineLength };
 }
 
+/** Formats a single parsed log entry as a human-readable plain-text line. */
+export function formatLogEntryText(entry: ParsedLogEntry): string {
+  if (!entry.isJson) {
+    return entry.raw;
+  }
+  const parts: Array<string> = [];
+  const formattedTime = formatLogTime(entry.time);
+  if (formattedTime) {
+    parts.push(formattedTime);
+  }
+  if (entry.level !== "plain") {
+    parts.push(`[${entry.level.toUpperCase()}]`);
+  }
+  if (entry.source) {
+    parts.push(`[${entry.source}]`);
+  }
+  if (entry.msg) {
+    parts.push(entry.msg);
+  }
+  for (const [key, value] of entry.extraFields) {
+    const formattedVal = /\s/.test(value) ? JSON.stringify(value) : value;
+    parts.push(`${key}=${formattedVal}`);
+  }
+  return parts.length > 0 ? parts.join(" ") : entry.raw;
+}
+
+/** Estimates monospace display width of a formatted text log line. */
+export function estimateLogTextWidth(text: string): number {
+  return estimateDisplayWidth(text);
+}
+
 /** Formats an ISO timestamp string into local HH:mm:ss (or HH:mm:ss.SSS when fractional ms are present). */
 export function formatLogTime(iso?: string): string {
   if (!iso) {
