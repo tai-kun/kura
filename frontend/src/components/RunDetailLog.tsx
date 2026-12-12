@@ -4,7 +4,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 
 import {
   estimateLogTextWidth,
-  formatLogEntryText,
+  formatLogEntryTextLines,
   formatLogTime,
   parseDetailLog,
 } from "../lib/detailLog";
@@ -79,15 +79,28 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const parsed = createMemo(() => parseDetailLog(currentDetail()));
   const textLines = createMemo(() => {
     const entries = parsed().entries;
-    const lines: Array<{ entry: ParsedLogEntry; text: string }> = [];
+    const lines: Array<{
+      entry: ParsedLogEntry;
+      text: string;
+      subIndex: number;
+      showLineNumber: boolean;
+    }> = [];
     let maxWidth = 0;
     for (const entry of entries) {
-      const text = formatLogEntryText(entry);
-      const width = estimateLogTextWidth(text);
-      if (width > maxWidth) {
-        maxWidth = width;
+      const formattedLines = formatLogEntryTextLines(entry);
+      for (let subIndex = 0; subIndex < formattedLines.length; subIndex += 1) {
+        const text = formattedLines[subIndex] ?? "";
+        const width = estimateLogTextWidth(text);
+        if (width > maxWidth) {
+          maxWidth = width;
+        }
+        lines.push({
+          entry,
+          text,
+          subIndex,
+          showLineNumber: subIndex === 0,
+        });
       }
-      lines.push({ entry, text });
     }
     return { lines, maxWidth };
   });
@@ -195,6 +208,9 @@ export function RunDetailLog(props: RunDetailLogProps) {
     );
     return Math.min(cap, Math.max(62, estimatedTotal));
   });
+  const compactTextViewportHeight = createMemo(() =>
+    Math.min(180, Math.max(72, textLines().lines.length * 20 + 16)),
+  );
   const compactRawViewportHeight = createMemo(() =>
     Math.min(180, Math.max(72, parsed().entries.length * 20 + 16)),
   );
@@ -344,7 +360,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
             <VirtualList
               items={textLines().lines}
               itemHeight={isCompact() ? 20 : 22}
-              viewportHeight={isCompact() ? compactRawViewportHeight() : 260}
+              viewportHeight={isCompact() ? compactTextViewportHeight() : 260}
               overscan={8}
               fillHeight={!isCompact()}
               horizontalScroll
@@ -353,11 +369,15 @@ export function RunDetailLog(props: RunDetailLogProps) {
               itemClass="history-detail-log-raw-item"
               resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_text_label")}
-              getKey={(item) => `${currentRunId()}:x:${item.entry.index}`}
+              getKey={(item) => `${currentRunId()}:x:${item.entry.index}:${item.subIndex}`}
               renderItem={(item) => (
-                <div class="history-detail-log-raw-row" data-level={item.entry.level}>
+                <div
+                  class="history-detail-log-raw-row"
+                  data-level={item.entry.level}
+                  data-continuation={!item.showLineNumber || undefined}
+                >
                   <span class="history-detail-log-gutter" aria-hidden="true">
-                    {item.entry.lineNumber}
+                    {item.showLineNumber ? item.entry.lineNumber : ""}
                   </span>
                   <span class="history-detail-log-raw-text">{item.text}</span>
                 </div>

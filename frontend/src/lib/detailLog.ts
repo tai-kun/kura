@@ -290,30 +290,71 @@ export function parseDetailLog(raw: string): ParsedDetailLog {
   return { entries, maxLineLength };
 }
 
-/** Formats a single parsed log entry as a human-readable plain-text line. */
-export function formatLogEntryText(entry: ParsedLogEntry): string {
-  if (!entry.isJson) {
-    return entry.raw;
+function splitNormalizedLines(text: string): Array<string> {
+  return text.replaceAll(/\r\n?/g, "\n").replaceAll("\t", "  ").split("\n");
+}
+
+function normalizeMessageLines(msg: string): Array<string> {
+  const lines = splitNormalizedLines(msg);
+  let start = 0;
+  let end = lines.length;
+  while (start < end && (lines[start] ?? "").trim().length === 0) {
+    start += 1;
   }
-  const parts: Array<string> = [];
+  while (end > start && (lines[end - 1] ?? "").trim().length === 0) {
+    end -= 1;
+  }
+  return lines.slice(start, end);
+}
+
+/** Formats a parsed log entry into one or more guaranteed single-line plain-text rows. */
+export function formatLogEntryTextLines(entry: ParsedLogEntry): ReadonlyArray<string> {
+  if (!entry.isJson) {
+    return splitNormalizedLines(entry.raw);
+  }
+  const prefixParts: Array<string> = [];
   const formattedTime = formatLogTime(entry.time);
   if (formattedTime) {
-    parts.push(formattedTime);
+    prefixParts.push(formattedTime);
   }
   if (entry.level !== "plain") {
-    parts.push(`[${entry.level.toUpperCase()}]`);
+    prefixParts.push(`[${entry.level.toUpperCase()}]`);
   }
   if (entry.source) {
-    parts.push(`[${entry.source}]`);
+    prefixParts.push(`[${entry.source}]`);
   }
-  if (entry.msg) {
-    parts.push(entry.msg);
-  }
+
+  const extraParts: Array<string> = [];
   for (const [key, value] of entry.extraFields) {
+    const safeKey = key.replaceAll(/[\r\n\t]+/g, " ");
     const formattedVal = /\s/.test(value) ? JSON.stringify(value) : value;
-    parts.push(`${key}=${formattedVal}`);
+    extraParts.push(`${safeKey}=${formattedVal}`);
   }
-  return parts.length > 0 ? parts.join(" ") : entry.raw;
+
+  const msgLines = entry.msg ? normalizeMessageLines(entry.msg) : [];
+  if (msgLines.length <= 1) {
+    const parts = [...prefixParts, ...msgLines, ...extraParts];
+    if (parts.length > 0) {
+      return [parts.join(" ")];
+    }
+    return splitNormalizedLines(entry.raw);
+  }
+
+  const firstLineParts = [...prefixParts, msgLines[0] ?? ""];
+  const output: Array<string> = [firstLineParts.join(" ")];
+  for (let i = 1; i < msgLines.length; i += 1) {
+    const line = msgLines[i] ?? "";
+    output.push(line.length > 0 ? `  ${line}` : "");
+  }
+  if (extraParts.length > 0) {
+    output.push(`  ${extraParts.join(" ")}`);
+  }
+  return output;
+}
+
+/** Formats a single parsed log entry as human-readable plain text. */
+export function formatLogEntryText(entry: ParsedLogEntry): string {
+  return formatLogEntryTextLines(entry).join("\n");
 }
 
 /** Estimates monospace display width of a formatted text log line. */

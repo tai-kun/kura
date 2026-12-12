@@ -414,4 +414,53 @@ describe("RunDetailLog", () => {
     expect(writeText).toHaveBeenCalledWith(SAMPLE_JSONL);
     expect(screen.getByRole("button", { name: "コピー済み" })).toBeTruthy();
   });
+
+  it("renders multiline JSONL messages as separate single-line rows in text view without overlapping text", () => {
+    // Arrange
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const multilineJsonl = [
+      JSON.stringify({
+        time: "2026-12-10T03:04:05Z",
+        level: "info",
+        source: "rclone",
+        msg: "\nTransferred:   \t 0 B / 0 B\nChecks: 10 / 10\nElapsed time: 0.5s\n\n",
+      }),
+      JSON.stringify({
+        time: "2026-12-10T03:04:06Z",
+        level: "info",
+        source: "kura",
+        msg: "sync completed",
+      }),
+    ].join("\n");
+
+    // Act
+    render(() => <RunDetailLog runId="run-multiline" detail={multilineJsonl} lang="ja" />);
+
+    // Assert
+    expect(screen.getByTestId("detail-log-count").textContent).toBe("2 行");
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(4);
+    const gutters = items.map(
+      (item) => item.querySelector(".history-detail-log-gutter")?.textContent ?? "",
+    );
+    expect(gutters).toEqual(["1", "", "", "2"]);
+    for (const item of items) {
+      const text = item.querySelector(".history-detail-log-raw-text")?.textContent ?? "";
+      expect(text).not.toMatch(/[\r\n\t]/);
+    }
+    expect(items[0].textContent).toContain("Transferred:");
+    expect(items[1].textContent).toContain("Checks: 10 / 10");
+    expect(items[2].textContent).toContain("Elapsed time: 0.5s");
+    expect(items[3].textContent).toContain("sync completed");
+
+    // Act (copy all in text tab copies formatted multi-line text)
+    fireEvent.click(screen.getByRole("button", { name: "詳細ログをコピー" }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copied.split("\n")).toHaveLength(4);
+  });
 });
