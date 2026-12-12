@@ -2,7 +2,12 @@ import { Button } from "@ui-sdk/solid/button";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
-import { formatLogTime, parseDetailLog } from "../lib/detailLog";
+import {
+  estimateLogTextWidth,
+  formatLogEntryText,
+  formatLogTime,
+  parseDetailLog,
+} from "../lib/detailLog";
 import type { LogLevel, ParsedLogEntry } from "../lib/detailLog";
 import { tLang } from "../lib/i18n";
 import type { Language } from "../types/kura";
@@ -15,6 +20,8 @@ export interface RunDetailLogProps {
   lang: Language;
   variant?: "default" | "compact";
 }
+
+type LogViewTab = "text" | "table" | "raw";
 
 function levelBadgeClass(level: LogLevel): string {
   switch (level) {
@@ -58,7 +65,7 @@ function writeToClipboard(text: string, onSuccess: () => void): void {
   }
 }
 
-/** Tabbed and virtualized viewer for run detail logs (structured table + raw JSONL). */
+/** Tabbed and virtualized viewer for run detail logs (plain text, structured table, and raw JSONL). */
 export function RunDetailLog(props: RunDetailLogProps) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
@@ -67,7 +74,25 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const numberFormatter = createMemo(() => new Intl.NumberFormat(props.lang));
   const formatCount = (value: number) => numberFormatter().format(value);
 
-  const parsed = createMemo(() => parseDetailLog(props.detail));
+  const currentRunId = createMemo(() => props.runId);
+  const currentDetail = createMemo(() => props.detail);
+  const parsed = createMemo(() => parseDetailLog(currentDetail()));
+  const textLines = createMemo(() => {
+    const entries = parsed().entries;
+    const lines: Array<{ entry: ParsedLogEntry; text: string }> = [];
+    let maxWidth = 0;
+    for (const entry of entries) {
+      const text = formatLogEntryText(entry);
+      const width = estimateLogTextWidth(text);
+      if (width > maxWidth) {
+        maxWidth = width;
+      }
+      lines.push({ entry, text });
+    }
+    return { lines, maxWidth };
+  });
+
+  const [activeTab, setActiveTab] = createSignal<LogViewTab>("text");
   const [allExpanded, setAllExpanded] = createSignal(false);
   const [toggledIndices, setToggledIndices] = createSignal<ReadonlySet<number>>(new Set());
   const [copiedAll, setCopiedAll] = createSignal(false);
@@ -80,6 +105,8 @@ export function RunDetailLog(props: RunDetailLogProps) {
   let copyLineGen = 0;
   let disposed = false;
   let rootEl: HTMLDivElement | undefined;
+  let hasRunId = false;
+  let lastRunId: string | undefined;
 
   const clearCopyTimers = () => {
     if (copyAllTimer !== null) {
@@ -101,8 +128,17 @@ export function RunDetailLog(props: RunDetailLogProps) {
   });
 
   createEffect(
-    () => props.runId,
-    () => {
+    () => currentRunId(),
+    (nextRunId) => {
+      if (!hasRunId) {
+        hasRunId = true;
+        lastRunId = nextRunId;
+        return;
+      }
+      if (nextRunId === lastRunId) {
+        return;
+      }
+      lastRunId = nextRunId;
       copyAllGen += 1;
       copyLineGen += 1;
       clearCopyTimers();
@@ -133,12 +169,15 @@ export function RunDetailLog(props: RunDetailLogProps) {
   const hasAnyExpanded = createMemo(() => expandedCount() > 0);
 
   const gutterDigits = createMemo(() => Math.max(4, String(parsed().entries.length).length));
+  const textContentMinWidth = createMemo(
+    () => `${Math.min(400, Math.max(40, textLines().maxWidth + 10))}ch`,
+  );
   const rawContentMinWidth = createMemo(
     () => `${Math.min(400, Math.max(40, parsed().maxLineLength + 10))}ch`,
   );
 
   const estimateTableRowHeight = (entry: ParsedLogEntry, index: number): number => {
-    const base = isCompact() ? 20 : 22;
+    const base = isCompact() ? 22 : 24;
     if (!isRowExpanded(index)) {
       return base;
     }
@@ -152,7 +191,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
     const cap = hasAnyExpanded() ? 240 : 180;
     const estimatedTotal = parsed().entries.reduce(
       (sum, entry) => sum + estimateTableRowHeight(entry, entry.index),
-      22,
+      24,
     );
     return Math.min(cap, Math.max(62, estimatedTotal));
   });
@@ -176,7 +215,13 @@ export function RunDetailLog(props: RunDetailLogProps) {
 
   const handleCopyAll = () => {
     const gen = ++copyAllGen;
-    writeToClipboard(props.detail, () => {
+    const payload =
+      activeTab() === "text"
+        ? textLines()
+            .lines.map((line) => line.text)
+            .join("\n")
+        : currentDetail();
+    writeToClipboard(payload, () => {
       if (disposed || gen !== copyAllGen) {
         return;
       }
@@ -254,7 +299,15 @@ export function RunDetailLog(props: RunDetailLogProps) {
         el.addEventListener("keydown", handleKeyDown);
       }}
     >
-      <Tabs defaultValue="table" class="history-detail-log-tabs-root">
+      <Tabs
+        value={activeTab()}
+        onValueChange={(next) => {
+          if (next === "text" || next === "table" || next === "raw") {
+            setActiveTab(next);
+          }
+        }}
+        class="history-detail-log-tabs-root"
+      >
         <span class="sr-only" role="status" aria-live="polite" data-testid="detail-log-copy-status">
           {copyAnnouncement()}
         </span>
@@ -263,6 +316,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
             class="history-detail-log-tabs"
             aria-label={t("diagnostics.detail.log_view_label")}
           >
+            <TabsTab value="text">{t("diagnostics.detail.log_tab_text")}</TabsTab>
             <TabsTab value="table">{t("diagnostics.detail.log_tab_table")}</TabsTab>
             <TabsTab value="raw">{t("diagnostics.detail.log_tab_raw")}</TabsTab>
           </TabsList>
@@ -281,24 +335,55 @@ export function RunDetailLog(props: RunDetailLogProps) {
           </div>
         </div>
 
+        <TabsPanel value="text" class="history-detail-log-panel">
+          <div
+            class="history-detail-log-viewport"
+            data-testid="detail-log-text-viewport"
+            style={{ "--log-gutter-width": `calc(${gutterDigits()}ch + 18px)` }}
+          >
+            <VirtualList
+              items={textLines().lines}
+              itemHeight={isCompact() ? 20 : 22}
+              viewportHeight={isCompact() ? compactRawViewportHeight() : 260}
+              overscan={8}
+              fillHeight={!isCompact()}
+              horizontalScroll
+              contentMinWidth={textContentMinWidth()}
+              class="history-detail-log-raw-list history-detail-log-text-list"
+              itemClass="history-detail-log-raw-item"
+              resetScrollKey={currentRunId()}
+              ariaLabel={t("diagnostics.detail.log_text_label")}
+              getKey={(item) => `${currentRunId()}:x:${item.entry.index}`}
+              renderItem={(item) => (
+                <div class="history-detail-log-raw-row" data-level={item.entry.level}>
+                  <span class="history-detail-log-gutter" aria-hidden="true">
+                    {item.entry.lineNumber}
+                  </span>
+                  <span class="history-detail-log-raw-text">{item.text}</span>
+                </div>
+              )}
+            />
+          </div>
+        </TabsPanel>
+
         <TabsPanel value="table" class="history-detail-log-panel">
           <div class="history-detail-log-viewport">
             <VirtualList
               items={parsed().entries}
-              itemHeight={isCompact() ? 20 : 22}
+              itemHeight={isCompact() ? 22 : 24}
               viewportHeight={isCompact() ? compactTableViewportHeight() : 260}
               overscan={6}
               fillHeight={!isCompact()}
               variableHeight
               estimateItemHeight={estimateTableRowHeight}
               measureKey={(entry) =>
-                `${props.runId}:t:${entry.index}:${isRowExpanded(entry.index) ? 1 : 0}`
+                `${currentRunId()}:t:${entry.index}:${isRowExpanded(entry.index) ? 1 : 0}`
               }
               class="history-detail-log-table-list"
               itemClass="history-detail-log-table-item"
-              resetScrollKey={props.runId}
+              resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_table_label")}
-              getKey={(entry) => `${props.runId}:t:${entry.index}`}
+              getKey={(entry) => `${currentRunId()}:t:${entry.index}`}
               stickyHeader={
                 <div class="history-detail-log-header" role="presentation">
                   <Show when={!isCompact()}>
@@ -333,7 +418,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                 const isExpanded = () => isRowExpanded(entry.index);
                 const isCopied = () => copiedLineIndex() === entry.index;
                 const formattedTime = formatLogTime(entry.time);
-                const detailId = `detail-log-row-${props.runId}-${entry.index}`;
+                const detailId = `detail-log-row-${currentRunId()}-${entry.index}`;
                 const copyLineLabel = () =>
                   isCopied()
                     ? `${t("common.copied")} (#${formatCount(entry.lineNumber)})`
@@ -472,9 +557,9 @@ export function RunDetailLog(props: RunDetailLogProps) {
               contentMinWidth={rawContentMinWidth()}
               class="history-detail-log-raw-list"
               itemClass="history-detail-log-raw-item"
-              resetScrollKey={props.runId}
+              resetScrollKey={currentRunId()}
               ariaLabel={t("diagnostics.detail.log_raw_label")}
-              getKey={(entry) => `${props.runId}:r:${entry.index}`}
+              getKey={(entry) => `${currentRunId()}:r:${entry.index}`}
               renderItem={(entry) => (
                 <div class="history-detail-log-raw-row">
                   <span class="history-detail-log-gutter" aria-hidden="true">

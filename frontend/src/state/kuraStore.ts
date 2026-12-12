@@ -328,6 +328,35 @@ function readStoredDiagnosticsRead(): DiagnosticsReadState {
 }
 
 /** Builds a non-sensitive deterministic key identifying active environment health issues. */
+/** Counts active environment/diagnostics warnings (missing tools, PQ-TLS not ready, unavailable FUSE/scheduler, or load error). */
+export function countEnvWarnings(health: EnvHealth | null, healthError?: string): number {
+  if (healthError) {
+    return 1;
+  }
+  if (!health) {
+    return 0;
+  }
+  let count = 0;
+  if (!health.restic.available) {
+    count += 1;
+  }
+  if (!health.rclone.available) {
+    count += 1;
+  } else if (!health.rclone.pqTlsReady) {
+    count += 1;
+  }
+  if (health.fuse.supported && !health.fuse.available) {
+    count += 1;
+  }
+  if (!health.schedulerOk) {
+    count += 1;
+  }
+  if (count === 0 && !health.healthy) {
+    return 1;
+  }
+  return count;
+}
+
 export function buildHealthIssueKey(health: EnvHealth | null): string | null {
   if (!health || health.healthy) {
     return null;

@@ -123,9 +123,22 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     itemObserver?.disconnect();
   });
 
+  const resetScrollKey = createMemo(() => props.resetScrollKey);
+  let hasResetScrollKey = false;
+  let lastResetScrollKey: string | undefined;
+
   createEffect(
-    () => props.resetScrollKey,
-    () => {
+    () => resetScrollKey(),
+    (nextKey) => {
+      if (!hasResetScrollKey) {
+        hasResetScrollKey = true;
+        lastResetScrollKey = nextKey;
+        return;
+      }
+      if (nextKey === lastResetScrollKey) {
+        return;
+      }
+      lastResetScrollKey = nextKey;
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;

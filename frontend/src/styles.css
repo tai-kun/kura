@@ -356,7 +356,7 @@ th,
   min-height: 34px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   text-decoration: none;
@@ -2096,12 +2096,11 @@ th {
 .history-detail-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  padding: 12px 18px 16px;
+  overflow: hidden;
+  padding: 10px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .history-detail-head {
   flex-wrap: nowrap;
@@ -2109,18 +2108,39 @@ th {
   flex-shrink: 0;
 }
 .history-detail-scroll > .detail-grid {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+}
+.detail-grid.history-detail-meta {
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 4px 14px;
+  padding: 8px 12px;
+  font-size: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.history-detail-scroll:has(.history-detail-log) > .detail-grid.history-detail-meta {
+  max-height: 45%;
+}
+.detail-grid.history-detail-meta dt {
+  white-space: nowrap;
+}
+.detail-grid.history-detail-meta dd {
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: none;
+  overflow-y: visible;
 }
 .history-detail-log {
   --log-col-time: 92px;
   --log-col-level: 74px;
   --log-col-source: 88px;
   --log-col-actions: 44px;
+  --log-scrollbar-pad: 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  flex: 1 0 auto;
-  min-height: 180px;
+  flex: 1 1 0;
+  min-height: 0;
   min-width: 0;
 }
 .history-detail-log-tabs-root {
@@ -2190,7 +2210,7 @@ th {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 100px;
+  min-height: 0;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-alt);
@@ -2211,8 +2231,8 @@ th {
     var(--log-col-actions);
   align-items: center;
   gap: 6px;
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 var(--log-scrollbar-pad) 0 8px;
   background: var(--surface);
   border-left: 2px solid transparent;
   border-bottom: 1px solid var(--border);
@@ -2287,8 +2307,8 @@ th {
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 22px;
-  padding-inline: 8px;
+  min-height: 24px;
+  padding: 0 var(--log-scrollbar-pad) 0 8px;
   transition: background-color 120ms var(--ease-out);
 }
 .history-detail-log-row:hover {
@@ -2310,7 +2330,7 @@ th {
   color: var(--text);
   font: inherit;
   font-size: 11.5px;
-  line-height: 1.25;
+  line-height: 1.5;
   text-align: left;
   cursor: pointer;
   min-width: 0;
@@ -2354,9 +2374,13 @@ th {
 .history-detail-log-cell-msg {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
   color: var(--text);
+}
+.history-detail-log-cell-msg > .truncate-text {
+  line-height: 1.5;
+  padding-block: 1px;
 }
 .history-detail-log-extra-pill {
   flex-shrink: 0;
@@ -2403,6 +2427,8 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
   color: var(--text-muted);
 }
@@ -2505,9 +2531,26 @@ th {
   color: var(--text-secondary);
   padding-right: 12px;
 }
+.history-detail-log-text-list .history-detail-log-raw-row[data-level="error"] {
+  background: color-mix(in srgb, var(--err) 7%, transparent);
+}
+.history-detail-log-text-list
+  .history-detail-log-raw-row[data-level="error"]
+  .history-detail-log-raw-text {
+  color: var(--err);
+}
+.history-detail-log-text-list .history-detail-log-raw-row[data-level="warn"] {
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.history-detail-log-text-list
+  .history-detail-log-raw-row[data-level="warn"]
+  .history-detail-log-raw-text {
+  color: var(--warn);
+}
 .history-detail-log-compact {
   --log-col-level: 64px;
   --log-col-actions: 28px;
+  --log-scrollbar-pad: 20px;
   flex: 0 0 auto;
   min-height: 0;
   gap: 6px;
@@ -2534,24 +2577,25 @@ th {
 .history-detail-log-compact .history-detail-log-header {
   grid-template-columns: var(--log-col-level) minmax(0, 1fr) var(--log-col-actions);
   gap: 5px;
-  height: 21px;
-  padding: 0 6px;
+  height: 22px;
+  padding: 0 var(--log-scrollbar-pad) 0 6px;
   font-size: 10px;
 }
-.history-detail-log-compact .history-detail-log-header-toggle {
+.history-detail-log-compact .history-detail-log-header-toggle,
+.history-detail-log-compact .history-detail-log-expand-icon {
   width: 17px;
   height: 17px;
 }
 .history-detail-log-compact .history-detail-log-row {
   gap: 5px;
-  min-height: 20px;
-  padding-inline: 6px;
+  min-height: 22px;
+  padding: 0 var(--log-scrollbar-pad) 0 6px;
 }
 .history-detail-log-compact .history-detail-log-row-main {
   grid-template-columns: var(--log-col-level) minmax(0, 1fr);
   gap: 5px;
   font-size: 11px;
-  line-height: 1.2;
+  line-height: 1.45;
 }
 .history-detail-log-compact .history-detail-log-badge {
   padding: 0 4px;
@@ -3387,7 +3431,8 @@ th {
 }
 @media (max-width: 720px) {
   .summary-dl,
-  .detail-grid {
+  .detail-grid,
+  .detail-grid.history-detail-meta {
     grid-template-columns: 1fr;
     gap: 4px;
   }

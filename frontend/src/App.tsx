@@ -88,6 +88,7 @@ import {
   changeStoreTheme,
   clearUpdateProgress,
   computeUnreadDiagnostics,
+  countEnvWarnings,
   deleteRuns,
   getInitialLoadPromise,
   getKuraSnapshot,
@@ -838,10 +839,15 @@ function AppWorkspace() {
     handleSaveProfileOptimistic({ ...prof, targets: [...prof.targets, next] }, "", false, true);
   };
 
-  const hasEnvIssue = createMemo(() => {
-    const h = store().health;
-    return Boolean(store().serviceErrors.health || (h && (!h.healthy || !h.rclone.pqTlsReady)));
-  });
+  const envWarningCount = createMemo(() =>
+    countEnvWarnings(store().health, store().serviceErrors.health),
+  );
+  const diagnosticsBadgeCount = createMemo(
+    () =>
+      unreadDiagnostics().unreadFailedCount +
+      unreadDiagnostics().unreadWarningCount +
+      envWarningCount(),
+  );
 
   const onboardingSteps = createMemo(
     () =>
@@ -995,12 +1001,12 @@ function AppWorkspace() {
                 <span class="row-compact tab-label">
                   <DiagnosticsIcon />
                   <span>{t("nav.diagnostics")}</span>
-                  <Show when={unreadDiagnostics().total > 0}>
+                  <Show when={diagnosticsBadgeCount() > 0}>
                     <span
-                      class={`badge ${unreadDiagnostics().unreadFailedCount > 0 || unreadDiagnostics().hasUnreadHealthIssue ? "err" : "warn"}`}
+                      class={`badge ${unreadDiagnostics().unreadFailedCount > 0 || envWarningCount() > 0 ? "err" : "warn"}`}
                       data-testid="diagnostics-unread-badge"
                     >
-                      {unreadDiagnostics().total > 99 ? "99+" : unreadDiagnostics().total}
+                      {diagnosticsBadgeCount() > 99 ? "99+" : diagnosticsBadgeCount()}
                     </span>
                   </Show>
                 </span>
@@ -2556,12 +2562,9 @@ function AppWorkspace() {
                 <TabsTab value="environment">
                   <span class="row-compact tab-label">
                     <span>{t("diagnostics.tab.environment")}</span>
-                    <Show when={hasEnvIssue()}>
-                      <span
-                        class={`badge ${!store().health?.healthy || store().serviceErrors.health ? "err" : "warn"}`}
-                        data-testid="diag-env-warning-badge"
-                      >
-                        !
+                    <Show when={envWarningCount() > 0}>
+                      <span class="badge err" data-testid="diag-env-warning-badge">
+                        {envWarningCount() > 99 ? "99+" : envWarningCount()}
                       </span>
                     </Show>
                   </span>

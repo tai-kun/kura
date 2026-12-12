@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   extractErrorSummaryDetail,
+  estimateLogTextWidth,
   formatFieldValue,
+  formatLogEntryText,
   formatLogTime,
   parseDetailLog,
 } from "./detailLog";
@@ -282,5 +284,32 @@ describe("extractErrorSummaryDetail", () => {
     );
     expect(extractErrorSummaryDetail("")).toBe("");
     expect(extractErrorSummaryDetail(undefined)).toBe("");
+  });
+});
+
+describe("formatLogEntryText", () => {
+  it("formats structured JSONL entries into readable single-line plain text and preserves plain lines", () => {
+    const raw = [
+      JSON.stringify({
+        time: "2026-12-10T03:04:05.120Z",
+        level: "warn",
+        source: "restic",
+        msg: "retrying chunk",
+        event: "chunk.retry",
+        attrs: { attempt: 2 },
+      }),
+      "raw plain line",
+    ].join("\n");
+    const parsed = parseDetailLog(raw);
+
+    const line0 = formatLogEntryText(parsed.entries[0]);
+    expect(line0).toContain("[WARN]");
+    expect(line0).toContain("[restic]");
+    expect(line0).toContain("retrying chunk");
+    expect(line0).toContain("event=chunk.retry");
+    expect(line0).toContain("attempt=2");
+    expect(formatLogEntryText(parsed.entries[1])).toBe("raw plain line");
+    expect(estimateLogTextWidth("abc")).toBe(3);
+    expect(estimateLogTextWidth("日本語")).toBe(6);
   });
 });
