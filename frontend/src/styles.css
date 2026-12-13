@@ -3444,6 +3444,9 @@ th {
 [data-slot="textarea"] {
   padding-block: 10px;
 }
+[data-slot="textarea"].line-list-textarea {
+  min-height: calc(var(--ui-spacing) * 40);
+}
 [data-slot="dialog-backdrop"],
 [data-slot="alert-dialog-backdrop"] {
   background: var(--dialog-backdrop);

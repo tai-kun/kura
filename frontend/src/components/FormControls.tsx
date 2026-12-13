@@ -389,6 +389,7 @@ export function LineListField(props: {
   return (
     <LabeledField label={props.label} help={props.help} error={props.error}>
       <Textarea
+        class="line-list-textarea"
         rows={props.rows ?? 3}
         maxlength={props.maxLength}
         aria-label={props.ariaLabel}
