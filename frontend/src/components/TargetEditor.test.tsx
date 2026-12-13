@@ -245,4 +245,24 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(screen.getByText("rclone リモート名とは")).toBeTruthy();
     expect(screen.getByText(/専用 rclone\.conf 内のセクション名/)).toBeTruthy();
   });
+
+  it("toggles .gitignore only when clicking the checkbox itself, not the label text", () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "Work", ["/home/user/Docs"], "/backup/work");
+    const target = requireTarget(profile.targets[0], "local");
+    const onChange = vi.fn();
+    render(() => <TargetEditor target={target} lang="ja" onChange={onChange} />);
+
+    // Act — clicking label text must not toggle
+    fireEvent.click(screen.getByText(".gitignore のルールに従う"));
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Act — clicking the checkbox itself toggles
+    const checkbox = screen.getByRole("checkbox", { name: ".gitignore のルールに従う" });
+    fireEvent.click(checkbox);
+
+    // Assert
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]?.selection.respectGitignore).toBe(false);
+  });
 });

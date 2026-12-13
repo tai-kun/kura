@@ -562,7 +562,7 @@ export function FirstRunWizardDialog(props: {
         />
 
         <div class="row-compact">
-          <CheckRow checked={respectGitignore()} onChange={setRespectGitignore}>
+          <CheckRow checked={respectGitignore()} onChange={setRespectGitignore} checkboxOnly>
             <span>{t("target.field.gitignore")}</span>
           </CheckRow>
           <FieldHelp

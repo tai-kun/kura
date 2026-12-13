@@ -23,7 +23,7 @@ import {
 } from "@ui-sdk/solid/select";
 import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
 import { Textarea } from "@ui-sdk/solid/textarea";
-import { For, Show, createMemo, createSignal, omit, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, omit, onCleanup } from "solid-js";
 import { embeddedCatalogs, kuraApi, parseKuraError } from "../api/kura";
 import type { ParsedKuraError } from "../api/kura";
 import { intlLocale, tLang } from "../lib/i18n";
@@ -332,14 +332,32 @@ export function CheckRow(props: {
   children: JSX.Element;
   class?: string;
   style?: JSX.CSSProperties;
+  checkboxOnly?: boolean;
 }) {
+  const labelId = createUniqueId();
   return (
-    <label class={props.class ?? "toggle-label"} style={props.style}>
-      <Checkbox checked={props.checked} onCheckedChange={(c) => props.onChange(c === true)}>
-        <CheckboxIndicator />
-      </Checkbox>
-      {props.children}
-    </label>
+    <Show
+      when={props.checkboxOnly}
+      fallback={
+        <label class={props.class ?? "toggle-label"} style={props.style}>
+          <Checkbox checked={props.checked} onCheckedChange={(c) => props.onChange(c === true)}>
+            <CheckboxIndicator />
+          </Checkbox>
+          {props.children}
+        </label>
+      }
+    >
+      <div class={`${props.class ?? "toggle-label"} checkbox-only`} style={props.style}>
+        <Checkbox
+          aria-labelledby={labelId}
+          checked={props.checked}
+          onCheckedChange={(c) => props.onChange(c === true)}
+        >
+          <CheckboxIndicator />
+        </Checkbox>
+        <span id={labelId}>{props.children}</span>
+      </div>
+    </Show>
   );
 }
 

@@ -349,6 +349,7 @@ export function TargetEditor(props: {
                 <CheckRow
                   checked={props.target.selection.respectGitignore}
                   onChange={(c) => updateSelection({ respectGitignore: c })}
+                  checkboxOnly
                 >
                   <span>{t("target.field.gitignore")}</span>
                 </CheckRow>

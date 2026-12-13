@@ -954,6 +954,14 @@ th,
   font-size: 13px;
   color: var(--text-secondary);
 }
+.toggle-label.checkbox-only {
+  cursor: default;
+  line-height: var(--ui-line-height);
+}
+.toggle-label.checkbox-only > [data-slot="checkbox"] {
+  margin-block-start: calc((1lh - 1rem) / 2);
+  cursor: pointer;
+}
 
 .pre-box,
 .help-example {
