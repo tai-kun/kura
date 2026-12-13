@@ -44,6 +44,8 @@ import {
   SettingSwitchRow,
 } from "./components/FormControls";
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   BookOpenIcon,
   ChevronRightIcon,
   DashboardIcon,
@@ -159,6 +161,7 @@ interface RestoreState {
   profileId: string;
   targetId: string;
   snapshots: Array<SnapshotInfo>;
+  timeSort: "desc" | "asc";
   selectedId: string;
   compareIds: Array<string>;
   files: Array<FileEntry>;
@@ -175,6 +178,7 @@ const EMPTY_RESTORE: RestoreState = {
   profileId: "",
   targetId: "",
   snapshots: [],
+  timeSort: "desc",
   selectedId: "",
   compareIds: [],
   files: [],
@@ -809,6 +813,27 @@ function AppWorkspace() {
       return "";
     }
     return raw.startsWith("v") || raw === "dev" ? raw : `v${raw}`;
+  });
+
+  const sortedSnapshots = createMemo(() => {
+    const snaps = restore().snapshots;
+    if (snaps.length <= 1) {
+      return snaps;
+    }
+    const dir = restore().timeSort === "desc" ? -1 : 1;
+    return [...snaps].sort((a, b) => {
+      const ta = Date.parse(a.time);
+      const tb = Date.parse(b.time);
+      const aValid = !Number.isNaN(ta);
+      const bValid = !Number.isNaN(tb);
+      if (aValid && bValid && ta !== tb) {
+        return (ta - tb) * dir;
+      }
+      if (aValid !== bValid) {
+        return aValid ? -1 : 1;
+      }
+      return a.time.localeCompare(b.time) * dir || a.id.localeCompare(b.id) * dir;
+    });
   });
 
   const compareSnapshotA = createMemo(() =>
@@ -1464,6 +1489,7 @@ function AppWorkspace() {
                       ...EMPTY_RESTORE,
                       profileId,
                       targetId: nextTargetId,
+                      timeSort: prev.timeSort,
                       destDir: prev.destDir,
                       overwrite: prev.overwrite,
                     });
@@ -1598,12 +1624,44 @@ function AppWorkspace() {
                                     <span class="sr-only">{t("restore.col.compare")}</span>
                                   </th>
                                   <th>{t("restore.col.id")}</th>
-                                  <th>{t("restore.col.time")}</th>
+                                  <th
+                                    aria-sort={
+                                      restore().timeSort === "desc" ? "descending" : "ascending"
+                                    }
+                                  >
+                                    <button
+                                      type="button"
+                                      class="restore-col-sort-btn"
+                                      aria-label={t(
+                                        restore().timeSort === "desc"
+                                          ? "restore.sort.time_desc_aria"
+                                          : "restore.sort.time_asc_aria",
+                                      )}
+                                      title={t(
+                                        restore().timeSort === "desc"
+                                          ? "restore.sort.time_desc_title"
+                                          : "restore.sort.time_asc_title",
+                                      )}
+                                      onClick={() =>
+                                        patchRestore({
+                                          timeSort: restore().timeSort === "desc" ? "asc" : "desc",
+                                        })
+                                      }
+                                    >
+                                      <span>{t("restore.col.time")}</span>
+                                      <Show
+                                        when={restore().timeSort === "desc"}
+                                        fallback={<ArrowUpIcon class="restore-col-sort-icon" />}
+                                      >
+                                        <ArrowDownIcon class="restore-col-sort-icon" />
+                                      </Show>
+                                    </button>
+                                  </th>
                                   <th>{t("restore.col.size")}</th>
                                 </tr>
                               </thead>
                               <tbody>
-                                <For each={restore().snapshots}>
+                                <For each={sortedSnapshots()}>
                                   {(s, rowIdx) => {
                                     const compareIdx = () => restore().compareIds.indexOf(s.id);
                                     const isCompared = () => compareIdx() !== -1;
@@ -1664,7 +1722,7 @@ function AppWorkspace() {
                                               if (
                                                 prevLen === 0 &&
                                                 nextCompareIds.length > 0 &&
-                                                rowIdx() === restore().snapshots.length - 1
+                                                rowIdx() === sortedSnapshots().length - 1
                                               ) {
                                                 requestAnimationFrame(() => {
                                                   if (snapshotScrollEl) {

@@ -876,6 +876,79 @@ describe("Optimistic UI rollback & Restore SWR cache", () => {
     expect(screen.getByTitle("追加: 1").textContent?.trim()).toBe("1");
     expect(screen.getByRole("button", { name: /追加/ })).toBeTruthy();
   });
+
+  it("sorts Restore snapshots newest-first by default and toggles between descending and ascending via the Time header", async () => {
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    setStoreProfiles([prof]);
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    vi.spyOn(kuraApi.restore, "listSnapshots").mockResolvedValue([
+      {
+        id: "snap-mid",
+        shortId: "bbbb2222",
+        time: "2026-12-05T12:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 1024,
+      },
+      {
+        id: "snap-old",
+        shortId: "cccc3333",
+        time: "2026-12-04T09:00:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 512,
+      },
+      {
+        id: "snap-new",
+        shortId: "aaaa1111",
+        time: "2026-12-06T18:30:00Z",
+        hostname: "devbox",
+        username: "user",
+        paths: ["~/Docs"],
+        tags: [],
+        size: 2048,
+      },
+    ]);
+
+    await renderApp();
+    await act(async () => {
+      await refreshKuraData();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /復元・比較/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /過去の履歴を読み込む/ }));
+    });
+
+    const tableSelector = ".restore-snapshot-table tbody tr td code";
+    const getRenderedIds = () =>
+      Array.from(document.querySelectorAll(tableSelector)).map((el) => el.textContent?.trim());
+
+    // Default: newest first (descending)
+    const sortBtnDesc = screen.getByRole("button", { name: "日時（新しい順）" });
+    expect(sortBtnDesc.closest("th")?.getAttribute("aria-sort")).toBe("descending");
+    expect(getRenderedIds()).toEqual(["aaaa1111", "bbbb2222", "cccc3333"]);
+
+    // Toggle to ascending (oldest first)
+    fireEvent.click(sortBtnDesc);
+    const sortBtnAsc = screen.getByRole("button", { name: "日時（古い順）" });
+    expect(sortBtnAsc.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+    expect(getRenderedIds()).toEqual(["cccc3333", "bbbb2222", "aaaa1111"]);
+
+    // Toggle back to descending (newest first)
+    fireEvent.click(sortBtnAsc);
+    expect(
+      screen
+        .getByRole("button", { name: "日時（新しい順）" })
+        .closest("th")
+        ?.getAttribute("aria-sort"),
+    ).toBe("descending");
+    expect(getRenderedIds()).toEqual(["aaaa1111", "bbbb2222", "cccc3333"]);
+  });
 });
 
 describe("VirtualList (virtualization & layout thrashing prevention)", () => {

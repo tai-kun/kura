@@ -61,6 +61,8 @@ export const PlusIcon = makeIcon(() => <path d="M12 5v14M5 12h14" />);
 export const ChevronIcon = makeIcon(() => <path d="m6 9 6 6 6-6" />);
 export const ChevronLeftIcon = makeIcon(() => <path d="m15 18-6-6 6-6" />);
 export const ChevronRightIcon = makeIcon(() => <path d="m9 6 6 6-6 6" />);
+export const ArrowDownIcon = makeIcon(() => <path d="M12 5v14m-6-6 6 6 6-6" />, 13, 1.75);
+export const ArrowUpIcon = makeIcon(() => <path d="M12 19V5m-6 6 6-6 6 6" />, 13, 1.75);
 export const CheckIcon = makeIcon(() => <path d="m5 12 4.5 4.5L19 7" />, 14, 1.75);
 export const MinusIcon = makeIcon(() => <path d="M5 12h14" />, 14, 1.75);
 
