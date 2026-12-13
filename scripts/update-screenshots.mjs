@@ -27,6 +27,15 @@ function detectAppVersion() {
   }
 }
 
+function nextDemoVersion(appVersion) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(appVersion);
+  if (!m) {
+    return "v0.7.0";
+  }
+  const prefix = appVersion.startsWith("v") ? "v" : "";
+  return `${prefix}${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+}
+
 function findChromiumBinary() {
   const candidates = [
     process.env.KURA_CHROMIUM_BIN,
@@ -286,8 +295,8 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
                     installMode: "user_binary",
                     checkedAt: "2026-12-09T09:00:00+09:00",
                     release: {
-                      version: "v0.6.0",
-                      releaseUrl: "https://github.com/tai-kun/kura/releases/tag/v0.6.0",
+                      version: ${JSON.stringify(nextDemoVersion(appVersion))},
+                      releaseUrl: ${JSON.stringify(`https://github.com/tai-kun/kura/releases/tag/${nextDemoVersion(appVersion)}`)},
                       publishedAt: "2026-12-09T09:00:00+09:00",
                       releaseNotes: ${JSON.stringify(
                         [
@@ -299,7 +308,7 @@ function buildAppHtml(appVersion, { empty = false, theme = "light", pqTlsReady =
                           "",
                           "### Fixes",
                           "- `rclone` ミラー同期時のファイル内訳・データ量集計を修正しました。",
-                          "- 詳細は [リリースページ](https://github.com/tai-kun/kura/releases/tag/v0.6.0) をご覧ください。",
+                          `- 詳細は [リリースページ](https://github.com/tai-kun/kura/releases/tag/${nextDemoVersion(appVersion)}) をご覧ください。`,
                         ].join("\n")
                       )},
                     },
