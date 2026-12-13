@@ -326,7 +326,7 @@ describe("Bug hunt round 3 — convergence sweep regressions", () => {
       throw new Error("Expected primary target trigger on Beta");
     }
     fireEvent.click(betaLocalTrigger);
-    const betaPaths = screen.getByLabelText("local 対象のフォルダー");
+    const betaPaths = screen.getByLabelText("local バックアップ対象");
     fireEvent.change(betaPaths, { target: { value: "~/PhotosBeta\n~/ExtraBeta" } });
 
     const discardButtons = screen.getAllByRole("button", { name: "変更を破棄" });

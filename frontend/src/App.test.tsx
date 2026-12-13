@@ -40,7 +40,7 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
 
     // Assert
     expect(screen.getByText("まだバックアップ設定がありません")).toBeTruthy();
-    expect(screen.getByText("対象のフォルダーを選ぶ")).toBeTruthy();
+    expect(screen.getByText("バックアップ対象を選ぶ")).toBeTruthy();
     expect(screen.getByRole("button", { name: /バックアップの設定/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /既存のバックアップを読み込む/ })).toBeTruthy();
   });
@@ -85,7 +85,7 @@ describe("Kura App (SolidJS v2, ui-sdk)", () => {
       screen.getAllByText("ドキュメント").some((el) => el.closest('[role="dialog"]') !== null),
     ).toBe(true);
     expect(screen.getByText("写真")).toBeTruthy();
-    expect(screen.getByPlaceholderText("例：~/Work")).toBeTruthy();
+    expect(screen.getByPlaceholderText("例：~/Work や ~/.gitconfig")).toBeTruthy();
     expect(screen.getByText(/glob パターン不可・# 始まりはコメント/)).toBeTruthy();
     expect(screen.getByText(/除外パターンを入力/)).toBeTruthy();
     expect(screen.getByText(".gitignore のルールに従う")).toBeTruthy();

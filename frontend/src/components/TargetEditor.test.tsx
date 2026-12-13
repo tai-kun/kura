@@ -51,7 +51,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     ));
 
     // Act
-    const foldersTextarea = screen.getByLabelText("local-usb 対象のフォルダー");
+    const foldersTextarea = screen.getByLabelText("local-usb バックアップ対象");
     fireEvent.change(foldersTextarea, { target: { value: "/home/user/Photos\n/home/user/Docs" } });
 
     // Assert
@@ -100,7 +100,7 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
 
     expect(screen.getByText("同期タイミング")).toBeTruthy();
     expect(screen.queryByText(/基本の保存先と同期中です/)).toBeNull();
-    expect(screen.queryByLabelText(/対象のフォルダー/)).toBeNull();
+    expect(screen.queryByLabelText(/バックアップ対象/)).toBeNull();
   });
 
   it("reveals mount check path, force-include patterns, and write speed limit with unit selector inside Advanced settings", () => {

@@ -702,10 +702,10 @@ async function main() {
     await clickButton("バックアップの設定");
     await sleep(250);
     await clickButton("次へ");
-    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await run(`document.querySelector('[aria-label*="バックアップ対象のヘルプ"]')?.click()`);
     await sleep(250);
     await captureTo(auditDir, "10_wizard_step1_folders_help.png");
-    await run(`document.querySelector('[aria-label*="フォルダーのヘルプ"]')?.click()`);
+    await run(`document.querySelector('[aria-label*="バックアップ対象のヘルプ"]')?.click()`);
     await sleep(150);
 
     await clickButton("次へ");

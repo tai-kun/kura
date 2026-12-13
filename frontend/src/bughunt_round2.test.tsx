@@ -137,12 +137,12 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     }
     fireEvent.click(firstTrigger);
 
-    const pathsInput = screen.getByLabelText<HTMLTextAreaElement>("local 対象のフォルダー");
+    const pathsInput = screen.getByLabelText<HTMLTextAreaElement>("local バックアップ対象");
     expect(pathsInput.value).toBe("~/WorkAlpha");
 
     fireEvent.click(screen.getByRole("button", { name: /Beta/ }));
 
-    const nextPathsInput = screen.getByLabelText<HTMLTextAreaElement>("local 対象のフォルダー");
+    const nextPathsInput = screen.getByLabelText<HTMLTextAreaElement>("local バックアップ対象");
     expect(nextPathsInput.value).toBe("~/PhotosBeta");
   });
 
@@ -171,14 +171,14 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     fireEvent.click(gdriveTrigger);
 
     const inheritSwitch = screen.getByRole("switch", {
-      name: /基本と同じフォルダーを対象にする/,
+      name: /基本と同じ対象をバックアップする/,
     });
     await act(async () => {
       fireEvent.click(inheritSwitch);
     });
 
     const gdrivePathsInput = screen.getByLabelText<HTMLTextAreaElement>(
-      "local-usb 対象のフォルダー",
+      "local-usb バックアップ対象",
     );
     expect(gdrivePathsInput.value).toBe("~/Docs\n~/Projects");
   });
@@ -197,7 +197,7 @@ describe("Bug hunt round 2 — frontend & Wails contract regressions", () => {
     }
     fireEvent.click(firstTrigger);
 
-    const pathsInput = screen.getByLabelText("local 対象のフォルダー");
+    const pathsInput = screen.getByLabelText("local バックアップ対象");
     fireEvent.change(pathsInput, { target: { value: "~/Docs\n~/Extra" } });
     expect(screen.getByText("未保存の編集あり")).toBeTruthy();
 

@@ -508,7 +508,7 @@ export function FirstRunWizardDialog(props: {
             buttonLabel: t("wizard.first_run.extra_paths_help_btn"),
             title: t("wizard.first_run.extra_paths_help_title"),
             body: t("wizard.first_run.extra_paths_help_body"),
-            example: "~/Work\n~/Notes",
+            example: "~/Work\n~/.gitconfig",
           }}
           hint={t("wizard.first_run.extra_paths_hint")}
           error={pathsLimitError()}
