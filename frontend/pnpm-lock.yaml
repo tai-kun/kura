@@ -198,8 +198,8 @@ importers:
         specifier: ^0.1.0-beta.24
         version: 0.1.0-beta.24
       '@ui-sdk/solid':
-        specifier: 0.1.0-beta.24
-        version: 0.1.0-beta.24(@solidjs/web@2.0.5(solid-js@2.0.5))(@ui-sdk/core@0.1.0-beta.24)(solid-js@2.0.5)
+        specifier: 0.1.0-beta.25
+        version: 0.1.0-beta.25(@solidjs/web@2.0.5(solid-js@2.0.5))(@ui-sdk/core@0.1.0-beta.24)(solid-js@2.0.5)
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -965,11 +965,11 @@ packages:
   '@ui-sdk/core@0.1.0-beta.24':
     resolution: {integrity: sha512-TuWtM1As1YzkciHUqEgdNho7KbhPYa23LDHAHZTc+Yo+epnKhEYP9EHJxHJaBc0DNqzkAueF+cnNnWSebCIKTQ==}
 
-  '@ui-sdk/solid@0.1.0-beta.24':
-    resolution: {integrity: sha512-vHX09309+T0dYnfc4vfmcv26n6gLIVRAl0zHqJvI31Y4QuoOv/WiClCyjrl/n3EbnH43Eabgi30FUtfGpOu5OA==}
+  '@ui-sdk/solid@0.1.0-beta.25':
+    resolution: {integrity: sha512-i14FCV6qxYTUyC5GJdd32rNYm7ixmPwnq8yM4Ajkt7rc/26/YX0YxuGgqjFc8TGkhoNW55uWp8dUxcVx9nK5jw==}
     peerDependencies:
       '@solidjs/web': ^2.0.0
-      '@ui-sdk/core': ^0.1.0-beta.24
+      '@ui-sdk/core': ^0.1.0-beta.25
       solid-js: ^2.0.0
 
   '@vitest/browser-preview@5.1.2':
@@ -2063,7 +2063,7 @@ snapshots:
 
   '@ui-sdk/core@0.1.0-beta.24': {}
 
-  '@ui-sdk/solid@0.1.0-beta.24(@solidjs/web@2.0.5(solid-js@2.0.5))(@ui-sdk/core@0.1.0-beta.24)(solid-js@2.0.5)':
+  '@ui-sdk/solid@0.1.0-beta.25(@solidjs/web@2.0.5(solid-js@2.0.5))(@ui-sdk/core@0.1.0-beta.24)(solid-js@2.0.5)':
     dependencies:
       '@solidjs/web': 2.0.5(solid-js@2.0.5)
       '@ui-sdk/core': 0.1.0-beta.24
