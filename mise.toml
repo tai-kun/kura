@@ -27,6 +27,14 @@ for bin in restic rclone; do
 done
 '''
 
+[tasks.update]
+description = "Upgrade mise tools and sync versions across go.mod, CI workflows, and pnpm configs"
+run = '''
+mkdir -p "$GOTMPDIR"
+mise upgrade --bump
+mise exec -- node scripts/sync-tool-versions.mjs
+'''
+
 [tasks.setup]
 description = "Install Go modules and frontend pnpm dependencies"
 run = '''
