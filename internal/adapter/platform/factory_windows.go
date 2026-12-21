@@ -94,7 +94,11 @@ func (s *winTaskScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		}
 		taskName := `\Kura\` + sanitizeKey(job.ID)
 		desired[strings.ToLower(taskName)] = struct{}{}
-		if err := registerWindowsTaskXML(ctx, schtasks, taskName, RenderWindowsTaskXML(job)); err != nil {
+		taskXML, err := RenderWindowsTaskXML(job)
+		if err != nil {
+			return err
+		}
+		if err := registerWindowsTaskXML(ctx, schtasks, taskName, taskXML); err != nil {
 			return err
 		}
 	}

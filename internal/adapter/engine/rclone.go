@@ -154,7 +154,14 @@ func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, configPath)
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(configPath)); err == nil { //nolint:gosec // parent directory of app-isolated rclone.conf for fsync
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 const (
@@ -225,12 +232,12 @@ func startGDriveOAuthWithEndpoints(ctx context.Context, rclonePath, configPath, 
 	envMap := buildSanitizedParentEnvMap()
 	for _, key := range browserLaunchEnvKeys {
 		if val, ok := os.LookupEnv(key); ok && val != "" {
-			envMap[key] = val
+			setEnvKey(envMap, key, val)
 		}
 	}
-	envMap["LC_ALL"] = "C"
-	envMap["LANG"] = "C"
-	envMap["RCLONE_CONFIG"] = configPath
+	setEnvKey(envMap, "LC_ALL", "C")
+	setEnvKey(envMap, "LANG", "C")
+	setEnvKey(envMap, "RCLONE_CONFIG", configPath)
 	env := make([]string, 0, len(envMap))
 	for k, v := range envMap {
 		env = append(env, k+"="+v)

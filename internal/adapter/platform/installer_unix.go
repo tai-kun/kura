@@ -72,6 +72,10 @@ func atomicReplaceExecutable(targetExe, srcPath string) error {
 	if err := os.Rename(tmpPath, targetExe); err != nil {
 		return fmt.Errorf("replace executable %s: %w", targetExe, err)
 	}
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // parent directory of target executable for fsync
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return nil
 }
 

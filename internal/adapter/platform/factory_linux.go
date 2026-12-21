@@ -149,12 +149,12 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 		changed := serviceChanged || timerChanged
 
 		if serviceChanged {
-			if err := os.WriteFile(servicePath, []byte(serviceContent), 0o600); err != nil {
+			if err := writeFileAtomic(servicePath, []byte(serviceContent), 0o600); err != nil {
 				return err
 			}
 		}
 		if timerChanged {
-			if err := os.WriteFile(timerPath, []byte(timerContent), 0o600); err != nil {
+			if err := writeFileAtomic(timerPath, []byte(timerContent), 0o600); err != nil {
 				return err
 			}
 		}
@@ -208,7 +208,18 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 	}
 
 	if anyUnitModified {
-		_ = exec.CommandContext(ctx, systemctlBin, "--user", "daemon-reload").Run() //nolint:gosec // fixed system systemctl
+		out, err := exec.CommandContext(ctx, systemctlBin, "--user", "daemon-reload").CombinedOutput() //nolint:gosec // fixed system systemctl
+		if err != nil {
+			if isSystemdSessionUnavailable(string(out)) {
+				for base, st := range desired {
+					if !st.existed && st.persistent {
+						_ = s.ensureTimerStamp(base)
+					}
+				}
+				return nil
+			}
+			return fmt.Errorf("systemctl daemon-reload: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
 	for base, st := range desired {
 		unit := base + ".timer"
@@ -222,18 +233,33 @@ func (s *systemdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 			if st.persistent {
 				_ = s.ensureTimerStamp(base)
 			}
-			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+			if cmdOut, err := exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).CombinedOutput(); err != nil { //nolint:gosec // fixed system systemctl with sanitized unit name
+				return fmt.Errorf("systemctl enable %s: %w (%s)", unit, err, strings.TrimSpace(string(cmdOut)))
+			}
 		case isAlreadyEnabled && st.changed:
 			// Refresh the persistent timer stamp before restarting a modified .timer unit so systemd does not fire immediately for past calendar times.
 			if st.timerChanged && st.persistent {
 				_ = s.ensureTimerStamp(base)
 			}
-			_ = exec.CommandContext(ctx, systemctlBin, "--user", "restart", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+			if cmdOut, err := exec.CommandContext(ctx, systemctlBin, "--user", "restart", "--", unit).CombinedOutput(); err != nil { //nolint:gosec // fixed system systemctl with sanitized unit name
+				return fmt.Errorf("systemctl restart %s: %w (%s)", unit, err, strings.TrimSpace(string(cmdOut)))
+			}
 		case !isAlreadyEnabled && st.changed:
-			_ = exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).Run() //nolint:gosec // fixed system systemctl with sanitized unit name
+			if cmdOut, err := exec.CommandContext(ctx, systemctlBin, "--user", "enable", "--now", "--", unit).CombinedOutput(); err != nil { //nolint:gosec // fixed system systemctl with sanitized unit name
+				return fmt.Errorf("systemctl enable %s: %w (%s)", unit, err, strings.TrimSpace(string(cmdOut)))
+			}
 		}
 	}
 	return nil
+}
+
+func isSystemdSessionUnavailable(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "failed to connect to bus") ||
+		strings.Contains(lower, "failed to connect to user scope bus") ||
+		strings.Contains(lower, "no medium found") ||
+		strings.Contains(lower, "system has not been booted with systemd") ||
+		strings.Contains(lower, "transport endpoint is not connected")
 }
 
 func (s *systemdScheduler) Status(ctx context.Context, jobID string) (domain.ScheduleStatus, error) {

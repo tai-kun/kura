@@ -56,6 +56,13 @@ func newLinuxSecretStore() *secretServiceStore {
 	}
 }
 
+func shouldSkipCLIFallback(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), errKeyringPromptDismissed)
+}
+
 func (s *secretServiceStore) Get(ctx context.Context, key string) (string, error) {
 	if strings.TrimSpace(key) == "" || hasControlOrNewline(key) {
 		return "", domain.NewCodedError(domain.ErrCodeSecretNotFound, map[string]any{"key": key})
@@ -68,7 +75,7 @@ func (s *secretServiceStore) Get(ctx context.Context, key string) (string, error
 		if isCodedSecretNotFound(err) {
 			return "", err
 		}
-		if s.cliFallback != nil {
+		if !shouldSkipCLIFallback(ctx, err) && s.cliFallback != nil {
 			if fbVal, fbErr := s.cliFallback.Get(ctx, key); fbErr == nil {
 				return fbVal, nil
 			}
@@ -90,7 +97,7 @@ func (s *secretServiceStore) Set(ctx context.Context, key, value string) error {
 		if err == nil {
 			return nil
 		}
-		if s.cliFallback != nil {
+		if !shouldSkipCLIFallback(ctx, err) && s.cliFallback != nil {
 			if fbErr := s.cliFallback.Set(ctx, key, value); fbErr == nil {
 				return nil
 			}
@@ -112,7 +119,7 @@ func (s *secretServiceStore) Delete(ctx context.Context, key string) error {
 		if err == nil {
 			return nil
 		}
-		if s.cliFallback != nil {
+		if !shouldSkipCLIFallback(ctx, err) && s.cliFallback != nil {
 			if fbErr := s.cliFallback.Delete(ctx, key); fbErr == nil {
 				return nil
 			}

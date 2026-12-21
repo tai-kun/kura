@@ -169,6 +169,7 @@ func TestRenderLaunchdPlist_StructuredAndFallback(t *testing.T) {
 		calendar string
 		want     []string
 		notWant  []string
+		wantErr  bool
 	}{
 		{
 			name:     "hourly with minute",
@@ -195,10 +196,9 @@ func TestRenderLaunchdPlist_StructuredAndFallback(t *testing.T) {
 			notWant:  []string{"<key>StartInterval</key>"},
 		},
 		{
-			name:     "custom expression falls back to StartInterval",
+			name:     "unsupported custom expression returns error",
 			calendar: "Mon..Fri *-*-* 09:00:00",
-			want:     []string{"<key>StartInterval</key>", "<integer>3600</integer>"},
-			notWant:  []string{"<key>StartCalendarInterval</key>"},
+			wantErr:  true,
 		},
 	}
 
@@ -212,9 +212,18 @@ func TestRenderLaunchdPlist_StructuredAndFallback(t *testing.T) {
 			}
 
 			// Act
-			plist := RenderLaunchdPlist("app.kura.backup.work", job)
+			plist, err := RenderLaunchdPlist("app.kura.backup.work", job)
 
 			// Assert
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for unsupported schedule %q, got plist:\n%s", tc.calendar, plist)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			var parsed any
 			if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
 				t.Fatalf("rendered plist is not valid XML: %v\n%s", err, plist)
@@ -281,9 +290,12 @@ func TestRenderWindowsTaskXML_AllSchedulesAndEscaping(t *testing.T) {
 			}
 
 			// Act
-			doc := RenderWindowsTaskXMLAt(job, now)
+			doc, err := RenderWindowsTaskXMLAt(job, now)
 
 			// Assert
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			var parsed any
 			if err := xml.Unmarshal([]byte(doc), &parsed); err != nil {
 				t.Fatalf("rendered Windows Task XML is not valid XML: %v\n%s", err, doc)

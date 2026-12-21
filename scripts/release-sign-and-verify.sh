@@ -50,14 +50,29 @@ go run ./cmd/kura-sign verify \
 VERIFY_DIR="$(mktemp -d)"
 trap 'rm -rf "${VERIFY_DIR}"' EXIT
 
+check_unsafe_entry() {
+  local archive_name="$1"
+  local entry
+  while IFS= read -r entry; do
+    case "${entry}" in
+      /*|..|../*|*/..|*/../*)
+        echo "error: unsafe archive entry '${entry}' in ${archive_name}" >&2
+        exit 1
+        ;;
+    esac
+  done
+}
+
 for archive in "${archives[@]}"; do
   archive_path="${ARTIFACTS_DIR}/${archive}"
   case "${archive}" in
     *.tar.gz)
+      tar -tzf "${archive_path}" | check_unsafe_entry "${archive}"
       tar -xzf "${archive_path}" -C "${VERIFY_DIR}"
       ;;
     *.zip)
       if command -v unzip >/dev/null 2>&1; then
+        unzip -Z1 "${archive_path}" | check_unsafe_entry "${archive}"
         unzip -q "${archive_path}" -d "${VERIFY_DIR}"
       else
         win_archive_path="${archive_path}"

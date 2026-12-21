@@ -100,9 +100,13 @@ func checkBinary(ctx context.Context, bin, arg string) domain.BinaryStatus {
 	}
 	cmd.Env = env
 
-	out, err := cmd.CombinedOutput()
+	outBuf := newLimitedBuffer(maxStdoutBytes)
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	err = cmd.Run()
+	out := outBuf.String()
 	if err != nil {
-		errMsg := strings.TrimSpace(string(out))
+		errMsg := strings.TrimSpace(out)
 		if errMsg == "" {
 			errMsg = err.Error()
 		}
@@ -112,7 +116,7 @@ func checkBinary(ctx context.Context, bin, arg string) domain.BinaryStatus {
 			Error:     errMsg,
 		}
 	}
-	firstLine := strings.TrimSpace(string(out))
+	firstLine := strings.TrimSpace(out)
 	baseName := strings.TrimSuffix(strings.ToLower(filepath.Base(resolved)), ".exe")
 	if nl := strings.IndexByte(firstLine, '\n'); nl > 0 && baseName == "restic" {
 		firstLine = strings.TrimSpace(firstLine[:nl])

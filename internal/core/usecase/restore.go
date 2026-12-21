@@ -265,6 +265,9 @@ func (u *RestoreUseCase) ListSnapshots(ctx context.Context, profileID, targetID 
 		out, callErr = u.engine.Snapshots(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), []string{"profile:" + profileID})
 		return callErr
 	})
+	if out == nil {
+		out = []domain.SnapshotInfo{}
+	}
 	return out, err
 }
 
@@ -280,6 +283,9 @@ func (u *RestoreUseCase) ListFiles(ctx context.Context, profileID, targetID, sna
 		out, callErr = u.engine.ListFiles(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), snapshotID)
 		return callErr
 	})
+	if out == nil {
+		out = []domain.FileEntry{}
+	}
 	return out, err
 }
 
@@ -295,6 +301,9 @@ func (u *RestoreUseCase) DiffSnapshots(ctx context.Context, profileID, targetID,
 		out, callErr = u.engine.Diff(ctx, spec, u.passwordCmd(target.PasswordKeyringKey), fromID, toID)
 		return callErr
 	})
+	if out == nil {
+		out = []domain.DiffEntry{}
+	}
 	return out, err
 }
 

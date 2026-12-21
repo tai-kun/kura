@@ -771,9 +771,17 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.SkippedCount = int64(len(scanRes.SkippedPaths))
 
 	if profile.EmbedConfigInRepo {
-		if embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile, u.profileCodec); embedErr == nil {
+		embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile, u.profileCodec)
+		if embedErr == nil {
 			defer cleanup()
 			files = append(files, embeddedPath)
+		} else {
+			warning := fmt.Sprintf("warning: failed to write embedded profile snapshot: %v", embedErr)
+			if rec.DetailLog != "" {
+				rec.DetailLog += "\n" + warning
+			} else {
+				rec.DetailLog = warning
+			}
 		}
 	}
 

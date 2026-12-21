@@ -223,8 +223,16 @@ func run(args []string) int {
 	restoreSvc := wailsapp.NewRestoreService(restoreUC)
 	restoreSvc.SetAppContext(ctx)
 
+	profileSvc := wailsapp.NewProfileService(configStore, registry, plat.Scheduler, backupUC, migrationUC, plat.SecretStore, resticEng, binaryPath)
+	profileSvc.SetOnProfileMutated(func(profileID string) {
+		restoreSvc.InvalidateSnapshots(profileID, "")
+	})
+	backupSvc.SetOnSnapshotsChanged(func(profileID, targetID string) {
+		restoreSvc.InvalidateSnapshots(profileID, targetID)
+	})
+
 	services := wailsapp.Services{
-		Profile: wailsapp.NewProfileService(configStore, registry, plat.Scheduler, backupUC, migrationUC, plat.SecretStore, resticEng, binaryPath),
+		Profile: profileSvc,
 		Backup:  backupSvc,
 		Restore: restoreSvc,
 		System: func() *wailsapp.SystemService {

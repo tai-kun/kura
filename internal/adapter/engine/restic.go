@@ -205,6 +205,9 @@ func (e *ResticEngine) Backup(
 		exitCode := extractExitCode(waitErr)
 		// Restic exits with code 3 when some source files could not be read but a snapshot was still created.
 		if exitCode == 3 && res.SnapshotID != "" {
+			if readErr != nil {
+				return res, domain.WrapCodedError(domain.ErrCodeEngineFailed, readErr, map[string]any{"detail": readErr.Error()})
+			}
 			if res.SkippedCount == 0 {
 				res.SkippedCount = 1
 			}
@@ -1000,12 +1003,24 @@ var allowedParentEnvKeys = map[string]bool{
 	"http_proxy": true, "https_proxy": true, "no_proxy": true,
 }
 
+//declscope:shared // shared case-insensitive env setter on Windows across engine tools
+func setEnvKey(envMap map[string]string, key, value string) {
+	if runtime.GOOS == "windows" {
+		for k := range envMap {
+			if strings.EqualFold(k, key) && k != key {
+				delete(envMap, k)
+			}
+		}
+	}
+	envMap[key] = value
+}
+
 //declscope:shared // shared sanitized parent environment builder across engine tools
 func buildSanitizedParentEnvMap() map[string]string {
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
 		if k, v, ok := strings.Cut(kv, "="); ok && (allowedParentEnvKeys[strings.ToUpper(k)] || allowedParentEnvKeys[k]) {
-			envMap[k] = v
+			setEnvKey(envMap, k, v)
 		}
 	}
 	return envMap
@@ -1015,12 +1030,12 @@ func buildSanitizedParentEnvMap() map[string]string {
 func buildResticEnv(spec port.RepoSpec) []string {
 	envMap := buildSanitizedParentEnvMap()
 	for k, v := range spec.Env {
-		envMap[k] = v
+		setEnvKey(envMap, k, v)
 	}
-	envMap["LC_ALL"] = "C"
-	envMap["LANG"] = "C"
-	envMap["RESTIC_PROGRESS_FPS"] = "2"
-	envMap["RESTIC_REPOSITORY"] = spec.URI
+	setEnvKey(envMap, "LC_ALL", "C")
+	setEnvKey(envMap, "LANG", "C")
+	setEnvKey(envMap, "RESTIC_PROGRESS_FPS", "2")
+	setEnvKey(envMap, "RESTIC_REPOSITORY", spec.URI)
 
 	out := make([]string, 0, len(envMap))
 	for k, v := range envMap {
@@ -1253,7 +1268,7 @@ func classifyResticErrorForRepo(repoURI, subcmd string, ctxErr error, exitCode i
 	if exitCode == 11 || strings.Contains(lower, "already locked") || strings.Contains(lower, "unable to create lock") {
 		return domain.WrapCodedError(domain.ErrCodeEngineRepoLocked, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 	}
-	if repoURI == "" || strings.HasPrefix(repoURI, "rclone:") {
+	if repoURI == "" || strings.HasPrefix(strings.ToLower(repoURI), "rclone:") {
 		if code, ok := classifyGDriveErrorCode(lower, false); ok {
 			return domain.WrapCodedError(code, cause, map[string]any{"detail": formatResticErrorDetail(subcmd, exitCode, trimmed)})
 		}
