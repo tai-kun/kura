@@ -276,6 +276,11 @@ func (s *TOMLConfigStore) Save(ctx context.Context, cfg domain.AppConfig) error 
 			"detail": err.Error(),
 		})
 	}
+	if info, err := os.Lstat(s.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return domain.NewCodedError(domain.ErrCodeIO, map[string]any{
+			"detail": "refusing to overwrite symlink config file",
+		})
+	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		return domain.WrapCodedError(domain.ErrCodeIO, err, map[string]any{
 			"detail": fmt.Sprintf("rename config: %v", err),

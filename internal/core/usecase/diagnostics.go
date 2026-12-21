@@ -144,7 +144,15 @@ func (u *DiagnosticsUseCase) ExportDiagnosticZIP(ctx context.Context, outPath st
 
 	if u.history != nil {
 		runs, err := u.history.QueryRuns(ctx, domain.RunFilter{Limit: 200})
-		if err == nil {
+		if err != nil {
+			errPayload, _ := json.MarshalIndent(map[string]string{
+				"error": domain.RedactSecrets(err.Error()),
+			}, "", "  ")
+			if err := writeZipEntry(zw, "recent_runs.json", string(errPayload)); err != nil {
+				_ = zw.Close()
+				return err
+			}
+		} else {
 			sanitizedRuns := sanitizeRunRecords(runs, sanitize)
 			raw, _ := json.MarshalIndent(sanitizedRuns, "", "  ")
 			if err := writeZipEntry(zw, "recent_runs.json", string(raw)); err != nil {

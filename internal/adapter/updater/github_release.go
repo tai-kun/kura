@@ -317,6 +317,10 @@ func (s *GitHubReleaseSource) DownloadVerified(
 		_ = os.Remove(tmpPath)
 		return domain.IOError(err, err.Error())
 	}
+	if d, err := os.Open(dstDir); err == nil { //nolint:gosec // parent directory of verified upgrade download
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return nil
 }
 

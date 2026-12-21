@@ -84,6 +84,9 @@ func (s *ProfileService) ListProfiles(ctx context.Context) ([]domain.Profile, er
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Profiles == nil {
+		return []domain.Profile{}, nil
+	}
 	return cfg.Profiles, nil
 }
 
@@ -114,11 +117,13 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 				return domain.Profile{}, err
 			}
 			rollbackSecret = func() {
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
 				if hadPrevSecret {
-					_ = s.secrets.Set(ctx, keyToRollback, prevSecret)
+					_ = s.secrets.Set(rbCtx, keyToRollback, prevSecret)
 					return
 				}
-				_ = s.secrets.Delete(ctx, keyToRollback)
+				_ = s.secrets.Delete(rbCtx, keyToRollback)
 			}
 			if initRepo {
 				provider, ok := s.registry.Get(primary.Type)
@@ -160,8 +165,10 @@ func (s *ProfileService) SaveProfile(ctx context.Context, profile domain.Profile
 	}
 	var seededKeys []string
 	rollbackAllSecrets := func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		for _, key := range seededKeys {
-			_ = s.secrets.Delete(ctx, key)
+			_ = s.secrets.Delete(rbCtx, key)
 		}
 		rollbackSecret()
 	}
@@ -253,11 +260,29 @@ func (s *ProfileService) DeleteProfile(ctx context.Context, profileID string) er
 	if s.onProfileMutated != nil {
 		s.onProfileMutated(pID.String())
 	}
-	if s.secrets != nil {
-		for _, t := range removedTargets {
-			if strings.TrimSpace(t.PasswordKeyringKey) != "" {
-				_ = s.secrets.Delete(ctx, t.PasswordKeyringKey)
+	if s.secrets != nil && len(removedTargets) > 0 {
+		referencedKeys := make(map[string]struct{})
+		for _, p := range cfg.Profiles {
+			for _, t := range p.Targets {
+				if key := strings.TrimSpace(t.PasswordKeyringKey); key != "" {
+					referencedKeys[key] = struct{}{}
+				}
 			}
+		}
+		deletedKeys := make(map[string]struct{})
+		for _, t := range removedTargets {
+			key := strings.TrimSpace(t.PasswordKeyringKey)
+			if key == "" {
+				continue
+			}
+			if _, stillUsed := referencedKeys[key]; stillUsed {
+				continue
+			}
+			if _, alreadyDeleted := deletedKeys[key]; alreadyDeleted {
+				continue
+			}
+			_ = s.secrets.Delete(ctx, key)
+			deletedKeys[key] = struct{}{}
 		}
 	}
 	if s.scheduler != nil {
@@ -309,7 +334,14 @@ func (s *ProfileService) PreviewImportTOML(tomlText string) (domain.ImportPrevie
 }
 
 func (s *ProfileService) ImportProfileTOML(ctx context.Context, tomlText string, remaps map[string]string) (domain.Profile, error) {
-	return s.migration.ImportProfileTOML(ctx, tomlText, remaps)
+	profile, err := s.migration.ImportProfileTOML(ctx, tomlText, remaps)
+	if err != nil {
+		return domain.Profile{}, err
+	}
+	if s.onProfileMutated != nil {
+		s.onProfileMutated(profile.ID)
+	}
+	return profile, nil
 }
 
 func (s *ProfileService) ConnectExistingRepo(ctx context.Context, profileID, profileName string, target domain.TargetConfig, password string) (domain.Profile, error) {
@@ -331,6 +363,7 @@ func (s *ProfileService) ConnectExistingRepo(ctx context.Context, profileID, pro
 type BackupService struct {
 	backup             *usecase.BackupUseCase
 	history            port.HistoryStore
+	appCtxMu           sync.RWMutex
 	appCtx             context.Context
 	onSnapshotsChanged func(profileID, targetID string)
 }
@@ -342,15 +375,20 @@ func NewBackupService(backup *usecase.BackupUseCase, history port.HistoryStore) 
 
 // SetAppContext injects the application lifecycle context so long-running jobs are not aborted by short-lived RPC contexts.
 func (s *BackupService) SetAppContext(ctx context.Context) {
+	s.appCtxMu.Lock()
 	s.appCtx = ctx
+	s.appCtxMu.Unlock()
 	if s.backup != nil {
 		s.backup.SetBaseContext(ctx)
 	}
 }
 
 func (s *BackupService) runContext(rpcCtx context.Context) context.Context {
-	if s.appCtx != nil {
-		return s.appCtx
+	s.appCtxMu.RLock()
+	ctx := s.appCtx
+	s.appCtxMu.RUnlock()
+	if ctx != nil {
+		return ctx
 	}
 	return rpcCtx
 }
@@ -523,6 +561,7 @@ func (s *BackupService) DeleteRuns(ctx context.Context, ids []string) (int, erro
 // RestoreService exposes snapshot listing, file browsing, diffing, restore, and FUSE mounting.
 type RestoreService struct {
 	restore       *usecase.RestoreUseCase
+	appCtxMu      sync.RWMutex
 	appCtx        context.Context
 	snapshotCache *resilience.SWRCache[[]domain.SnapshotInfo]
 	filesCache    *resilience.SWRCache[[]domain.FileEntry]
@@ -541,29 +580,43 @@ func NewRestoreService(restore *usecase.RestoreUseCase) *RestoreService {
 
 // SetAppContext injects the application lifecycle context so long-running restores are not aborted by short-lived RPC contexts.
 func (s *RestoreService) SetAppContext(ctx context.Context) {
+	s.appCtxMu.Lock()
 	s.appCtx = ctx
+	s.appCtxMu.Unlock()
 	if s.restore != nil {
 		s.restore.SetBaseContext(ctx)
 	}
 }
 
 func (s *RestoreService) runContext(rpcCtx context.Context) context.Context {
-	if s.appCtx != nil {
-		return s.appCtx
+	s.appCtxMu.RLock()
+	ctx := s.appCtx
+	s.appCtxMu.RUnlock()
+	if ctx != nil {
+		return ctx
 	}
 	return rpcCtx
 }
 
 // InvalidateSnapshots invalidates cached snapshot listings for a profile target (or entire profile when targetID is empty).
 func (s *RestoreService) InvalidateSnapshots(profileID, targetID string) {
-	if s.snapshotCache == nil {
-		return
+	prefix := profileID + ":"
+	if targetID != "" {
+		prefix = profileID + ":" + targetID + ":"
 	}
-	if targetID == "" {
-		s.snapshotCache.InvalidatePrefix(profileID + ":")
-		return
+	if s.snapshotCache != nil {
+		if targetID == "" {
+			s.snapshotCache.InvalidatePrefix(profileID + ":")
+		} else {
+			s.snapshotCache.Invalidate(profileID + ":" + targetID)
+		}
 	}
-	s.snapshotCache.Invalidate(profileID + ":" + targetID)
+	if s.filesCache != nil {
+		s.filesCache.InvalidatePrefix(prefix)
+	}
+	if s.diffCache != nil {
+		s.diffCache.InvalidatePrefix(prefix)
+	}
 }
 
 func (s *RestoreService) ListSnapshots(ctx context.Context, profileID, targetID string) ([]domain.SnapshotInfo, error) {

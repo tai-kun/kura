@@ -133,14 +133,27 @@ func (t *rcloneMirrorStatsTracker) summarize(detailLog string) port.MirrorSyncRe
 }
 
 // SyncToRemote mirrors the local restic repository to the remote rclone destination via `rclone sync`.
+func validateLocalRepoPath(localRepo string) error {
+	if localRepo == "" {
+		return domain.InvalidField("local_repo_path", "local repository path is required")
+	}
+	if strings.HasPrefix(localRepo, "-") {
+		return domain.InvalidField("local_repo_path", "local repository path must not start with '-'")
+	}
+	if !filepath.IsAbs(localRepo) {
+		return domain.InvalidField("local_repo_path", "local repository path must be absolute")
+	}
+	return nil
+}
+
 func (m *RcloneMirror) SyncToRemote(
 	ctx context.Context,
 	req port.MirrorSyncRequest,
 	onProgress func(domain.Progress),
 ) (port.MirrorSyncResult, error) {
 	localRepo := strings.TrimSpace(req.LocalRepoPath)
-	if localRepo == "" {
-		return port.MirrorSyncResult{}, domain.InvalidField("local_repo_path", "local repository path is required")
+	if err := validateLocalRepoPath(localRepo); err != nil {
+		return port.MirrorSyncResult{}, err
 	}
 	if _, err := os.Stat(filepath.Join(localRepo, "config")); err != nil {
 		return port.MirrorSyncResult{}, domain.WrapCodedError(
@@ -191,8 +204,8 @@ func (m *RcloneMirror) PullFromRemote(
 	onProgress func(domain.Progress),
 ) (port.MirrorSyncResult, error) {
 	localRepo := strings.TrimSpace(req.LocalRepoPath)
-	if localRepo == "" {
-		return port.MirrorSyncResult{}, domain.InvalidField("local_repo_path", "local repository path is required")
+	if err := validateLocalRepoPath(localRepo); err != nil {
+		return port.MirrorSyncResult{}, err
 	}
 	if err := os.MkdirAll(localRepo, 0o750); err != nil {
 		return port.MirrorSyncResult{}, domain.WrapCodedError(
@@ -236,6 +249,9 @@ func trimRcloneScheme(uri string) (string, error) {
 	target := strings.TrimPrefix(trimmed, "rclone:")
 	if strings.TrimSpace(target) == "" {
 		return "", domain.InvalidField("remote_spec.uri", "empty rclone remote target")
+	}
+	if strings.HasPrefix(strings.TrimSpace(target), "-") {
+		return "", domain.InvalidField("remote_spec.uri", "rclone remote target must not start with '-'")
 	}
 	return target, nil
 }

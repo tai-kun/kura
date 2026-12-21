@@ -62,12 +62,17 @@ func (s *launchdScheduler) Sync(ctx context.Context, jobs []domain.ScheduleJob) 
 				return fmt.Errorf("control character in launchd argument")
 			}
 		}
-		content := RenderLaunchdPlist(label, job)
-		if err := os.WriteFile(plistPath, []byte(content), 0o600); err != nil {
+		content, err := RenderLaunchdPlist(label, job)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(plistPath, []byte(content), 0o600); err != nil {
 			return err
 		}
 		_ = exec.CommandContext(ctx, darwinLaunchctlBin, "unload", "--", plistPath).Run()
-		_ = exec.CommandContext(ctx, darwinLaunchctlBin, "load", "-w", "--", plistPath).Run()
+		if err := exec.CommandContext(ctx, darwinLaunchctlBin, "load", "-w", "--", plistPath).Run(); err != nil {
+			return fmt.Errorf("launchctl load %s: %w", plistPath, err)
+		}
 	}
 
 	entries, _ := os.ReadDir(s.agentsDir)

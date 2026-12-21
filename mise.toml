@@ -127,6 +127,7 @@ go vet -tags headless -vettool="$(command -v declscope)" ./...
 go vet -tags headless -vettool="$(command -v nilaway)" ./...
 pnpm --dir frontend run lint
 pnpm --dir frontend run typecheck
+node scripts/check-frontend-contracts.mjs
 '''
 
 [tasks.vuln]

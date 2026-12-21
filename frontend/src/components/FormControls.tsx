@@ -533,6 +533,40 @@ export function DisclosureSection(props: {
   );
 }
 
+function RetentionNumberInput(props: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  const [draft, setDraft] = createSignal(() => String(props.value));
+
+  const handleInput = (value: string) => {
+    setDraft(value);
+    if (value.trim() !== "") {
+      props.onChange(parseClampedInt(value, 365));
+    }
+  };
+
+  const handleBlur = (value: string) => {
+    const next = parseClampedInt(value, 365);
+    setDraft(String(next));
+    props.onChange(next);
+  };
+
+  return (
+    <Input
+      type="number"
+      min={0}
+      max={365}
+      aria-label={props.label}
+      value={draft()}
+      onValueChange={handleInput}
+      onChange={(e) => handleInput(e.currentTarget.value)}
+      onBlur={(e) => handleBlur(e.currentTarget.value)}
+    />
+  );
+}
+
 export function RetentionFields(props: {
   retention: Pick<RetentionConfig, "keepLast" | "keepDaily" | "keepWeekly" | "keepMonthly">;
   lang: Language;
@@ -556,14 +590,10 @@ export function RetentionFields(props: {
           <Field>
             <FieldLabel>{label}</FieldLabel>
             <div class="row-compact retention-input-row">
-              <Input
-                type="number"
-                min={0}
-                max={365}
-                aria-label={label}
-                value={String(props.retention[key])}
-                onValueChange={(value) => props.onChange(key, parseClampedInt(value, 365))}
-                onChange={(e) => props.onChange(key, parseClampedInt(e.currentTarget.value, 365))}
+              <RetentionNumberInput
+                label={label}
+                value={props.retention[key]}
+                onChange={(value) => props.onChange(key, value)}
               />
               <span class="retention-unit">{unit}</span>
             </div>

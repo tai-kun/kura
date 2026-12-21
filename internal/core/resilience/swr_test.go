@@ -64,3 +64,37 @@ func TestSWRCache_FreshStaleInvalidateAndBoundedEviction(t *testing.T) {
 		t.Fatalf("expected SWRCache bounded to 4, got %d", cache.Len())
 	}
 }
+
+func TestSWRCache_InFlightFetchDoesNotResurrectInvalidatedEntry(t *testing.T) {
+	// Arrange
+	cache := NewSWRCache[string](30*time.Second, 0, 8)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+
+	// Act
+	go func() {
+		defer close(done)
+		_, _ = cache.Get(context.Background(), "p:t", func(context.Context) (string, error) {
+			close(started)
+			<-release
+			return "stale-value", nil
+		})
+	}()
+
+	<-started
+	cache.Invalidate("p:t")
+	close(release)
+	<-done
+
+	// Assert
+	if cache.Len() != 0 {
+		t.Fatalf("expected invalidated entry not to be resurrected, got len=%d", cache.Len())
+	}
+	got, err := cache.Get(context.Background(), "p:t", func(context.Context) (string, error) {
+		return "fresh-value", nil
+	})
+	if err != nil || got != "fresh-value" {
+		t.Fatalf("expected fresh-value after invalidation, got %q (err=%v)", got, err)
+	}
+}

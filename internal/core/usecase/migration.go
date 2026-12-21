@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tai-kun/kura/internal/core/config"
 	"github.com/tai-kun/kura/internal/core/domain"
@@ -83,7 +84,7 @@ func (u *MigrationUseCase) PreviewImportTOML(tomlText string) (domain.ImportPrev
 	}
 
 	seen := make(map[string]struct{})
-	var items []domain.PathRemapItem
+	items := []domain.PathRemapItem{}
 	for _, t := range profile.Targets {
 		for _, p := range t.Selection.Paths {
 			if _, ok := seen[p]; ok {
@@ -231,11 +232,13 @@ func (u *MigrationUseCase) ConnectExistingRepo(
 		return domain.Profile{}, err
 	}
 	rollbackSecret := func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		if hadPrevSecret {
-			_ = u.secrets.Set(ctx, target.PasswordKeyringKey, prevSecret)
+			_ = u.secrets.Set(rbCtx, target.PasswordKeyringKey, prevSecret)
 			return
 		}
-		_ = u.secrets.Delete(ctx, target.PasswordKeyringKey)
+		_ = u.secrets.Delete(rbCtx, target.PasswordKeyringKey)
 	}
 
 	verifySpec := spec

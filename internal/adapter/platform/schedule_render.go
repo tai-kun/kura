@@ -10,11 +10,12 @@ import (
 	"github.com/tai-kun/kura/internal/core/domain"
 )
 
-const defaultFallbackIntervalSec = 3600
-
-// RenderLaunchdPlist renders a macOS launchd plist using StartCalendarInterval for structured schedules
-// and falling back to a 3600-second StartInterval for unrecognized custom expressions.
-func RenderLaunchdPlist(label string, job domain.ScheduleJob) string {
+// RenderLaunchdPlist renders a macOS launchd plist using StartCalendarInterval for structured schedules.
+func RenderLaunchdPlist(label string, job domain.ScheduleJob) (string, error) {
+	sched, ok := domain.ParseStructuredSchedule(job.OnCalendar)
+	if !ok {
+		return "", fmt.Errorf("unsupported schedule expression %q", job.OnCalendar)
+	}
 	escapedLabel := mustEscapeXMLText(label)
 	var args strings.Builder
 	for _, a := range job.Command {
@@ -22,29 +23,25 @@ func RenderLaunchdPlist(label string, job domain.ScheduleJob) string {
 	}
 
 	var scheduleBlock strings.Builder
-	if sched, ok := domain.ParseStructuredSchedule(job.OnCalendar); ok {
-		scheduleBlock.WriteString("  <key>StartCalendarInterval</key>\n")
-		scheduleBlock.WriteString("  <dict>\n")
-		switch sched.Kind {
-		case domain.ScheduleKindHourly:
-			fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
-		case domain.ScheduleKindDaily:
-			fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
-			fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
-		case domain.ScheduleKindWeekly:
-			// launchd Weekday uses 0=Sunday..6=Saturday, matching Go's time.Weekday directly.
-			fmt.Fprintf(&scheduleBlock, "    <key>Weekday</key>\n    <integer>%d</integer>\n", int(sched.Weekday))
-			fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
-			fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
-		case domain.ScheduleKindMonthly:
-			fmt.Fprintf(&scheduleBlock, "    <key>Day</key>\n    <integer>%d</integer>\n", sched.Day)
-			fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
-			fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
-		}
-		scheduleBlock.WriteString("  </dict>")
-	} else {
-		fmt.Fprintf(&scheduleBlock, "  <key>StartInterval</key>\n  <integer>%d</integer>", defaultFallbackIntervalSec)
+	scheduleBlock.WriteString("  <key>StartCalendarInterval</key>\n")
+	scheduleBlock.WriteString("  <dict>\n")
+	switch sched.Kind {
+	case domain.ScheduleKindHourly:
+		fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
+	case domain.ScheduleKindDaily:
+		fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
+		fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
+	case domain.ScheduleKindWeekly:
+		// launchd Weekday uses 0=Sunday..6=Saturday, matching Go's time.Weekday directly.
+		fmt.Fprintf(&scheduleBlock, "    <key>Weekday</key>\n    <integer>%d</integer>\n", int(sched.Weekday))
+		fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
+		fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
+	case domain.ScheduleKindMonthly:
+		fmt.Fprintf(&scheduleBlock, "    <key>Day</key>\n    <integer>%d</integer>\n", sched.Day)
+		fmt.Fprintf(&scheduleBlock, "    <key>Hour</key>\n    <integer>%d</integer>\n", sched.Hour)
+		fmt.Fprintf(&scheduleBlock, "    <key>Minute</key>\n    <integer>%d</integer>\n", sched.Minute)
 	}
+	scheduleBlock.WriteString("  </dict>")
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -60,20 +57,20 @@ func RenderLaunchdPlist(label string, job domain.ScheduleJob) string {
   <false/>
 </dict>
 </plist>
-`, escapedLabel, args.String(), scheduleBlock.String())
+`, escapedLabel, args.String(), scheduleBlock.String()), nil
 }
 
 // RenderWindowsTaskXML renders a Windows Task Scheduler 2.0 XML definition using the current time as the start boundary baseline.
-func RenderWindowsTaskXML(job domain.ScheduleJob) string {
+func RenderWindowsTaskXML(job domain.ScheduleJob) (string, error) {
 	return RenderWindowsTaskXMLAt(job, time.Now())
 }
 
 // RenderWindowsTaskXMLAt renders a Windows Task Scheduler 2.0 XML definition with StartBoundary computed relative to now.
-func RenderWindowsTaskXMLAt(job domain.ScheduleJob, now time.Time) string {
+func RenderWindowsTaskXMLAt(job domain.ScheduleJob, now time.Time) (string, error) {
 	var trigger strings.Builder
 	sched, ok := domain.ParseStructuredSchedule(job.OnCalendar)
 	if !ok {
-		sched = domain.StructuredSchedule{Kind: domain.ScheduleKindHourly, Minute: 0}
+		return "", fmt.Errorf("unsupported schedule expression %q", job.OnCalendar)
 	}
 	startBoundary := nextWindowsStartBoundary(sched, now)
 
@@ -164,7 +161,7 @@ func RenderWindowsTaskXMLAt(job domain.ScheduleJob, now time.Time) string {
     </Exec>
   </Actions>
 </Task>
-`, trigger.String(), commandXML, argsXML)
+`, trigger.String(), commandXML, argsXML), nil
 }
 
 func nextWindowsStartBoundary(sched domain.StructuredSchedule, now time.Time) string {

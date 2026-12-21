@@ -225,11 +225,27 @@ export function FirstRunWizardDialog(props: {
         prevOpen = isOpen;
         if (isOpen) {
           setStep(0);
+          setName(t("wizard.first_run.default_name"));
           setSelectedPresets([defaultDocsPath()]);
+          setCustomPathsText("");
           setExcludeText(
             (props.defaultExcludePatterns ?? BUILTIN_DEFAULT_EXCLUDE_PATTERNS).join("\n"),
           );
           setSavedDefaultExclude(false);
+          setRespectGitignore(true);
+          setDestinationType("local");
+          setRepoPath("~/Backups/kura/personal");
+          setMountPoint("");
+          setRcloneRemote("kura-gdrive");
+          setRepoSubpath("KuraBackups/personal");
+          setSchedulePreset("hourly");
+          setScheduleExpr("hourly");
+          setRetention({
+            keepLast: 5,
+            keepDaily: 14,
+            keepWeekly: 8,
+            keepMonthly: 12,
+          });
         }
         resetSecrets();
       }
@@ -488,7 +504,11 @@ export function FirstRunWizardDialog(props: {
                   checked={selectedPresets().includes(folder.path)}
                   onChange={(c) =>
                     setSelectedPresets((prev) =>
-                      c ? [...prev, folder.path] : prev.filter((p) => p !== folder.path),
+                      c
+                        ? prev.includes(folder.path)
+                          ? prev
+                          : [...prev, folder.path]
+                        : prev.filter((p) => p !== folder.path),
                     )
                   }
                 >
@@ -822,6 +842,7 @@ export function ConnectExistingDialog(props: {
           }}
         >
           <Input
+            maxlength={INPUT_LIMITS.profileNameMaxLen}
             value={name()}
             onValueChange={setName}
             onChange={(e) => setName(e.currentTarget.value)}
@@ -864,6 +885,7 @@ export function ConnectExistingDialog(props: {
           }}
         >
           <Input
+            maxlength={INPUT_LIMITS.pathMaxLen}
             value={repoLocation()}
             onValueChange={setRepoLocation}
             onChange={(e) => setRepoLocation(e.currentTarget.value)}

@@ -493,6 +493,16 @@ export function SnapshotDiffDialog(props: {
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | null = null;
 
+  createEffect(
+    () => [props.open, props.snapshotA?.id ?? "", props.snapshotB?.id ?? ""] as const,
+    ([isOpen]) => {
+      if (isOpen) {
+        setKindFilter("all");
+        setQuery("");
+      }
+    },
+  );
+
   onCleanup(() => {
     if (copyTimer !== null) {
       window.clearTimeout(copyTimer);
