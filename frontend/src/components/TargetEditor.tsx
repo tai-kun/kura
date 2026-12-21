@@ -440,7 +440,7 @@ export function TargetEditor(props: {
                 <Input
                   maxlength={INPUT_LIMITS.pathMaxLen}
                   value={mountPoint()}
-                  onInput={(e) => updateOption("mount_point", e.currentTarget.value)}
+                  onValueChange={(value) => updateOption("mount_point", value)}
                   onChange={(e) => updateOption("mount_point", e.currentTarget.value)}
                   placeholder={t("target.field.mount_point_placeholder")}
                 />
@@ -473,11 +473,8 @@ export function TargetEditor(props: {
                   max={10_000_000}
                   aria-label={t("target.field.speed_limit_aria")}
                   value={String(limitDisplay().value)}
-                  onInput={(e) =>
-                    updateUploadLimit(
-                      parseClampedInt(e.currentTarget.value, 10_000_000),
-                      limitDisplay().unit,
-                    )
+                  onValueChange={(value) =>
+                    updateUploadLimit(parseClampedInt(value, 10_000_000), limitDisplay().unit)
                   }
                   onChange={(e) =>
                     updateUploadLimit(

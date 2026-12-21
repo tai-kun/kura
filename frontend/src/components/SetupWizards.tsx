@@ -461,7 +461,7 @@ export function FirstRunWizardDialog(props: {
         >
           <Input
             value={name()}
-            onInput={(e) => setName(e.currentTarget.value)}
+            onValueChange={setName}
             onChange={(e) => setName(e.currentTarget.value)}
             maxlength={INPUT_LIMITS.profileNameMaxLen}
             placeholder={t("wizard.first_run.name_placeholder")}
@@ -823,7 +823,7 @@ export function ConnectExistingDialog(props: {
         >
           <Input
             value={name()}
-            onInput={(e) => setName(e.currentTarget.value)}
+            onValueChange={setName}
             onChange={(e) => setName(e.currentTarget.value)}
             placeholder={t("wizard.connect.name_placeholder")}
           />
@@ -865,7 +865,7 @@ export function ConnectExistingDialog(props: {
         >
           <Input
             value={repoLocation()}
-            onInput={(e) => setRepoLocation(e.currentTarget.value)}
+            onValueChange={setRepoLocation}
             onChange={(e) => setRepoLocation(e.currentTarget.value)}
             placeholder={
               provider() === "local"

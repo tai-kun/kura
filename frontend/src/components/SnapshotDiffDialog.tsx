@@ -789,7 +789,7 @@ export function SnapshotDiffDialog(props: {
                   aria-label={t("diff.filter.path_aria")}
                   placeholder={t("diff.filter.path_placeholder")}
                   value={query()}
-                  onInput={(e) => setQuery(e.currentTarget.value)}
+                  onValueChange={setQuery}
                   onChange={(e) => setQuery(e.currentTarget.value)}
                 />
               </div>

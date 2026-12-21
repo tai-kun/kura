@@ -265,4 +265,63 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0]?.[0]?.selection.respectGitignore).toBe(false);
   });
+
+  it("keeps typed characters in local repo_path and mount_point inputs after microtask flush", async () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "Work", ["/home/user/Docs"], "/backup/work");
+    const [target, setTarget] = createSignal(requireTarget(profile.targets[0], "local"));
+    render(() => <TargetEditor target={target()} lang="ja" onChange={setTarget} />);
+    const repoInput = screen.getByLabelText<HTMLInputElement>("保存先フォルダーパス");
+
+    // Act
+    for (const nextValue of ["/backup/work-1", "/backup/work-12", "/backup/work-123"]) {
+      fireEvent.input(repoInput, { target: { value: nextValue } });
+      await Promise.resolve();
+      flush();
+      expect(repoInput.value).toBe(nextValue);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: /高度な設定/ }));
+    const mountInput = screen.getByLabelText<HTMLInputElement>("接続確認パス（任意）");
+    fireEvent.input(mountInput, { target: { value: "/mnt/usb" } });
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(repoInput.value).toBe("/backup/work-123");
+    expect(target().options?.repo_path).toBe("/backup/work-123");
+    expect(mountInput.value).toBe("/mnt/usb");
+    expect(target().options?.mount_point).toBe("/mnt/usb");
+  });
+
+  it("keeps typed characters in gdrive repo_subpath and rclone_remote inputs after microtask flush", async () => {
+    // Arrange
+    const [target, setTarget] = createSignal(createSecondaryTarget("work", "gdrive", []));
+    render(() => <TargetEditor target={target()} lang="ja" onChange={setTarget} />);
+    const folderInput = screen.getByLabelText<HTMLInputElement>(
+      "Google ドライブ上の保存先フォルダー",
+    );
+    const remoteInput = screen.getByLabelText<HTMLInputElement>("rclone リモート名");
+
+    // Act
+    for (const nextFolder of ["Kura/a", "Kura/ab", "Kura/abc"]) {
+      fireEvent.input(folderInput, { target: { value: nextFolder } });
+      await Promise.resolve();
+      flush();
+      expect(folderInput.value).toBe(nextFolder);
+    }
+
+    for (const nextRemote of ["my-g", "my-gd", "my-gdrive"]) {
+      fireEvent.input(remoteInput, { target: { value: nextRemote } });
+      await Promise.resolve();
+      flush();
+      expect(remoteInput.value).toBe(nextRemote);
+    }
+
+    // Assert
+    expect(folderInput.value).toBe("Kura/abc");
+    expect(target().options?.repo_subpath).toBe("Kura/abc");
+    expect(remoteInput.value).toBe("my-gdrive");
+    expect(target().options?.rclone_remote).toBe("my-gdrive");
+  });
 });

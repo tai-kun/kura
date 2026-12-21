@@ -256,8 +256,12 @@ async function main() {
         case `${SERVICE_PKG}.ProfileService.SaveProfile`: {
           const [profile, initialPassword, initRepo] = args;
           assert.equal(typeof initialPassword, "string");
-          assert.ok(initialPassword.length >= 12, "initialPassword must be >= 12 chars");
-          assert.equal(initRepo, true, "wizard SaveProfile must pass initRepo=true");
+          assert.equal(typeof initRepo, "boolean");
+          if (initRepo) {
+            assert.ok(initialPassword.length >= 12, "wizard SaveProfile must pass initialPassword >= 12 chars");
+          } else {
+            assert.equal(initialPassword, "", "edit SaveProfile must pass empty initialPassword");
+          }
           const idx = savedProfiles.findIndex((p) => p.id === profile.id);
           if (idx >= 0) savedProfiles[idx] = profile;
           else savedProfiles.push(profile);
@@ -501,8 +505,9 @@ async function main() {
     assert.equal(runtimeCheck.hasEventsOn, true, "window.wails.Events.On must be loaded from /wails/runtime.js");
     assert.equal(runtimeCheck.alertText, "", `Unexpected error banner on startup: ${runtimeCheck.alertText}`);
     assert.equal(runtimeCheck.versionText, `v${E2E_VERSION}`, "Status bar must display release version");
-    console.log("PASS [1/6] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
+    console.log("PASS [1/7] Production /wails/runtime.js loaded & release version displayed:", runtimeCheck.versionText);
 
+    // 2. Verify external links invoke Wails Browser.OpenURL without navigating WebView
     await evalJS(`document.querySelector('.top-nav-icon-link[href*="github.com/tai-kun/kura"]')?.click()`);
     await sleep(250);
     await evalJS(`document.querySelector('.top-nav-tab-link[href="https://tai-kun.github.io/kura/"]')?.click()`);
@@ -514,7 +519,7 @@ async function main() {
       ["https://github.com/tai-kun/kura", "https://tai-kun.github.io/kura/"],
       "Clicking GitHub and documentation links must call Wails Browser.OpenURL",
     );
-    console.log("PASS [2/6] GitHub & docs links invoked Wails Browser.OpenURL:", openedUrls.join(", "));
+    console.log("PASS [2/7] GitHub & docs links invoked Wails Browser.OpenURL:", openedUrls.join(", "));
 
     // 3. Verify OS-detected preset folders appear in FirstRunWizardDialog
     await evalJS(`[...document.querySelectorAll('button')].find((b) => b.textContent?.includes('バックアップの設定'))?.click()`);
@@ -523,7 +528,7 @@ async function main() {
     await sleep(250);
     const hasOneDrivePreset = await evalJS(`document.querySelector('[role="dialog"]')?.textContent?.includes('~/OneDrive/Documents') ?? false`);
     assert.equal(hasOneDrivePreset, true, "Wizard must render OS-detected preset folder ~/OneDrive/Documents");
-    console.log("PASS [3/6] OS-detected preset folder rendered in wizard");
+    console.log("PASS [3/7] OS-detected preset folder rendered in wizard");
 
     // 4. Verify saving a backup profile succeeds end-to-end over real /wails/runtime
     await evalJS(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.includes('次へ'))?.click()`);
@@ -560,9 +565,54 @@ async function main() {
     assert.ok(postSave.bodyText.includes("大切なファイル"), "Dashboard must render newly saved profile");
     assert.deepEqual(pageErrors, [], `Unexpected page exceptions: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join("; ")}`);
-    console.log("PASS [4/6] ProfileService.SaveProfile succeeded end-to-end via real /wails/runtime");
+    console.log("PASS [4/7] ProfileService.SaveProfile succeeded end-to-end via real /wails/runtime");
 
-    // 5. Verify update badge, popover, ApplyUpgrade, and SkipVersion flow
+    // 5. Verify editing destination fields in Backup Settings persists and saves with initRepo=false
+    await evalJS(`[...document.querySelectorAll('button, a')].find((b) => b.textContent?.includes('バックアップ設定'))?.click()`);
+    await waitFor(
+      () =>
+        evalJS(`[...document.querySelectorAll('button')].some((b) => b.textContent?.includes('設定を編集'))`),
+      "edit settings disclosure trigger in profiles view",
+    );
+    await evalJS(`[...document.querySelectorAll('button')].find((b) => b.textContent?.includes('設定を編集'))?.click()`);
+    await waitFor(
+      () =>
+        evalJS(`(() => {
+          const label = [...document.querySelectorAll('label')].find((l) => l.textContent?.includes('保存先フォルダーパス'));
+          return Boolean(label && document.getElementById(label.getAttribute('for')));
+        })()`),
+      "repo_path input in destination settings",
+    );
+    const initialRepoPath = await evalJS(`(() => {
+      const label = [...document.querySelectorAll('label')].find((l) => l.textContent?.includes('保存先フォルダーパス'));
+      const input = document.getElementById(label.getAttribute('for'));
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      return input.value;
+    })()`);
+    for (const ch of [..."-edited"]) {
+      await send("Input.insertText", { text: ch });
+      await sleep(80);
+    }
+    await sleep(150);
+    const editedRepoPath = await evalJS(`(() => {
+      const label = [...document.querySelectorAll('label')].find((l) => l.textContent?.includes('保存先フォルダーパス'));
+      return document.getElementById(label.getAttribute('for'))?.value ?? "";
+    })()`);
+    assert.equal(
+      editedRepoPath,
+      `${initialRepoPath}-edited`,
+      `Destination input reverted or dropped typed text: expected ${initialRepoPath}-edited, got ${editedRepoPath}`,
+    );
+    await evalJS(`[...document.querySelectorAll('.target-editor-footer button')].find((b) => b.textContent?.includes('保存'))?.click()`);
+    await waitFor(
+      () => savedProfiles[0]?.targets?.[0]?.options?.repo_path === `${initialRepoPath}-edited`,
+      "SaveProfile to persist edited repo_path",
+    );
+    assert.equal(savedProfiles[0].targets[0].options.repo_path, `${initialRepoPath}-edited`);
+    console.log("PASS [5/7] Destination field editing persisted and saved with initRepo=false");
+
+    // 6. Verify update badge, popover, ApplyUpgrade, and SkipVersion flow
     const updateBadgeText = await evalJS(`
       [...document.querySelectorAll('footer button')].find((b) => b.textContent?.includes('v0.3.0'))?.textContent?.trim() ?? ""
     `);
@@ -581,9 +631,9 @@ async function main() {
       [...document.querySelectorAll('footer button')].some((b) => b.textContent?.includes('v0.3.0'))
     `);
     assert.equal(badgeAfterSkip, false, "Update badge must hide after skipping version");
-    console.log("PASS [5/6] Updater badge, ApplyUpgrade, and SkipVersion flow verified");
+    console.log("PASS [6/7] Updater badge, ApplyUpgrade, and SkipVersion flow verified");
 
-    // 6. Verify unsigned local build (canSelfUpgrade=false) opens release page via Browser.OpenURL
+    // 7. Verify unsigned local build (canSelfUpgrade=false) opens release page via Browser.OpenURL
     const expectedReleaseUrl = "https://github.com/tai-kun/kura/releases/tag/v0.3.0";
     updateState = { ...updateState, available: true, skipped: false, canSelfUpgrade: false };
     await send("Page.reload", { ignoreCache: true });
@@ -618,7 +668,7 @@ async function main() {
     );
     assert.deepEqual(pageErrors, [], `Unexpected page exceptions: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join("; ")}`);
-    console.log("PASS [6/6] Unsigned build falls back to opening GitHub release URL via Browser.OpenURL");
+    console.log("PASS [7/7] Unsigned build falls back to opening GitHub release URL via Browser.OpenURL");
 
     try {
       await send("Browser.close");
