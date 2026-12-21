@@ -783,8 +783,8 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                   ? props.t("dashboard.status.interrupted")
                   : props.statusLabel(r.effectiveStatus);
               const isSelected = () => props.selectedRunId === r.id;
-              const isRunningRow = r.effectiveStatus === "running";
-              const isChecked = () => !isRunningRow && checkedIds().has(r.id);
+              const isRunningRow = () => r.effectiveStatus === "running";
+              const isChecked = () => !isRunningRow() && checkedIds().has(r.id);
 
               return (
                 <div
@@ -800,7 +800,7 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                   >
                     <Checkbox
                       aria-label={`${props.t("diagnostics.select_row")}: ${targetText()} (${startedText()})`}
-                      disabled={isRunningRow}
+                      disabled={isRunningRow()}
                       checked={isChecked()}
                       onCheckedChange={(next) => toggleRowChecked(r.id, next === true)}
                     >

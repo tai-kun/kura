@@ -211,11 +211,18 @@ export interface EnvHealth {
   checkedAt: string;
 }
 
+export interface ReleaseAsset {
+  name: string;
+  downloadUrl: string;
+  size: number;
+}
+
 export interface ReleaseInfo {
   version: string;
   releaseUrl: string;
   releaseNotes: string;
   publishedAt: string;
+  assets?: Array<ReleaseAsset>;
 }
 
 export interface UpdateStatus {
@@ -253,6 +260,11 @@ export interface ImportPreview {
 
 export interface MirrorSyncResult {
   filesTransferred: number;
+  filesNew?: number;
+  filesChanged?: number;
+  filesDeleted?: number;
+  filesUnmodified?: number;
   bytesTransferred: number;
+  totalBytes?: number;
   detailLog?: string;
 }

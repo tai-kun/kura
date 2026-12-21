@@ -1889,11 +1889,14 @@ function AppWorkspace() {
                                         }}
                                         checked={selectedPathSet().has(f.path)}
                                         onChange={(checked) =>
-                                          patchRestore({
+                                          setRestore((prev) => ({
+                                            ...prev,
                                             selectedPaths: checked
-                                              ? [...restore().selectedPaths, f.path]
-                                              : restore().selectedPaths.filter((x) => x !== f.path),
-                                          })
+                                              ? prev.selectedPaths.includes(f.path)
+                                                ? prev.selectedPaths
+                                                : [...prev.selectedPaths, f.path]
+                                              : prev.selectedPaths.filter((x) => x !== f.path),
+                                          }))
                                         }
                                       >
                                         <span class="restore-file-row-text" title={f.path}>

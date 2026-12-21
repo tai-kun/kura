@@ -210,6 +210,7 @@ export function TargetEditor(props: {
   const mountPoint = () => stringOption(props.target.options, "mount_point");
 
   const limitDisplay = createMemo(() => resolveUploadLimitDisplay(props.target.recovery));
+  const [limitDraft, setLimitDraft] = createSignal(() => String(limitDisplay().value));
   const effectiveLimitKiB = createMemo(() =>
     convertUploadLimitToKiB(limitDisplay().value, limitDisplay().unit),
   );
@@ -472,16 +473,25 @@ export function TargetEditor(props: {
                   min={0}
                   max={10_000_000}
                   aria-label={t("target.field.speed_limit_aria")}
-                  value={String(limitDisplay().value)}
-                  onValueChange={(value) =>
-                    updateUploadLimit(parseClampedInt(value, 10_000_000), limitDisplay().unit)
-                  }
-                  onChange={(e) =>
-                    updateUploadLimit(
-                      parseClampedInt(e.currentTarget.value, 10_000_000),
-                      limitDisplay().unit,
-                    )
-                  }
+                  value={limitDraft()}
+                  onValueChange={(value) => {
+                    setLimitDraft(value);
+                    if (value.trim() !== "") {
+                      updateUploadLimit(parseClampedInt(value, 10_000_000), limitDisplay().unit);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value;
+                    setLimitDraft(value);
+                    if (value.trim() !== "") {
+                      updateUploadLimit(parseClampedInt(value, 10_000_000), limitDisplay().unit);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const next = parseClampedInt(e.currentTarget.value, 10_000_000);
+                    setLimitDraft(String(next));
+                    updateUploadLimit(next, limitDisplay().unit);
+                  }}
                 />
                 <SelectBox
                   ariaLabel={t("target.field.speed_limit_unit_aria")}

@@ -544,8 +544,10 @@ export const kuraApi = {
     listRuns: (filter: {
       profileId?: string;
       targetId?: string;
+      operation?: string;
       status?: string;
       limit?: number;
+      offset?: number;
     }) => callGo<Array<RunRecord>>("BackupService", "ListRuns", [filter], () => [...fallbackRuns]),
     listActiveProgress: () =>
       callGo<Array<Progress>>("BackupService", "ListActiveProgress", [], () => []),

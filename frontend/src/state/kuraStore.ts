@@ -108,6 +108,7 @@ let postSaveWatchUntil = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let currentPollIntervalMs: number | null = null;
 let fetchSeq = 0;
+let langSeq = 0;
 let storeEpoch = 0;
 let diagnosticsTabActive = false;
 let snapshot: KuraSnapshot = createInitialSnapshot();
@@ -770,12 +771,20 @@ export function getInitialLoadPromise(): Promise<void> {
       initialLoadPromise = Promise.resolve();
       void refreshKuraData();
     } else {
+      const epoch = storeEpoch;
       void fetchAndMerge(false);
+      const seq = fetchSeq;
       initialLoadPromise = Promise.allSettled([
         kuraApi.profile.list(),
         kuraApi.update.getStatus(),
       ]).then(([profilesRes, updateRes]) => {
+        if (epoch !== storeEpoch) {
+          return;
+        }
         updateSnapshot((prev) => {
+          if (seq !== fetchSeq) {
+            return prev.initialized ? prev : { ...prev, initialized: true };
+          }
           const serviceErrors = { ...prev.serviceErrors };
           applyServiceError(serviceErrors, "profiles", profilesRes);
           applyServiceError(serviceErrors, "update", updateRes);
@@ -1259,6 +1268,7 @@ export function clearNotifications(): void {
 }
 
 export function setStoreProfiles(profiles: Array<Profile>): void {
+  fetchSeq += 1;
   updateSnapshot((prev) => {
     const serviceErrors = { ...prev.serviceErrors };
     delete serviceErrors.profiles;
@@ -1297,6 +1307,7 @@ export function setOptimisticProgress(key: string, progress: Progress | null): v
 }
 
 export function changeStoreLanguage(lang: Language): void {
+  const seq = ++langSeq;
   if (typeof document !== "undefined") {
     document.documentElement.lang = lang;
   }
@@ -1305,6 +1316,9 @@ export function changeStoreLanguage(lang: Language): void {
   void kuraApi.system
     .getTranslations(lang)
     .then((remoteCatalog) => {
+      if (seq !== langSeq) {
+        return;
+      }
       updateSnapshot((prev) =>
         prev.lang === lang
           ? { ...prev, dict: { ...embeddedCatalogs[lang], ...remoteCatalog } }
@@ -1342,6 +1356,7 @@ export function resetKuraStoreForTest(): void {
   lastActiveSyncAt = 0;
   postSaveWatchUntil = 0;
   fetchSeq += 1;
+  langSeq += 1;
   storeEpoch += 1;
   diagnosticsTabActive = false;
   tryStorage(() => {
