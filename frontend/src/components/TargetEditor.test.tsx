@@ -324,4 +324,68 @@ describe("TargetEditor per-destination customization & progressive disclosure", 
     expect(remoteInput.value).toBe("my-gdrive");
     expect(target().options?.rclone_remote).toBe("my-gdrive");
   });
+
+  it("keeps RetentionFields and speed_limit inputs empty while cleared mid-typing and commits on new input or blur", async () => {
+    // Arrange
+    const profile = createDefaultProfile("work", "Work", ["/home/user/Docs"], "/backup/work");
+    const [target, setTarget] = createSignal(requireTarget(profile.targets[0], "local"));
+    render(() => <TargetEditor target={target()} lang="ja" onChange={setTarget} />);
+    const keepLastInput = screen.getByLabelText<HTMLInputElement>("直近の履歴");
+    fireEvent.click(screen.getByRole("button", { name: /高度な設定/ }));
+    const speedInput = screen.getByLabelText<HTMLInputElement>("書き込み速度上限");
+
+    // Act
+    fireEvent.input(keepLastInput, { target: { value: "" } });
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(keepLastInput.value).toBe("");
+
+    // Act
+    fireEvent.input(keepLastInput, { target: { value: "14" } });
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(keepLastInput.value).toBe("14");
+    expect(target().retention.keepLast).toBe(14);
+
+    // Act
+    fireEvent.input(keepLastInput, { target: { value: "" } });
+    fireEvent.blur(keepLastInput);
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(keepLastInput.value).toBe("0");
+    expect(target().retention.keepLast).toBe(0);
+
+    // Act
+    fireEvent.input(speedInput, { target: { value: "" } });
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(speedInput.value).toBe("");
+
+    // Act
+    fireEvent.input(speedInput, { target: { value: "512" } });
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(speedInput.value).toBe("512");
+    expect(target().recovery.uploadLimitValue).toBe(512);
+
+    // Act
+    fireEvent.input(speedInput, { target: { value: "" } });
+    fireEvent.blur(speedInput);
+    await Promise.resolve();
+    flush();
+
+    // Assert
+    expect(speedInput.value).toBe("0");
+    expect(target().recovery.uploadLimitValue).toBe(0);
+  });
 });

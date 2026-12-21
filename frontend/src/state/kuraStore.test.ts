@@ -15,6 +15,7 @@ import {
   TOAST_AUTO_DISMISS_MS,
   buildHealthIssueKey,
   cancelBackupRun,
+  changeStoreLanguage,
   changeStoreTheme,
   clearNotifications,
   computeUnreadDiagnostics,
@@ -809,5 +810,90 @@ describe("countEnvWarnings", () => {
     ).toBe(4);
     expect(countEnvWarnings(clean, "failed to probe")).toBe(1);
     expect(countEnvWarnings(null, "failed to probe")).toBe(1);
+  });
+});
+
+describe("kuraStore stale response guards", () => {
+  it("does not overwrite newer setStoreProfiles state when an out-of-order initial load resolves", async () => {
+    // Arrange
+    const staleProfile = createDefaultProfile("stale", "Stale", ["~/Docs"], "~/Backups/stale");
+    const newerProfile = createDefaultProfile("newer", "Newer", ["~/Docs"], "~/Backups/newer");
+    let resolveProfiles: ((profiles: Array<typeof staleProfile>) => void) | undefined;
+    vi.spyOn(kuraApi.profile, "list").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProfiles = resolve;
+        }),
+    );
+
+    // Act
+    const initPromise = getInitialLoadPromise();
+    setStoreProfiles([newerProfile]);
+    resolveProfiles?.([staleProfile]);
+    await initPromise;
+
+    // Assert
+    const snap = getKuraSnapshot();
+    expect(snap.initialized).toBe(true);
+    expect(snap.profiles.map((p) => p.id)).toEqual(["newer"]);
+  });
+
+  it("does not revert a concurrent setStoreProfiles mutation when an in-flight refreshKuraData resolves", async () => {
+    // Arrange
+    const staleProfile = createDefaultProfile("stale", "Stale", ["~/Docs"], "~/Backups/stale");
+    const newerProfile = createDefaultProfile("newer", "Newer", ["~/Docs"], "~/Backups/newer");
+    let resolveProfiles: ((profiles: Array<typeof staleProfile>) => void) | undefined;
+    vi.spyOn(kuraApi.profile, "list").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProfiles = resolve;
+        }),
+    );
+
+    // Act
+    const refreshPromise = refreshKuraData();
+    setStoreProfiles([newerProfile]);
+    resolveProfiles?.([staleProfile]);
+    await refreshPromise;
+
+    // Assert
+    expect(getKuraSnapshot().profiles.map((p) => p.id)).toEqual(["newer"]);
+  });
+
+  it("does not overwrite newer translations when out-of-order changeStoreLanguage responses resolve", async () => {
+    // Arrange
+    let resolveFirst: ((catalog: Record<string, string>) => void) | undefined;
+    let resolveSecond: ((catalog: Record<string, string>) => void) | undefined;
+    vi.spyOn(kuraApi.system, "getTranslations")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    // Act
+    changeStoreLanguage("en");
+    changeStoreLanguage("en");
+    resolveSecond?.({ "nav.home": "Fresh Home" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Assert
+    expect(getKuraSnapshot().dict["nav.home"]).toBe("Fresh Home");
+
+    // Act
+    resolveFirst?.({ "nav.home": "Stale Home" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Assert
+    expect(getKuraSnapshot().dict["nav.home"]).toBe("Fresh Home");
   });
 });

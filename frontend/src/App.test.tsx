@@ -2070,7 +2070,9 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.queryByText(/合計/)).toBeNull();
     expect(screen.getByText("新規 3 / 変更 1 / 未変更 10")).toBeTruthy();
   });
+});
 
+describe("Profiles & Destination editing", () => {
   it("keeps incremental fireEvent.input edits on local destination fields through App memo state", async () => {
     // Arrange
     const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
