@@ -105,7 +105,7 @@ func CheckProfileInvariants(p Profile) error {
 	return nil
 }
 
-//declscope:shared // shared recovery bounds validator across invariants.go and tests
+//declscope:shared(test) // schedule_test.go and property_test.go check it directly
 func checkRecoveryBounds(rec RecoveryConfig) error {
 	if rec.AutoUnlockStaleMinutes < 0 ||
 		rec.RetryMaxAttempts < 0 ||

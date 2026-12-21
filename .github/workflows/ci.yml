@@ -38,7 +38,7 @@ jobs:
           version: v2.15.0
       - name: Install and run declscope, nilaway, and govulncheck
         run: |
-          go install github.com/mpyw/declscope/cmd/declscope@v0.26.0
+          go install github.com/mpyw/declscope/cmd/declscope@v0.28.0
           go install go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261202182446-ebc0be1f5d12
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           go vet -tags headless -vettool="$(command -v declscope)" ./...
