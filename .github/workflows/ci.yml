@@ -35,12 +35,12 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
       - name: Install and run declscope, nilaway, and govulncheck
         run: |
           go install github.com/mpyw/declscope/cmd/declscope@v0.28.0
           go install go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261202182446-ebc0be1f5d12
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           go vet -tags headless -vettool="$(command -v declscope)" ./...
           go vet -tags headless -vettool="$(command -v nilaway)" ./...
           govulncheck -tags headless ./...
@@ -84,10 +84,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.26.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "pnpm"
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install dependencies
@@ -141,10 +141,10 @@ jobs:
         run: go test -race -tags headless ./...
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.26.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "pnpm"
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install frontend dependencies and run unit tests

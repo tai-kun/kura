@@ -1,11 +1,11 @@
 [tools]
 go = "1.27.5"
-node = "24"
-pnpm = "12.26.0"
-golangci-lint = "2.15.0"
+node = "26"
+pnpm = "12.30.1"
+golangci-lint = "2.16.0"
 "github:mpyw/declscope" = "0.28.0"
 "go:go.uber.org/nilaway/cmd/nilaway" = "0.0.0-20261202182446-ebc0be1f5d12"
-"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
 
 [env]
 GOTMPDIR = "{{config_root}}/.tmp/go"
@@ -25,6 +25,14 @@ fi
 for bin in restic rclone; do
   command -v "$bin" >/dev/null || echo "warning: optional runtime tool '$bin' not found in PATH"
 done
+'''
+
+[tasks.update]
+description = "Upgrade mise tools and sync versions across go.mod, CI workflows, and pnpm configs"
+run = '''
+mkdir -p "$GOTMPDIR"
+mise upgrade --bump
+mise exec -- node scripts/sync-tool-versions.mjs
 '''
 
 [tasks.setup]

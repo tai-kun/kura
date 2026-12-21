@@ -2,7 +2,7 @@
   "name": "kura-website",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "sync-images": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('public/images', { recursive: true }); for (const f of ['dashboard.png', 'restore.png', 'profiles.png', 'diagnostics.png']) fs.copyFileSync('../docs/images/' + f, 'public/images/' + f); })\"",
     "predev": "pnpm run sync-images",
