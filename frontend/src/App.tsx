@@ -1863,7 +1863,7 @@ function AppWorkspace() {
                               }
                               disabled={Boolean(busy().files && restore().files.length === 0)}
                               value={restore().filter}
-                              onInput={(e) => patchRestore({ filter: e.currentTarget.value })}
+                              onValueChange={(value) => patchRestore({ filter: value })}
                               onChange={(e) => patchRestore({ filter: e.currentTarget.value })}
                             />
                           </div>
@@ -1948,7 +1948,7 @@ function AppWorkspace() {
                               <Input
                                 disabled={restore().overwrite}
                                 value={restore().destDir}
-                                onInput={(e) => patchRestore({ destDir: e.currentTarget.value })}
+                                onValueChange={(value) => patchRestore({ destDir: value })}
                                 onChange={(e) => patchRestore({ destDir: e.currentTarget.value })}
                                 placeholder={t("restore.dest_placeholder")}
                               />
@@ -2147,7 +2147,7 @@ function AppWorkspace() {
                     <Input
                       maxlength={INPUT_LIMITS.pathMaxLen}
                       value={pullDestDir()}
-                      onInput={(e) => setPullDestDir(e.currentTarget.value)}
+                      onValueChange={setPullDestDir}
                       onChange={(e) => setPullDestDir(e.currentTarget.value)}
                       placeholder={t("restore.pull_dialog.dest_placeholder")}
                     />
@@ -2498,12 +2498,15 @@ function AppWorkspace() {
                                                   hasUnsavedChanges() && dirtyTargetIds().has(tgtId)
                                                 }
                                                 onChange={(nextTarget) => {
-                                                  const current = prof();
-                                                  setDraftProfile({
-                                                    ...current,
-                                                    targets: current.targets.map((x) =>
-                                                      x.id === tgtId ? nextTarget : x,
-                                                    ),
+                                                  setDraftProfile((prev) => {
+                                                    const current =
+                                                      prev && prev.id === prof().id ? prev : prof();
+                                                    return {
+                                                      ...current,
+                                                      targets: current.targets.map((x) =>
+                                                        x.id === tgtId ? nextTarget : x,
+                                                      ),
+                                                    };
                                                   });
                                                   setDirtyTargetIds((prev) =>
                                                     new Set(prev).add(tgtId),
@@ -2709,7 +2712,7 @@ function AppWorkspace() {
                       <Input
                         maxlength={INPUT_LIMITS.pathMaxLen}
                         value={diag().outPath}
-                        onInput={(e) => patchDiag({ outPath: e.currentTarget.value })}
+                        onValueChange={(value) => patchDiag({ outPath: value })}
                         onChange={(e) => patchDiag({ outPath: e.currentTarget.value })}
                         placeholder={t("diagnostics.export.out_placeholder")}
                       />

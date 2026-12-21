@@ -1,3 +1,4 @@
+import { fireEvent as rawFireEvent } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { act, cleanup, fireEvent, flush, render, screen } from "./testUtils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -31,6 +32,26 @@ async function selectOption(ariaLabel: string, optionLabel: string | RegExp): Pr
   await act(async () => {
     fireEvent.click(screen.getByRole("option", { name: optionLabel }));
   });
+}
+
+function spyValueWrites(input: HTMLInputElement): Array<string> {
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  if (!desc?.get || !desc.set) {
+    throw new Error("HTMLInputElement.prototype.value descriptor unavailable");
+  }
+  const writes: Array<string> = [];
+  Object.defineProperty(input, "value", {
+    configurable: true,
+    get: (): string => {
+      const value: unknown = desc.get?.call(input);
+      return typeof value === "string" ? value : "";
+    },
+    set: (v: string) => {
+      writes.push(v);
+      desc.set?.call(input, v);
+    },
+  });
+  return writes;
 }
 
 describe("Kura App (SolidJS v2, ui-sdk)", () => {
@@ -2048,5 +2069,99 @@ describe("Diagnostics sub-tabs & RunHistoryPanel resizable table", () => {
     expect(screen.getByText("増分 5.0 MiB")).toBeTruthy();
     expect(screen.queryByText(/合計/)).toBeNull();
     expect(screen.getByText("新規 3 / 変更 1 / 未変更 10")).toBeTruthy();
+  });
+
+  it("keeps incremental fireEvent.input edits on local destination fields through App memo state", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
+    const editButtons = screen.getAllByRole("button", { name: /詳細設定を編集/ });
+    fireEvent.click(editButtons[0]);
+
+    const repoInput = screen.getByLabelText<HTMLInputElement>("保存先フォルダーパス");
+    fireEvent.click(screen.getByRole("button", { name: /高度な設定/ }));
+    const mountInput = screen.getByLabelText<HTMLInputElement>("接続確認パス（任意）");
+    const repoWrites = spyValueWrites(repoInput);
+    const mountWrites = spyValueWrites(mountInput);
+
+    for (const next of ["~/Backups/work-1", "~/Backups/work-12", "~/Backups/work-123"]) {
+      const prev = repoInput.value;
+      repoWrites.length = 0;
+      rawFireEvent.input(repoInput, { target: { value: next } });
+      await Promise.resolve();
+      expect(repoWrites).not.toContain(prev);
+      expect(repoInput.value).toBe(next);
+      flush();
+    }
+
+    for (const next of ["/mnt/a", "/mnt/ab", "/mnt/abc"]) {
+      const prev = mountInput.value;
+      mountWrites.length = 0;
+      rawFireEvent.input(mountInput, { target: { value: next } });
+      await Promise.resolve();
+      expect(mountWrites).not.toContain(prev);
+      expect(mountInput.value).toBe(next);
+      flush();
+    }
+
+    // Assert
+    expect(repoInput.value).toBe("~/Backups/work-123");
+    expect(mountInput.value).toBe("/mnt/abc");
+  });
+
+  it("keeps incremental fireEvent.input edits on gdrive destination fields through App memo state", async () => {
+    // Arrange
+    const prof = createDefaultProfile("work", "仕事用", ["~/Docs"], "~/Backups/work");
+    const gdriveTarget = prof.targets.find((t) => t.type === "gdrive");
+    if (gdriveTarget) {
+      gdriveTarget.enabled = true;
+      gdriveTarget.options = {
+        ...gdriveTarget.options,
+        rclone_remote: "kura-gdrive",
+        repo_subpath: "KuraBackups/work",
+      };
+    }
+    vi.spyOn(kuraApi.profile, "list").mockResolvedValue([prof]);
+    await renderApp();
+
+    // Act
+    fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
+    const editButtons = screen.getAllByRole("button", { name: /詳細設定を編集/ });
+    fireEvent.click(editButtons[1]);
+
+    const subpathInput = screen.getByLabelText<HTMLInputElement>(
+      "Google ドライブ上の保存先フォルダー",
+    );
+    const remoteInput = screen.getByLabelText<HTMLInputElement>("rclone リモート名");
+    const subpathWrites = spyValueWrites(subpathInput);
+    const remoteWrites = spyValueWrites(remoteInput);
+
+    for (const next of ["KuraBackups/work-1", "KuraBackups/work-12", "KuraBackups/work-123"]) {
+      const prev = subpathInput.value;
+      subpathWrites.length = 0;
+      rawFireEvent.input(subpathInput, { target: { value: next } });
+      await Promise.resolve();
+      expect(subpathWrites).not.toContain(prev);
+      expect(subpathInput.value).toBe(next);
+      flush();
+    }
+
+    for (const next of ["kura-gdrive-1", "kura-gdrive-12", "kura-gdrive-123"]) {
+      const prev = remoteInput.value;
+      remoteWrites.length = 0;
+      rawFireEvent.input(remoteInput, { target: { value: next } });
+      await Promise.resolve();
+      expect(remoteWrites).not.toContain(prev);
+      expect(remoteInput.value).toBe(next);
+      flush();
+    }
+
+    // Assert
+    expect(subpathInput.value).toBe("KuraBackups/work-123");
+    expect(remoteInput.value).toBe("kura-gdrive-123");
   });
 });

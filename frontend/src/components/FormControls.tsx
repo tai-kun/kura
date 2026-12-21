@@ -412,7 +412,7 @@ export function LineListField(props: {
         maxlength={props.maxLength}
         aria-label={props.ariaLabel}
         value={props.value}
-        onInput={(e) => props.onChange(e.currentTarget.value)}
+        onValueChange={props.onChange}
         onChange={(e) => props.onChange(e.currentTarget.value)}
         placeholder={props.placeholder}
       />
@@ -562,7 +562,7 @@ export function RetentionFields(props: {
                 max={365}
                 aria-label={label}
                 value={String(props.retention[key])}
-                onInput={(e) => props.onChange(key, parseClampedInt(e.currentTarget.value, 365))}
+                onValueChange={(value) => props.onChange(key, parseClampedInt(value, 365))}
                 onChange={(e) => props.onChange(key, parseClampedInt(e.currentTarget.value, 365))}
               />
               <span class="retention-unit">{unit}</span>
@@ -748,7 +748,7 @@ export function ScheduleFields(props: {
             aria-invalid={props.customError ? "true" : undefined}
             maxlength={INPUT_LIMITS.scheduleMaxLen}
             value={props.customSchedule}
-            onInput={(e) => props.onCustomChange(e.currentTarget.value)}
+            onValueChange={props.onCustomChange}
             onChange={(e) => props.onCustomChange(e.currentTarget.value)}
             placeholder={t("schedule.custom_placeholder")}
           />
@@ -907,7 +907,7 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
           <LabeledField label={t("dest.gdrive.client_id")}>
             <Input
               value={clientId()}
-              onInput={(e) => setClientId(e.currentTarget.value)}
+              onValueChange={setClientId}
               onChange={(e) => setClientId(e.currentTarget.value)}
               placeholder={t("dest.gdrive.blank_for_default")}
               autocomplete="off"
@@ -918,7 +918,7 @@ function GDriveOAuthCard(props: { lang: Language; remoteName: string }) {
             <Input
               type="password"
               value={clientSecret()}
-              onInput={(e) => setClientSecret(e.currentTarget.value)}
+              onValueChange={setClientSecret}
               onChange={(e) => setClientSecret(e.currentTarget.value)}
               placeholder={t("dest.gdrive.blank_for_default")}
               autocomplete="off"
@@ -965,7 +965,7 @@ export function DestinationFields(props: {
         <Input
           maxlength={INPUT_LIMITS.pathMaxLen}
           value={props.repoSubpath}
-          onInput={(e) => props.onRepoSubpathChange(e.currentTarget.value)}
+          onValueChange={props.onRepoSubpathChange}
           onChange={(e) => props.onRepoSubpathChange(e.currentTarget.value)}
           placeholder={t("dest.gdrive.folder_placeholder")}
         />
@@ -983,7 +983,7 @@ export function DestinationFields(props: {
         <Input
           maxlength={INPUT_LIMITS.pathMaxLen}
           value={props.rcloneRemote}
-          onInput={(e) => props.onRcloneRemoteChange(e.currentTarget.value)}
+          onValueChange={props.onRcloneRemoteChange}
           onChange={(e) => props.onRcloneRemoteChange(e.currentTarget.value)}
           placeholder={t("dest.gdrive.remote_placeholder")}
         />
@@ -1018,7 +1018,7 @@ export function DestinationFields(props: {
           aria-invalid={props.conflictError ? "true" : undefined}
           maxlength={INPUT_LIMITS.pathMaxLen}
           value={props.repoPath}
-          onInput={(e) => props.onRepoPathChange(e.currentTarget.value)}
+          onValueChange={props.onRepoPathChange}
           onChange={(e) => props.onRepoPathChange(e.currentTarget.value)}
           placeholder={t("dest.local.folder_placeholder")}
         />
@@ -1036,7 +1036,7 @@ export function DestinationFields(props: {
           <Input
             maxlength={INPUT_LIMITS.pathMaxLen}
             value={props.mountPoint ?? ""}
-            onInput={(e) => props.onMountPointChange?.(e.currentTarget.value)}
+            onValueChange={(value) => props.onMountPointChange?.(value)}
             onChange={(e) => props.onMountPointChange?.(e.currentTarget.value)}
             placeholder={t("target.field.mount_point_placeholder")}
           />
@@ -1126,8 +1126,8 @@ export function PasswordField(props: {
         autocapitalize="off"
         autocorrect="off"
         value={props.value}
-        onInput={(e) => {
-          props.onChange(e.currentTarget.value);
+        onValueChange={(value) => {
+          props.onChange(value);
           setCopied(false);
         }}
         onChange={(e) => {
