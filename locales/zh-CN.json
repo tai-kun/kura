@@ -633,5 +633,11 @@
   "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} 行",
   "diagnostics.detail.log_level_filter_label": "按级别筛选",
   "diagnostics.detail.log_level_filter_clear": "显示全部",
-  "diagnostics.detail.log_level_filter_empty": "没有符合所选级别的日志"
+  "diagnostics.detail.log_level_filter_empty": "没有符合所选级别的日志",
+  "error.backup.partial_skipped": "由于无法读取，已跳过 {count} 个文件或文件夹。请查看下方的详细日志了解详情。",
+  "diagnostics.detail.warning_summary": "警告内容",
+  "diagnostics.detail.warning_code": "警告代码",
+  "diagnostics.detail.warning_no_detail": "发生了警告，但未记录详细日志。",
+  "diagnostics.detail.skipped_label": "已跳过",
+  "diagnostics.detail.skipped_value": "{count} 项"
 }

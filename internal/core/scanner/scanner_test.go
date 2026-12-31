@@ -426,6 +426,9 @@ func TestScan_MaxDepthLimit(t *testing.T) {
 	if len(res.SkippedPaths) == 0 {
 		t.Fatalf("expected paths beyond maxScanDepth to be recorded in SkippedPaths")
 	}
+	if len(res.SkippedDetails) == 0 || !strings.Contains(res.SkippedDetails[0].Reason, "maximum scan depth") {
+		t.Fatalf("expected SkippedDetails to include max depth reason, got %+v", res.SkippedDetails)
+	}
 	if len(res.IncludedFiles) != 0 {
 		t.Fatalf("expected deep.txt beyond maxScanDepth to be skipped, got %v", res.IncludedFiles)
 	}
@@ -493,5 +496,33 @@ func TestScan_PropertyBasedPatternInvariants(t *testing.T) {
 
 	if trialsChecked != 30 || includeOverrides != 30 {
 		t.Fatalf("unexpected trial counts: checked=%d overrides=%d", trialsChecked, includeOverrides)
+	}
+}
+
+func TestScan_SkippedDetailsRecordMissingPathAndReason(t *testing.T) {
+	// Arrange
+	root := t.TempDir()
+	writeFile(t, root, "ok.txt", "hello")
+	missingPath := filepath.Join(root, "does-not-exist")
+	sc := scanner.New()
+
+	// Act
+	res, err := sc.Scan(context.Background(), domain.SelectionConfig{
+		Paths:         []string{root, missingPath},
+		IncludeGitDir: true,
+	})
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.SkippedPaths) != 1 || res.SkippedPaths[0] != missingPath {
+		t.Fatalf("expected SkippedPaths=[%q], got %v", missingPath, res.SkippedPaths)
+	}
+	if len(res.SkippedDetails) != 1 {
+		t.Fatalf("expected 1 SkippedDetail, got %+v", res.SkippedDetails)
+	}
+	if res.SkippedDetails[0].Path != missingPath || strings.TrimSpace(res.SkippedDetails[0].Reason) == "" {
+		t.Fatalf("expected SkippedDetail with path and reason, got %+v", res.SkippedDetails[0])
 	}
 }

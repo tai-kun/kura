@@ -633,5 +633,11 @@
   "diagnostics.detail.log_lines_filtered_count": "{shown} / {total}줄",
   "diagnostics.detail.log_level_filter_label": "레벨로 필터링",
   "diagnostics.detail.log_level_filter_clear": "모두 표시",
-  "diagnostics.detail.log_level_filter_empty": "선택한 레벨과 일치하는 로그가 없습니다"
+  "diagnostics.detail.log_level_filter_empty": "선택한 레벨과 일치하는 로그가 없습니다",
+  "error.backup.partial_skipped": "읽을 수 없는 파일 또는 폴더 {count}개를 건너뛰었습니다. 자세한 내용은 아래 로그를 확인하세요.",
+  "diagnostics.detail.warning_summary": "경고 내용",
+  "diagnostics.detail.warning_code": "경고 코드",
+  "diagnostics.detail.warning_no_detail": "경고가 발생했지만 상세 로그가 기록되지 않았습니다.",
+  "diagnostics.detail.skipped_label": "건너뜀",
+  "diagnostics.detail.skipped_value": "{count}개"
 }

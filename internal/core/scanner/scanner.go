@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,6 +85,14 @@ func joinRelSlash(dirRel, name string) string {
 	return dirRel + "/" + name
 }
 
+func recordSkipped(result *domain.DryRunScanResult, path, reason string) {
+	result.SkippedPaths = append(result.SkippedPaths, path)
+	result.SkippedDetails = append(result.SkippedDetails, domain.SkippedPathDetail{
+		Path:   path,
+		Reason: reason,
+	})
+}
+
 // Scan traverses all paths in cfg and produces the file list for restic --files-from-raw
 // alongside the directory tree for GUI Dry-Run preview.
 func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain.DryRunScanResult, error) {
@@ -118,13 +127,13 @@ func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain
 
 		expandedPath, err := domain.ExpandHomePath(rawPath)
 		if err != nil {
-			result.SkippedPaths = append(result.SkippedPaths, rawPath)
+			recordSkipped(result, rawPath, fmt.Sprintf("failed to expand path: %v", err))
 			continue
 		}
 		cleanPath := filepath.Clean(expandedPath)
 		info, err := os.Lstat(cleanPath)
 		if err != nil {
-			result.SkippedPaths = append(result.SkippedPaths, cleanPath)
+			recordSkipped(result, cleanPath, err.Error())
 			continue
 		}
 
@@ -153,7 +162,7 @@ func (s *Scanner) Scan(ctx context.Context, cfg domain.SelectionConfig) (*domain
 
 		root, err := os.OpenRoot(cleanPath)
 		if err != nil {
-			result.SkippedPaths = append(result.SkippedPaths, cleanPath)
+			recordSkipped(result, cleanPath, err.Error())
 			continue
 		}
 		_, walkErr := state.walkDir(ctx, root, cleanPath, "", 0, baseLayers, false, "", rootNode)
@@ -183,7 +192,7 @@ func (s *Scanner) loadGlobalGitignore(result *domain.DryRunScanResult) (gitignor
 	rules, err := parseGitignoreFile(p)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			result.SkippedPaths = append(result.SkippedPaths, p)
+			recordSkipped(result, p, fmt.Sprintf("failed to read global gitignore: %v", err))
 		}
 		return gitignoreLayer{}, false
 	}
@@ -243,13 +252,13 @@ func (st *scanState) walkDir(
 		return false, err
 	}
 	if depth > maxScanDepth {
-		st.result.SkippedPaths = append(st.result.SkippedPaths, dirPath)
+		recordSkipped(st.result, dirPath, fmt.Sprintf("maximum scan depth (%d) exceeded", maxScanDepth))
 		return false, nil
 	}
 
 	entries, err := readDirFromRoot(root, dirRel)
 	if err != nil {
-		st.result.SkippedPaths = append(st.result.SkippedPaths, dirPath)
+		recordSkipped(st.result, dirPath, err.Error())
 		return false, nil //nolint:nilerr // unreadable paths are recorded in skippedPaths
 	}
 
@@ -260,7 +269,7 @@ func (st *scanState) walkDir(
 				rules, parseErr := parseGitignoreFromRoot(root, gitignoreRel)
 				if parseErr != nil {
 					if !errors.Is(parseErr, fs.ErrNotExist) {
-						st.result.SkippedPaths = append(st.result.SkippedPaths, joinCleanPath(dirPath, ".gitignore"))
+						recordSkipped(st.result, joinCleanPath(dirPath, ".gitignore"), fmt.Sprintf("failed to read .gitignore: %v", parseErr))
 					}
 				} else if len(rules) > 0 {
 					nextLayers := make([]gitignoreLayer, len(layers)+1)
@@ -366,7 +375,7 @@ func (st *scanState) walkDir(
 
 		info, err := entry.Info()
 		if err != nil {
-			st.result.SkippedPaths = append(st.result.SkippedPaths, fullPath)
+			recordSkipped(st.result, fullPath, err.Error())
 			continue
 		}
 

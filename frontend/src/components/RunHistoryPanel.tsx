@@ -186,6 +186,12 @@ function formatRunDuration(
   return tLang(lang, "duration.s", { seconds });
 }
 
+function isWarningOrSkippedStatus(
+  effectiveStatus: NormalizedRunRecord["effectiveStatus"],
+): boolean {
+  return effectiveStatus === "warning" || effectiveStatus === "skipped";
+}
+
 function statusBadgeClass(effectiveStatus: NormalizedRunRecord["effectiveStatus"]): string {
   switch (effectiveStatus) {
     case "success":
@@ -628,6 +634,26 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
     return rec ? formatRunDuration(rec.startedAt, rec.finishedAt, props.lang) : null;
   });
 
+  const selectedRunSummary = createMemo(() => {
+    const rec = selectedRun();
+    if (!rec) {
+      return undefined;
+    }
+    const formatted = props.formatRunErrorDetail(rec);
+    if (formatted) {
+      return formatted;
+    }
+    if (rec.effectiveStatus === "warning") {
+      if (rec.skippedCount > 0) {
+        return props.t("error.backup.partial_skipped", { count: rec.skippedCount });
+      }
+      if (!rec.detailLog) {
+        return props.t("diagnostics.detail.warning_no_detail");
+      }
+    }
+    return undefined;
+  });
+
   return (
     <div class="card history-card">
       <div class="history-header">
@@ -941,15 +967,31 @@ export function RunHistoryPanel(props: RunHistoryPanelProps) {
                           processed: props.formatBytes(run().bytesProcessed),
                         })}
                   </dd>
-                  <Show when={run().errorCode}>
-                    {(code) => (
-                      <>
-                        <dt>{props.t("diagnostics.detail.error_summary")}</dt>
-                        <dd>{props.formatRunErrorDetail(run())}</dd>
-                        <dt>{props.t("diagnostics.detail.error_code")}</dt>
-                        <dd class="mono">{code()}</dd>
-                      </>
-                    )}
+                  <Show when={run().skippedCount > 0}>
+                    <dt>{props.t("diagnostics.detail.skipped_label")}</dt>
+                    <dd>
+                      {props.t("diagnostics.detail.skipped_value", { count: run().skippedCount })}
+                    </dd>
+                  </Show>
+                  <Show when={run().errorCode || selectedRunSummary()}>
+                    <dt>
+                      {isWarningOrSkippedStatus(run().effectiveStatus)
+                        ? props.t("diagnostics.detail.warning_summary")
+                        : props.t("diagnostics.detail.error_summary")}
+                    </dt>
+                    <dd>{selectedRunSummary()}</dd>
+                    <Show when={run().errorCode}>
+                      {(code) => (
+                        <>
+                          <dt>
+                            {isWarningOrSkippedStatus(run().effectiveStatus)
+                              ? props.t("diagnostics.detail.warning_code")
+                              : props.t("diagnostics.detail.error_code")}
+                          </dt>
+                          <dd class="mono">{code()}</dd>
+                        </>
+                      )}
+                    </Show>
                   </Show>
                 </dl>
                 <Show when={run().detailLog}>

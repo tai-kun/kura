@@ -1333,3 +1333,149 @@ func TestExportDiagnosticZIP_ValidJSONAndJSONLWithSecrets(t *testing.T) {
 		}
 	}
 }
+
+type stubNotifier struct {
+	mu      sync.Mutex
+	entries []struct {
+		level domain.NotifyLevel
+		title string
+		body  string
+	}
+}
+
+func (n *stubNotifier) Notify(_ context.Context, level domain.NotifyLevel, title, body string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.entries = append(n.entries, struct {
+		level domain.NotifyLevel
+		title string
+		body  string
+	}{level: level, title: title, body: body})
+	return nil
+}
+
+type stubTranslator struct{}
+
+func (stubTranslator) T(_ string, key string, params map[string]any) string {
+	if key == "notify.backup.warning.body" {
+		if detail, ok := params["detail"].(string); ok {
+			return "warning: " + detail
+		}
+		return "warning: {detail}"
+	}
+	if key == domain.ErrCodeBackupPartialSkipped {
+		return "partial skipped"
+	}
+	return key
+}
+
+func (stubTranslator) AvailableLanguages() []string { return []string{"en"} }
+
+func TestBackupUseCase_LocalWarningRecordsScannerSkippedDetailsAndNotification(t *testing.T) {
+	// Arrange
+	dir := t.TempDir()
+	cfg := makeTestConfig(dir)
+	cfg.Notifications.OnWarning = true
+	missingPath := filepath.Join(dir, "missing-source-dir")
+	cfg.Profiles[0].Targets[0].Selection.Paths = append(cfg.Profiles[0].Targets[0].Selection.Paths, missingPath)
+	hist := &memHistoryStore{}
+	notifier := &stubNotifier{}
+	eng := &mockEngine{
+		onBackup: func(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
+			return domain.BackupResult{
+				SnapshotID: "snap-scan-warn",
+				FilesNew:   1,
+				DetailLog:  `{"time":"2026-12-20T10:00:00Z","level":"warn","source":"restic","event":"backup_error","item":"/data/locked.txt","msg":"permission denied"}`,
+			}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+		Notifier:    notifier,
+		Translator:  stubTranslator{},
+	})
+
+	// Act
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+	if rec.Status != domain.RunStatusWarning {
+		t.Fatalf("expected RunStatusWarning, got %q", rec.Status)
+	}
+	if rec.SkippedCount != 1 {
+		t.Fatalf("expected SkippedCount=1, got %d", rec.SkippedCount)
+	}
+	if rec.ErrorCode != domain.ErrCodeBackupPartialSkipped {
+		t.Fatalf("expected ErrorCode=%q, got %q", domain.ErrCodeBackupPartialSkipped, rec.ErrorCode)
+	}
+	if rec.ErrorParams["count"] != int64(1) {
+		t.Fatalf("expected ErrorParams[count]=1, got %+v", rec.ErrorParams)
+	}
+	if !domain.IsUnifiedJSONL(rec.DetailLog) {
+		t.Fatalf("expected valid unified JSONL DetailLog, got %q", rec.DetailLog)
+	}
+	if !strings.Contains(rec.DetailLog, `"event":"scan_skipped"`) || !strings.Contains(rec.DetailLog, missingPath) {
+		t.Fatalf("expected scanner skipped entry in DetailLog, got %q", rec.DetailLog)
+	}
+	if !strings.Contains(rec.DetailLog, `"event":"backup_error"`) {
+		t.Fatalf("expected engine DetailLog preserved alongside scanner logs, got %q", rec.DetailLog)
+	}
+	if len(notifier.entries) != 1 || notifier.entries[0].level != domain.NotifyLevelWarning {
+		t.Fatalf("expected 1 warning notification, got %+v", notifier.entries)
+	}
+	if strings.Contains(notifier.entries[0].body, "{detail}") {
+		t.Fatalf("expected notification body to resolve {detail}, got %q", notifier.entries[0].body)
+	}
+}
+
+func TestBackupUseCase_LocalWarningPopulatesFallbackDetailLogWhenEngineOmitsDetail(t *testing.T) {
+	// Arrange
+	dir := t.TempDir()
+	cfg := makeTestConfig(dir)
+	hist := &memHistoryStore{}
+	eng := &mockEngine{
+		onBackup: func(context.Context, port.RepoSpec, domain.BackupRequest, func(domain.Progress)) (domain.BackupResult, error) {
+			return domain.BackupResult{
+				SnapshotID:   "snap-engine-warn",
+				FilesNew:     1,
+				SkippedCount: 2,
+				DetailLog:    "",
+			}, nil
+		},
+	}
+	uc := NewBackupUseCase(BackupDeps{
+		ConfigStore: &memConfigStore{cfg: cfg},
+		History:     hist,
+		Registry:    stubRegistry{provider: stubProvider{}},
+		Engine:      eng,
+	})
+
+	// Act
+	rec, err := uc.RunBackup(context.Background(), "work", "local", domain.TriggerManual)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+	if rec.Status != domain.RunStatusWarning {
+		t.Fatalf("expected RunStatusWarning, got %q", rec.Status)
+	}
+	if rec.ErrorCode != domain.ErrCodeBackupPartialSkipped {
+		t.Fatalf("expected ErrorCode=%q, got %q", domain.ErrCodeBackupPartialSkipped, rec.ErrorCode)
+	}
+	if rec.ErrorParams["count"] != int64(2) {
+		t.Fatalf("expected ErrorParams[count]=2, got %+v", rec.ErrorParams)
+	}
+	if !domain.IsUnifiedJSONL(rec.DetailLog) {
+		t.Fatalf("expected valid unified JSONL fallback DetailLog, got %q", rec.DetailLog)
+	}
+	if !strings.Contains(rec.DetailLog, `"event":"partial_backup_skipped"`) {
+		t.Fatalf("expected partial_backup_skipped fallback entry in DetailLog, got %q", rec.DetailLog)
+	}
+}

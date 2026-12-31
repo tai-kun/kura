@@ -185,12 +185,18 @@ type DryRunTreeNode struct {
 	Children []*DryRunTreeNode `json:"children,omitempty"`
 }
 
+type SkippedPathDetail struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 type DryRunScanResult struct {
-	IncludedFiles []string          `json:"includedFiles"`
-	ExcludedCount int               `json:"excludedCount"`
-	SkippedPaths  []string          `json:"skippedPaths"`
-	TotalBytes    int64             `json:"totalBytes"`
-	Tree          []*DryRunTreeNode `json:"tree"`
+	IncludedFiles  []string            `json:"includedFiles"`
+	ExcludedCount  int                 `json:"excludedCount"`
+	SkippedPaths   []string            `json:"skippedPaths"`
+	SkippedDetails []SkippedPathDetail `json:"skippedDetails,omitempty"`
+	TotalBytes     int64               `json:"totalBytes"`
+	Tree           []*DryRunTreeNode   `json:"tree"`
 }
 
 type ScheduleJob struct {

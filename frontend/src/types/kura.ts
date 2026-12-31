@@ -160,10 +160,16 @@ export interface DryRunTreeNode {
   children?: Array<DryRunTreeNode>;
 }
 
+export interface SkippedPathDetail {
+  path: string;
+  reason: string;
+}
+
 export interface DryRunScanResult {
   includedFiles: Array<string>;
   excludedCount: number;
   skippedPaths: Array<string>;
+  skippedDetails?: Array<SkippedPathDetail>;
   totalBytes: number;
   tree: Array<DryRunTreeNode>;
 }

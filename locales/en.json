@@ -633,5 +633,11 @@
   "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} lines",
   "diagnostics.detail.log_level_filter_label": "Filter by level",
   "diagnostics.detail.log_level_filter_clear": "Show all",
-  "diagnostics.detail.log_level_filter_empty": "No log lines match the selected levels"
+  "diagnostics.detail.log_level_filter_empty": "No log lines match the selected levels",
+  "error.backup.partial_skipped": "Skipped {count} file(s) or folder(s) that could not be read. Check the detail log below for specifics.",
+  "diagnostics.detail.warning_summary": "Warning summary",
+  "diagnostics.detail.warning_code": "Warning code",
+  "diagnostics.detail.warning_no_detail": "A warning occurred, but no detailed log was recorded.",
+  "diagnostics.detail.skipped_label": "Skipped",
+  "diagnostics.detail.skipped_value": "{count}"
 }
