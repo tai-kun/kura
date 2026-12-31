@@ -70,6 +70,7 @@ export const POST_SAVE_WATCH_MS = 30_000;
 export const FOCUS_SYNC_THROTTLE_MS = 3000;
 
 const MAX_NOTIFICATION_HISTORY = 50;
+const MAX_RUN_HISTORY = 1000;
 const MAX_SEEN_RUN_IDS = 100;
 const MAX_NOTIFIED_RUN_IDS = 200;
 export const TOAST_AUTO_DISMISS_MS = 5000;
@@ -90,7 +91,7 @@ const WARNING_ERROR_CODES = new Set([
   "error.backup.partial_skipped",
 ]);
 
-export const kuraToaster = createToaster({ duration: 4500 });
+export const kuraToaster = createToaster({ duration: TOAST_AUTO_DISMISS_MS });
 
 const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let notificationSeq = 0;
@@ -363,7 +364,7 @@ export function countEnvWarnings(health: EnvHealth | null, healthError?: string)
 }
 
 export function buildHealthIssueKey(health: EnvHealth | null): string | null {
-  if (!health || health.healthy) {
+  if (!health) {
     return null;
   }
   const issues: Array<string> = [];
@@ -372,6 +373,8 @@ export function buildHealthIssueKey(health: EnvHealth | null): string | null {
   }
   if (!health.rclone.available) {
     issues.push("rclone");
+  } else if (!health.rclone.pqTlsReady) {
+    issues.push("rclone_pq_tls");
   }
   if (health.fuse.supported && !health.fuse.available) {
     issues.push("fuse");
@@ -379,10 +382,10 @@ export function buildHealthIssueKey(health: EnvHealth | null): string | null {
   if (!health.schedulerOk) {
     issues.push("scheduler");
   }
-  if (issues.length === 0) {
+  if (issues.length === 0 && !health.healthy) {
     issues.push("unhealthy");
   }
-  return issues.join(",");
+  return issues.length > 0 ? issues.join(",") : null;
 }
 
 /** Computes unread failed/warning run counts and unread environment health status. */
@@ -546,7 +549,10 @@ function attachRuntimeEvents(): void {
       updateSnapshot((prev) => {
         const activeProgress = { ...prev.activeProgress };
         delete activeProgress[`${rec.profileId}:${rec.targetId}`];
-        const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500);
+        const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(
+          0,
+          MAX_RUN_HISTORY,
+        );
         return {
           ...prev,
           activeProgress,
@@ -935,7 +941,7 @@ export async function runBackupTarget(
       if (current && (current.runId === pendingRunId || current.runId === rec.id)) {
         delete activeProgress[key];
       }
-      const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, 500);
+      const nextRuns = [rec, ...prev.runs.filter((r) => r.id !== rec.id)].slice(0, MAX_RUN_HISTORY);
       return {
         ...prev,
         activeProgress,
