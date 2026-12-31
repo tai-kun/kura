@@ -130,6 +130,12 @@ func (u *RestoreUseCase) PullFromMirror(ctx context.Context, profileID, targetID
 		}
 	}
 
+	safeDir, err := domain.ParseSafeRestoreDir(localDir)
+	if err != nil {
+		return port.MirrorSyncResult{}, err
+	}
+	localDir = safeDir.String()
+
 	provider, ok := u.registry.Get(mirrorTarget.Type)
 	if !ok {
 		return port.MirrorSyncResult{}, domain.ProviderNotFoundError(mirrorTarget.Type)

@@ -875,7 +875,12 @@ func parseFastRFC3339UTC(b []byte) (time.Time, bool) {
 	if d[2] < 1 || d[2] > 12 || d[3] < 1 || d[3] > 31 || d[4] > 23 || d[5] > 59 || d[6] > 59 {
 		return time.Time{}, false
 	}
-	return time.Date(d[0]*100+d[1], time.Month(d[2]), d[3], d[4], d[5], d[6], 0, time.UTC), true
+	year := d[0]*100 + d[1]
+	t := time.Date(year, time.Month(d[2]), d[3], d[4], d[5], d[6], 0, time.UTC)
+	if t.Year() != year || int(t.Month()) != d[2] || t.Day() != d[3] {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 func fastParseListFileLine(line []byte) (domain.FileEntry, bool, bool) {

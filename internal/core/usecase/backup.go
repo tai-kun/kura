@@ -343,7 +343,7 @@ func (u *BackupUseCase) WatchExternalRuns(ctx context.Context, interval time.Dur
 	if interval <= 0 {
 		interval = time.Second
 	}
-	prevExternal := make(map[string]domain.Progress)
+	prevExternal := make(map[string]externalRunSnapshot)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -357,11 +357,12 @@ func (u *BackupUseCase) WatchExternalRuns(ctx context.Context, interval time.Dur
 		}
 		u.runMu.Unlock()
 
-		currentList := u.readLiveExternalRuns(ctx, localTargets)
-		current := make(map[string]domain.Progress, len(currentList))
-		for _, p := range currentList {
-			current[p.RunID] = p
-			if old, existed := prevExternal[p.RunID]; !existed || old != p {
+		currentList := u.readLiveExternalRunSnapshots(ctx, localTargets)
+		current := make(map[string]externalRunSnapshot, len(currentList))
+		for _, snap := range currentList {
+			p := snap.progress
+			current[p.RunID] = snap
+			if old, existed := prevExternal[p.RunID]; !existed || old.progress != p {
 				u.events.EmitBackupProgress(p)
 			}
 		}
@@ -369,7 +370,7 @@ func (u *BackupUseCase) WatchExternalRuns(ctx context.Context, interval time.Dur
 			if _, stillRunning := current[runID]; stillRunning {
 				continue
 			}
-			u.emitExternalCompletion(ctx, prev)
+			u.emitExternalCompletion(ctx, prev.progress, prev.operation)
 		}
 		prevExternal = current
 	}
@@ -385,7 +386,7 @@ func (u *BackupUseCase) WatchExternalRuns(ctx context.Context, interval time.Dur
 	}
 }
 
-func (u *BackupUseCase) emitExternalCompletion(ctx context.Context, prev domain.Progress) {
+func (u *BackupUseCase) emitExternalCompletion(ctx context.Context, prev domain.Progress, operation domain.RunOperation) {
 	if u.events == nil {
 		return
 	}
@@ -400,12 +401,16 @@ func (u *BackupUseCase) emitExternalCompletion(ctx context.Context, prev domain.
 			return
 		}
 	}
+	op := operation
+	if op == "" {
+		op = domain.RunOpBackup
+	}
 	now := u.nowFn()
 	u.events.EmitBackupCompleted(domain.RunRecord{
 		ID:         prev.RunID,
 		ProfileID:  prev.ProfileID,
 		TargetID:   prev.TargetID,
-		Operation:  domain.RunOpBackup,
+		Operation:  op,
 		Status:     domain.RunStatusFailed,
 		StartedAt:  now,
 		FinishedAt: &now,
@@ -1564,7 +1569,24 @@ func (u *BackupUseCase) removeActiveRunFile(profileID, targetID, runID string) {
 	_ = os.Remove(path)
 }
 
+type externalRunSnapshot struct {
+	progress  domain.Progress
+	operation domain.RunOperation
+}
+
 func (u *BackupUseCase) readLiveExternalRuns(ctx context.Context, skipTargets map[string]struct{}) []domain.Progress {
+	snapshots := u.readLiveExternalRunSnapshots(ctx, skipTargets)
+	if len(snapshots) == 0 {
+		return nil
+	}
+	out := make([]domain.Progress, len(snapshots))
+	for i, s := range snapshots {
+		out[i] = s.progress
+	}
+	return out
+}
+
+func (u *BackupUseCase) readLiveExternalRunSnapshots(ctx context.Context, skipTargets map[string]struct{}) []externalRunSnapshot {
 	dir := u.activeRunsDir()
 	if dir == "" {
 		return nil
@@ -1573,7 +1595,7 @@ func (u *BackupUseCase) readLiveExternalRuns(ctx context.Context, skipTargets ma
 	if err != nil {
 		return nil
 	}
-	var out []domain.Progress
+	var out []externalRunSnapshot
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
@@ -1596,16 +1618,19 @@ func (u *BackupUseCase) readLiveExternalRuns(ctx context.Context, skipTargets ma
 			_ = os.Remove(fullPath)
 			continue
 		}
-		out = append(out, domain.Progress{
-			RunID:       state.RunID,
-			ProfileID:   state.ProfileID,
-			TargetID:    state.TargetID,
-			Percent:     state.Percent,
-			BytesDone:   state.BytesDone,
-			BytesTotal:  state.BytesTotal,
-			CurrentFile: state.CurrentFile,
-			SpeedBps:    state.SpeedBps,
-			External:    true,
+		out = append(out, externalRunSnapshot{
+			progress: domain.Progress{
+				RunID:       state.RunID,
+				ProfileID:   state.ProfileID,
+				TargetID:    state.TargetID,
+				Percent:     state.Percent,
+				BytesDone:   state.BytesDone,
+				BytesTotal:  state.BytesTotal,
+				CurrentFile: state.CurrentFile,
+				SpeedBps:    state.SpeedBps,
+				External:    true,
+			},
+			operation: state.Operation,
 		})
 	}
 	return out
