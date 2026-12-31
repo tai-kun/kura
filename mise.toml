@@ -1,3 +1,6 @@
+[settings]
+minimum_release_age = "3d"
+
 [tools]
 go = "1.27.5"
 node = "26"
@@ -186,7 +189,7 @@ description = "Run Go and frontend mutation tests"
 depends = ["test:mutation:go", "test:mutation:ts"]
 
 [tasks.check]
-description = "Run all quality gates (fmt:check, lint, test, build:headless)"
+description = "Run all quality gates (fmt:check, lint, vuln, test, build:headless)"
 depends = ["fmt:check", "lint", "vuln", "test", "build:headless"]
 
 [tasks."docs:screenshots"]

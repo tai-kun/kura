@@ -226,6 +226,17 @@ func (u *MigrationUseCase) ConnectExistingRepo(
 	if err != nil {
 		return domain.Profile{}, err
 	}
+	verifySpec := spec
+	verifyEnv := make(map[string]string, len(spec.Env)+1)
+	for k, v := range spec.Env {
+		verifyEnv[k] = v
+	}
+	verifyEnv["RESTIC_PASSWORD"] = password
+	verifySpec.Env = verifyEnv
+	if _, err := u.engine.Snapshots(ctx, verifySpec, nil, nil); err != nil {
+		return domain.Profile{}, err
+	}
+
 	prevSecret, prevErr := u.secrets.Get(ctx, target.PasswordKeyringKey)
 	hadPrevSecret := prevErr == nil && prevSecret != ""
 	if err := u.secrets.Set(ctx, target.PasswordKeyringKey, password); err != nil {
@@ -239,18 +250,6 @@ func (u *MigrationUseCase) ConnectExistingRepo(
 			return
 		}
 		_ = u.secrets.Delete(rbCtx, target.PasswordKeyringKey)
-	}
-
-	verifySpec := spec
-	verifyEnv := make(map[string]string, len(spec.Env)+1)
-	for k, v := range spec.Env {
-		verifyEnv[k] = v
-	}
-	verifyEnv["RESTIC_PASSWORD"] = password
-	verifySpec.Env = verifyEnv
-	if _, err := u.engine.Snapshots(ctx, verifySpec, nil, nil); err != nil {
-		rollbackSecret()
-		return domain.Profile{}, err
 	}
 
 	replaced := false

@@ -53,14 +53,28 @@ const PRESET_FOLDERS = [
 const MIN_PASSWORD_LENGTH = 12;
 const MAX_PROFILE_ID_LENGTH = 64;
 
-function toProfileId(name: string, fallback: string): string {
+function toProfileId(name: string, fallback: string, existingIds?: ReadonlyArray<string>): string {
   const normalized = name
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-+|-+$/g, "")
     .slice(0, MAX_PROFILE_ID_LENGTH)
     .replaceAll(/[-_]+$/g, "");
-  return normalized || fallback;
+  const base = normalized || fallback;
+  if (!existingIds || existingIds.length === 0) {
+    return base;
+  }
+  const taken = new Set(existingIds);
+  if (!taken.has(base)) {
+    return base;
+  }
+  for (let i = 2; ; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = `${base.slice(0, MAX_PROFILE_ID_LENGTH - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
 }
 
 function WizardDialog(props: {
@@ -77,6 +91,8 @@ function WizardDialog(props: {
   finishLabel: string;
   canNext: boolean;
   canFinish: boolean;
+  submitting?: boolean;
+  submitError?: string | null;
   onFinish: () => void;
   children: JSX.Element;
 }) {
@@ -98,7 +114,7 @@ function WizardDialog(props: {
                       type="button"
                       class={`stepper-item${isActive() ? " active" : ""}${isDone() ? " done" : ""}`}
                       aria-current={isActive() ? "step" : undefined}
-                      disabled={idx() > props.step}
+                      disabled={idx() > props.step || Boolean(props.submitting)}
                       onClick={() => idx() <= props.step && props.onSelectStep(idx())}
                     >
                       <span class="stepper-badge">
@@ -120,13 +136,25 @@ function WizardDialog(props: {
           </nav>
         </div>
         <div class="wizard-body">
-          <div class="stack">{props.children}</div>
+          <div class="stack">
+            {props.children}
+            <Show when={props.submitError}>
+              {(err) => (
+                <p class="field-error" role="alert">
+                  {err()}
+                </p>
+              )}
+            </Show>
+          </div>
         </div>
         <div class="row-between wizard-footer">
           <div class="row-compact">
             <DialogClose>{props.cancelLabel}</DialogClose>
             <Show when={props.step > 0}>
-              <Button onClick={() => props.onSelectStep(Math.max(0, props.step - 1))}>
+              <Button
+                disabled={Boolean(props.submitting)}
+                onClick={() => props.onSelectStep(Math.max(0, props.step - 1))}
+              >
                 {props.backLabel}
               </Button>
             </Show>
@@ -134,14 +162,18 @@ function WizardDialog(props: {
           <Show
             when={props.step < props.steps.length - 1}
             fallback={
-              <Button data-variant="solid" disabled={!props.canFinish} onClick={props.onFinish}>
+              <Button
+                data-variant="solid"
+                disabled={!props.canFinish || Boolean(props.submitting)}
+                onClick={props.onFinish}
+              >
                 {props.finishLabel}
               </Button>
             }
           >
             <Button
               data-variant="solid"
-              disabled={!props.canNext}
+              disabled={!props.canNext || Boolean(props.submitting)}
               onClick={() => props.onSelectStep(Math.min(props.steps.length - 1, props.step + 1))}
             >
               {props.nextLabel}
@@ -160,8 +192,9 @@ export function FirstRunWizardDialog(props: {
   t: (k: string) => string;
   presetFolders?: ReadonlyArray<PresetFolder>;
   defaultExcludePatterns?: ReadonlyArray<string>;
+  existingProfileIds?: ReadonlyArray<string>;
   onSaveDefaultExclude?: (patterns: ReadonlyArray<string>) => void;
-  onComplete: (profile: Profile, password: string) => void;
+  onComplete: (profile: Profile, password: string) => Promise<void> | void;
 }) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
@@ -204,6 +237,8 @@ export function FirstRunWizardDialog(props: {
   const [password, setPassword] = createSignal("");
   const [showPassword, setShowPassword] = createSignal(false);
   const [confirmed, setConfirmed] = createSignal(false);
+  const [submitting, setSubmitting] = createSignal(false);
+  const [submitError, setSubmitError] = createSignal<string | null>(null);
 
   const resetSecrets = () => {
     setPassword("");
@@ -246,6 +281,8 @@ export function FirstRunWizardDialog(props: {
             keepWeekly: 8,
             keepMonthly: 12,
           });
+          setSubmitting(false);
+          setSubmitError(null);
         }
         resetSecrets();
       }
@@ -396,8 +433,12 @@ export function FirstRunWizardDialog(props: {
     <WizardDialog
       open={props.open}
       onOpenChange={(open) => {
+        if (!open && submitting()) {
+          return;
+        }
         if (!open) {
           resetSecrets();
+          setSubmitError(null);
         }
         props.onOpenChange(open);
       }}
@@ -418,6 +459,8 @@ export function FirstRunWizardDialog(props: {
       nextLabel={t("common.next")}
       finishLabel={t("wizard.first_run.finish")}
       canNext={canProceed()}
+      submitting={submitting()}
+      submitError={submitError()}
       canFinish={
         confirmed() &&
         password().length >= MIN_PASSWORD_LENGTH &&
@@ -429,6 +472,9 @@ export function FirstRunWizardDialog(props: {
         !hasScheduleError()
       }
       onFinish={() => {
+        if (submitting()) {
+          return;
+        }
         const submittedPassword = password();
         const submittedName = name();
         const submittedPaths = allPaths();
@@ -441,27 +487,36 @@ export function FirstRunWizardDialog(props: {
         const submittedGitignore = respectGitignore();
         const submittedSchedule = effectiveSchedule();
         const submittedRetention = retention();
-        resetSecrets();
-        props.onComplete(
-          createDefaultProfile(
-            toProfileId(submittedName, "default"),
-            submittedName.trim(),
-            submittedPaths,
-            submittedRepoPath,
-            submittedMountPoint,
-            ".kura-target",
-            {
-              primaryType: submittedDestType,
-              rcloneRemote: submittedRemote,
-              repoSubpath: submittedSubpath,
-              exclude: submittedExclude,
-              respectGitignore: submittedGitignore,
-              schedule: submittedSchedule,
-              retention: { ...submittedRetention, minKeepGuard: 1 },
-            },
-          ),
-          submittedPassword,
+        const profile = createDefaultProfile(
+          toProfileId(submittedName, "default", props.existingProfileIds),
+          submittedName.trim(),
+          submittedPaths,
+          submittedRepoPath,
+          submittedMountPoint,
+          ".kura-target",
+          {
+            primaryType: submittedDestType,
+            rcloneRemote: submittedRemote,
+            repoSubpath: submittedSubpath,
+            exclude: submittedExclude,
+            respectGitignore: submittedGitignore,
+            schedule: submittedSchedule,
+            retention: { ...submittedRetention, minKeepGuard: 1 },
+          },
         );
+        setSubmitting(true);
+        setSubmitError(null);
+        void (async () => {
+          try {
+            await props.onComplete(profile, submittedPassword);
+            resetSecrets();
+            props.onOpenChange(false);
+          } catch (error) {
+            setSubmitError(error instanceof Error ? error.message : String(error));
+          } finally {
+            setSubmitting(false);
+          }
+        })();
       }}
     >
       <Show when={step() === 0}>
@@ -737,7 +792,13 @@ export function ConnectExistingDialog(props: {
   onOpenChange: (open: boolean) => void;
   lang: Language;
   t: (k: string) => string;
-  onComplete: (id: string, name: string, target: Profile["targets"][0], password: string) => void;
+  existingProfileIds?: ReadonlyArray<string>;
+  onComplete: (
+    id: string,
+    name: string,
+    target: Profile["targets"][0],
+    password: string,
+  ) => Promise<void> | void;
 }) {
   const t = (key: string, params?: Record<string, string | number>) =>
     tLang(props.lang, key, params);
@@ -748,6 +809,8 @@ export function ConnectExistingDialog(props: {
   const [password, setPassword] = createSignal("");
   const [showPassword, setShowPassword] = createSignal(false);
   const [mode, setMode] = createSignal<TargetMode>("restore_only");
+  const [submitting, setSubmitting] = createSignal(false);
+  const [submitError, setSubmitError] = createSignal<string | null>(null);
 
   let initializedOpen = false;
   let prevOpen = false;
@@ -763,6 +826,12 @@ export function ConnectExistingDialog(props: {
         prevOpen = isOpen;
         if (isOpen) {
           setStep(0);
+          setName(t("wizard.connect.default_name"));
+          setProvider("local");
+          setRepoLocation("~/Backups/kura/old");
+          setMode("restore_only");
+          setSubmitting(false);
+          setSubmitError(null);
         }
         setPassword("");
         setShowPassword(false);
@@ -774,9 +843,13 @@ export function ConnectExistingDialog(props: {
     <WizardDialog
       open={props.open}
       onOpenChange={(open) => {
+        if (!open && submitting()) {
+          return;
+        }
         if (!open) {
           setPassword("");
           setShowPassword(false);
+          setSubmitError(null);
         }
         props.onOpenChange(open);
       }}
@@ -797,14 +870,19 @@ export function ConnectExistingDialog(props: {
         (step() === 0 && Boolean(name().trim() && repoLocation().trim())) ||
         (step() === 1 && Boolean(password()))
       }
-      canFinish={Boolean(password())}
+      submitting={submitting()}
+      submitError={submitError()}
+      canFinish={Boolean(name().trim() && repoLocation().trim() && password())}
       onFinish={() => {
+        if (submitting()) {
+          return;
+        }
         const submittedName = name();
         const submittedProvider = provider();
         const submittedLocation = repoLocation().trim();
         const submittedMode = mode();
         const submittedPassword = password();
-        const id = toProfileId(submittedName, "migrated");
+        const id = toProfileId(submittedName, "migrated", props.existingProfileIds);
         const tgt = createDefaultProfile(
           id,
           submittedName.trim(),
@@ -827,9 +905,20 @@ export function ConnectExistingDialog(props: {
           submittedProvider === "local"
             ? { repo_path: submittedLocation }
             : { rclone_remote: "kura-gdrive", repo_subpath: submittedLocation };
-        setPassword("");
-        setShowPassword(false);
-        props.onComplete(id, submittedName.trim(), tgt, submittedPassword);
+        setSubmitting(true);
+        setSubmitError(null);
+        void (async () => {
+          try {
+            await props.onComplete(id, submittedName.trim(), tgt, submittedPassword);
+            setPassword("");
+            setShowPassword(false);
+            props.onOpenChange(false);
+          } catch (error) {
+            setSubmitError(error instanceof Error ? error.message : String(error));
+          } finally {
+            setSubmitting(false);
+          }
+        })();
       }}
     >
       <Show when={step() === 0}>

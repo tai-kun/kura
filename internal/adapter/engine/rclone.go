@@ -90,7 +90,12 @@ func WriteGDriveRemote(configPath, remoteName, tokenJSON, clientID, clientSecret
 	}
 
 	existing := ""
-	if raw, err := os.ReadFile(configPath); err == nil { //nolint:gosec // app-isolated rclone.conf after symlink check
+	raw, err := os.ReadFile(configPath) //nolint:gosec // app-isolated rclone.conf after symlink check
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
 		existing = string(raw)
 	}
 
