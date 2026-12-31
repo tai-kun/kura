@@ -66,9 +66,11 @@ jobs:
       - name: Verify frontend quality gates and E2E
         run: |
           pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend audit --audit-level=moderate
           pnpm --dir frontend run fmt:check
           pnpm --dir frontend run lint
           pnpm --dir frontend run typecheck
+          node scripts/check-frontend-contracts.mjs
           pnpm --dir frontend run test
           pnpm --dir frontend run build
           go mod download github.com/wailsapp/wails/v3
