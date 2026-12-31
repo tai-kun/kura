@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { formatDateTime, formatSchedule } from "./formatters";
-import { splitPathForMiddleEllipsis } from "./formatters";
+import { formatDateTime, formatSchedule, splitPathForMiddleEllipsis } from "./formatters";
 
 describe("formatDateTime & formatSchedule localization", () => {
   it("formats ISO UTC timestamps into natural localized strings without raw T/Z", () => {
