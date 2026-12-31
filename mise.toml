@@ -6,6 +6,7 @@ golangci-lint = "2.16.0"
 "github:mpyw/declscope" = "0.28.0"
 "go:go.uber.org/nilaway/cmd/nilaway" = "0.0.0-20261202182446-ebc0be1f5d12"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
+"github:go-gremlins/gremlins" = "0.10.2"
 
 [env]
 GOTMPDIR = "{{config_root}}/.tmp/go"
@@ -160,6 +161,29 @@ mkdir -p "$GOTMPDIR"
 go test -race -tags headless -run 'TestUpdaterE2E|TestBinaryVersionE2E' ./internal/app/wails/...
 node scripts/e2e.mjs
 '''
+
+[tasks."test:mutation:go"]
+description = "Run Go mutation tests (gremlins)"
+run = '''
+sh -eu -c '
+  tmpdir="$(mktemp -d)"
+  trap "rm -rf \"$tmpdir\"" EXIT
+  export GOTMPDIR="$tmpdir"
+  if [ "$#" -gt 0 ]; then
+    gremlins unleash "$@"
+  else
+    gremlins unleash ./internal/core/config ./internal/core/domain ./internal/core/resilience ./internal/core/scanner
+  fi
+' --'''
+
+[tasks."test:mutation:ts"]
+description = "Run frontend mutation tests (@mizchi/mutator)"
+dir = "frontend"
+run = "pnpm run test:mutation"
+
+[tasks."test:mutation"]
+description = "Run Go and frontend mutation tests"
+depends = ["test:mutation:go", "test:mutation:ts"]
 
 [tasks.check]
 description = "Run all quality gates (fmt:check, lint, test, build:headless)"
