@@ -1420,10 +1420,30 @@ func TestBackupUseCase_LocalWarningRecordsScannerSkippedDetailsAndNotification(t
 	if !domain.IsUnifiedJSONL(rec.DetailLog) {
 		t.Fatalf("expected valid unified JSONL DetailLog, got %q", rec.DetailLog)
 	}
-	if !strings.Contains(rec.DetailLog, `"event":"scan_skipped"`) || !strings.Contains(rec.DetailLog, missingPath) {
-		t.Fatalf("expected scanner skipped entry in DetailLog, got %q", rec.DetailLog)
+	var foundScanSkipped, foundBackupError bool
+	for line := range strings.SplitSeq(rec.DetailLog, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry struct {
+			Event string `json:"event"`
+			Item  string `json:"item"`
+			Msg   string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("failed to unmarshal DetailLog line %q: %v", line, err)
+		}
+		if entry.Event == "scan_skipped" && entry.Item == missingPath && entry.Msg != "" {
+			foundScanSkipped = true
+		}
+		if entry.Event == "backup_error" {
+			foundBackupError = true
+		}
 	}
-	if !strings.Contains(rec.DetailLog, `"event":"backup_error"`) {
+	if !foundScanSkipped {
+		t.Fatalf("expected scanner skipped entry for %q in DetailLog, got %q", missingPath, rec.DetailLog)
+	}
+	if !foundBackupError {
 		t.Fatalf("expected engine DetailLog preserved alongside scanner logs, got %q", rec.DetailLog)
 	}
 	if len(notifier.entries) != 1 || notifier.entries[0].level != domain.NotifyLevelWarning {
