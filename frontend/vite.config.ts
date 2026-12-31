@@ -23,6 +23,12 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    assetsInlineLimit: (filePath) => {
+      if (/\.(woff2?|ttf|otf|eot)(\?.*)?$/i.test(filePath)) {
+        return false;
+      }
+      return undefined;
+    },
   },
   fmt: {
     semi: true,

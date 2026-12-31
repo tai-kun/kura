@@ -33,12 +33,12 @@ jobs:
             exit 1
           fi
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.16.0
       - name: Install and run declscope, nilaway, and govulncheck
         run: |
-          go install github.com/mpyw/declscope/cmd/declscope@v0.28.0
+          go install github.com/mpyw/declscope/cmd/declscope@v0.28.1
           go install go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261202182446-ebc0be1f5d12
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           go vet -tags headless -vettool="$(command -v declscope)" ./...
@@ -84,7 +84,7 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.30.1
+          version: 12.31.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -147,7 +147,7 @@ jobs:
         run: go test -race -tags headless ./...
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.30.1
+          version: 12.31.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -182,14 +182,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           install: false
           cache: false
       - name: Run actionlint and shellcheck
         run: |
-          mise x actionlint@1.7.12 shellcheck@0.11.0 -- actionlint
-          mise x shellcheck@0.11.0 -- shellcheck scripts/release-sign-and-verify.sh
+          mise x actionlint@1.7.12 shellcheck@0.12.0 -- actionlint
+          mise x shellcheck@0.12.0 -- shellcheck scripts/release-sign-and-verify.sh
       - name: Run zizmor workflow security audit
         run: mise x zizmor@1.33.1 -- zizmor --offline --persona=auditor .
       - name: Run gitleaks secret scan

@@ -300,7 +300,7 @@ function main() {
   const api = new API({ cwd: frontendDir });
   let checkedFiles = 0;
   try {
-    const snapshot = api.updateSnapshot({ openProject: "tsconfig.json" });
+    const snapshot = api.createSnapshot({ openProjects: ["tsconfig.json"] });
     const project = snapshot.getProjects()[0];
     if (!project) {
       throw new Error("Failed to open frontend/tsconfig.json via TypeScript 7 API");
