@@ -824,6 +824,7 @@ func readBoundedLines(r io.Reader, fn func(line []byte)) error {
 }
 
 type limitedBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	limit     int
 	truncated bool
@@ -833,6 +834,8 @@ type limitedBuffer struct {
 func newLimitedBuffer(limit int) *limitedBuffer { return &limitedBuffer{limit: limit} }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	total := len(p)
 	if l.buf.Len() < l.limit {
 		if rem := l.limit - l.buf.Len(); len(p) > rem {
@@ -846,10 +849,29 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-func (l *limitedBuffer) Bytes() []byte   { return l.buf.Bytes() }
-func (l *limitedBuffer) String() string  { return l.buf.String() }
-func (l *limitedBuffer) Len() int        { return l.buf.Len() }
-func (l *limitedBuffer) Truncated() bool { return l.truncated }
+func (l *limitedBuffer) Bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bytes.Clone(l.buf.Bytes())
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *limitedBuffer) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Len()
+}
+
+func (l *limitedBuffer) Truncated() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.truncated
+}
 
 //declscope:shared // shared graceful interrupt cancellation across restic and rcloneMirror
 func configureResticCancel(cmd *exec.Cmd) {
@@ -1332,6 +1354,8 @@ func resolveUnmountBin(candidates ...string) string {
 
 func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error, forceKillOnUnmountErr bool) error {
 	var unmountErr error
+	unmountCtx, cancel := context.WithTimeout(context.Background(), resticCancelWaitDelay)
+	defer cancel()
 	switch runtime.GOOS {
 	case "linux":
 		bin := resolveUnmountBin("/usr/bin/fusermount3", "/bin/fusermount3", "/usr/bin/fusermount", "/bin/fusermount")
@@ -1343,7 +1367,7 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error, force
 			}
 		}
 		if bin != "" {
-			unmountErr = exec.Command(bin, "-u", "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system fusermount binary with -- separator
+			unmountErr = exec.CommandContext(unmountCtx, bin, "-u", "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system fusermount binary with -- separator
 		} else {
 			unmountErr = fmt.Errorf("fusermount binary not found")
 		}
@@ -1352,7 +1376,7 @@ func stopMountProcess(cmd *exec.Cmd, mountDir string, doneCh <-chan error, force
 		if bin == "" {
 			bin = "umount"
 		}
-		unmountErr = exec.Command(bin, "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system umount binary with -- separator
+		unmountErr = exec.CommandContext(unmountCtx, bin, "--", filepath.Clean(mountDir)).Run() //nolint:gosec // fixed system umount binary with -- separator
 	}
 	if unmountErr != nil && !forceKillOnUnmountErr {
 		return unmountErr
