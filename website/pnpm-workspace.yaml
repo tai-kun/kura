@@ -3,8 +3,13 @@ allowBuilds:
 overrides:
   path-to-regexp: ">=6.3.0"
   postcss-selector-parser: ">=6.1.5"
-  tar: ">=8.0.2"
+  tar: ">=8.1.9"
   css-what: ">=8.1.0"
+  domutils: ">=4.1.0"
+  "gray-matter>js-yaml": ">=3.15.3 <4.0.0"
+  minimatch: ">=11.0.25"
+  "@isaacs/nonrecursive-glob-match": ">=1.1.11"
+  glob: ">=15.0.5"
 minimumReleaseAge: 4320
 blockExoticSubdeps: true
 trustPolicy: no-downgrade
