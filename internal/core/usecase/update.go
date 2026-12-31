@@ -579,6 +579,9 @@ func selectAllowedPackageExt(assets []domain.ReleaseAsset, goos, goarch string) 
 		if matched[ext] == 1 {
 			return ext
 		}
+		if matched[ext] > 1 {
+			return ""
+		}
 	}
 	return ""
 }
