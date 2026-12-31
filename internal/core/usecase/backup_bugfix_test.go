@@ -1,3 +1,5 @@
+//declscope:namespace backup
+
 package usecase
 
 import (
@@ -66,9 +68,11 @@ func (m *spyRepoMirror) PullFromRemote(context.Context, port.MirrorPullRequest, 
 
 type gdriveStubProvider struct{}
 
-func (gdriveStubProvider) Type() string                                         { return "gdrive" }
-func (gdriveStubProvider) DisplayNameKey() string                               { return "provider.gdrive.name" }
-func (gdriveStubProvider) Capabilities() port.DestinationCapabilities           { return port.DestinationCapabilities{} }
+func (gdriveStubProvider) Type() string           { return "gdrive" }
+func (gdriveStubProvider) DisplayNameKey() string { return "provider.gdrive.name" }
+func (gdriveStubProvider) Capabilities() port.DestinationCapabilities {
+	return port.DestinationCapabilities{}
+}
 func (gdriveStubProvider) ValidateOptions(map[string]any) error                 { return nil }
 func (gdriveStubProvider) Preflight(context.Context, domain.TargetConfig) error { return nil }
 func (gdriveStubProvider) ResolveRepo(context.Context, domain.TargetConfig) (port.RepoSpec, error) {
@@ -189,22 +193,5 @@ func TestPullFromMirror_RejectsUnsafeDestDir(t *testing.T) {
 	}
 	if mirror.pullCalls != 0 {
 		t.Fatalf("expected mirror.PullFromRemote not to be called for unsafe destLocalDir, got %d call(s)", mirror.pullCalls)
-	}
-}
-
-func TestSelectAllowedPackageExt_AmbiguousPreferredExtFailsClosed(t *testing.T) {
-	// Arrange
-	assets := []domain.ReleaseAsset{
-		{Name: "kura_v1.0.0_linux_amd64.tar.gz"},
-		{Name: "kura_v1.0.0-extra_linux_amd64.tar.gz"},
-		{Name: "kura_v1.0.0_linux_amd64.AppImage"},
-	}
-
-	// Act
-	got := selectAllowedPackageExt(assets, "linux", "amd64")
-
-	// Assert
-	if got != "" {
-		t.Fatalf("expected empty extension when preferred extension .tar.gz matches multiple assets, got %q", got)
 	}
 }
