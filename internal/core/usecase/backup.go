@@ -769,6 +769,7 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 
 	files := append([]string(nil), scanRes.IncludedFiles...)
 	rec.SkippedCount = int64(len(scanRes.SkippedPaths))
+	appendScannerSkippedLogs(&rec, scanRes, u.nowFn())
 
 	if profile.EmbedConfigInRepo {
 		embeddedPath, cleanup, embedErr := writeEmbeddedProfileSnapshot(profile, u.profileCodec)
@@ -776,12 +777,13 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 			defer cleanup()
 			files = append(files, embeddedPath)
 		} else {
-			warning := fmt.Sprintf("warning: failed to write embedded profile snapshot: %v", embedErr)
-			if rec.DetailLog != "" {
-				rec.DetailLog += "\n" + warning
-			} else {
-				rec.DetailLog = warning
-			}
+			appendDetailLogEntry(&rec, domain.JSONLogEntry{
+				Time:   u.nowFn().UTC().Format(time.RFC3339Nano),
+				Level:  domain.LogLevelWarn,
+				Source: domain.LogSourceKura,
+				Event:  "embed_config_failed",
+				Msg:    fmt.Sprintf("failed to write embedded profile snapshot: %v", embedErr),
+			})
 		}
 	}
 
@@ -862,7 +864,6 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	rec.BytesAdded = backupRes.BytesAdded
 	rec.BytesProcessed = backupRes.BytesProcessed
 	rec.SkippedCount += backupRes.SkippedCount
-	rec.DetailLog = ""
 	if backupRes.DetailLog != "" {
 		appendDetailLogJSONL(&rec, backupRes.DetailLog, domain.LogSourceRestic, domain.LogLevelError, u.nowFn())
 	}
@@ -900,6 +901,21 @@ func (u *BackupUseCase) RunBackup(ctx context.Context, profileID, targetID strin
 	}
 	if rec.SkippedCount > 0 {
 		finalStatus = domain.RunStatusWarning
+		if rec.ErrorCode == "" {
+			rec.ErrorCode = domain.ErrCodeBackupPartialSkipped
+			rec.ErrorParams = map[string]any{"count": rec.SkippedCount}
+		}
+		if rec.DetailLog == "" {
+			appendDetailLogEntry(&rec, domain.JSONLogEntry{
+				Time:      u.nowFn().UTC().Format(time.RFC3339Nano),
+				Level:     domain.LogLevelWarn,
+				Source:    domain.LogSourceKura,
+				Event:     "partial_backup_skipped",
+				ErrorCode: domain.ErrCodeBackupPartialSkipped,
+				Msg:       fmt.Sprintf("%d file(s) or folder(s) were skipped because they could not be read", rec.SkippedCount),
+				Attrs:     map[string]any{"skipped_count": rec.SkippedCount},
+			})
+		}
 	}
 	return u.finishRun(ctx, cfg, rec, finalStatus, nil)
 }
@@ -946,6 +962,46 @@ func appendDetailLogEntry(rec *domain.RunRecord, entry domain.JSONLogEntry) {
 
 func appendDetailLogJSONL(rec *domain.RunRecord, raw, defaultSource, defaultLevel string, fallbackTime time.Time) {
 	appendDetailLog(rec, domain.NormalizeJSONL(raw, defaultSource, defaultLevel, fallbackTime))
+}
+
+func appendScannerSkippedLogs(rec *domain.RunRecord, scanRes *domain.DryRunScanResult, ts time.Time) {
+	if scanRes == nil || (len(scanRes.SkippedDetails) == 0 && len(scanRes.SkippedPaths) == 0) {
+		return
+	}
+	const (
+		scanLogHeadBytes = 64 * 1024
+		scanLogTailBytes = 64 * 1024
+	)
+	buf := domain.NewJSONLogBuffer(scanLogHeadBytes, scanLogTailBytes)
+	formattedTime := ts.UTC().Format(time.RFC3339Nano)
+	if len(scanRes.SkippedDetails) > 0 {
+		for _, detail := range scanRes.SkippedDetails {
+			msg := detail.Reason
+			if msg == "" {
+				msg = "path could not be read during scan"
+			}
+			buf.WriteEntry(domain.JSONLogEntry{
+				Time:   formattedTime,
+				Level:  domain.LogLevelWarn,
+				Source: domain.LogSourceKura,
+				Event:  "scan_skipped",
+				Item:   detail.Path,
+				Msg:    msg,
+			})
+		}
+	} else {
+		for _, path := range scanRes.SkippedPaths {
+			buf.WriteEntry(domain.JSONLogEntry{
+				Time:   formattedTime,
+				Level:  domain.LogLevelWarn,
+				Source: domain.LogSourceKura,
+				Event:  "scan_skipped",
+				Item:   path,
+				Msg:    "path could not be read during scan",
+			})
+		}
+	}
+	appendDetailLog(rec, buf.String())
 }
 
 func appendBackpressureDropped(rec *domain.RunRecord, dropped int64, ts time.Time) {
@@ -1263,8 +1319,10 @@ func (u *BackupUseCase) sendNotification(ctx context.Context, cfg domain.AppConf
 		"profile": rec.ProfileID,
 		"target":  rec.TargetID,
 	}
-	if runErr != nil {
+	if rec.ErrorCode != "" {
 		params["detail"] = u.translator.T(lang, rec.ErrorCode, rec.ErrorParams)
+	} else if runErr != nil {
+		params["detail"] = runErr.Error()
 	}
 
 	switch rec.Status {

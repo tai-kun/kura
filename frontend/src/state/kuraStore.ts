@@ -87,6 +87,7 @@ const WARNING_ERROR_CODES = new Set([
   "error.retention.min_keep_guard",
   "error.target.unmounted",
   "error.process.locked",
+  "error.backup.partial_skipped",
 ]);
 
 export const kuraToaster = createToaster({ duration: 4500 });
@@ -143,6 +144,9 @@ function translateFromStore(key: string, params?: Record<string, string | number
 
 function formatRunErrorDetailFromStore(rec: RunRecord): string | undefined {
   if (!rec.errorCode) {
+    if (rec.status === "warning" && rec.skippedCount > 0) {
+      return translateFromStore("error.backup.partial_skipped", { count: rec.skippedCount });
+    }
     return undefined;
   }
   const params: Record<string, string | number> = {};

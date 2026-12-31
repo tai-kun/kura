@@ -166,3 +166,58 @@ PY
 		t.Fatalf("unexpected plain-text truncation marker in Check DetailLog")
 	}
 }
+
+func TestResticEngine_BackupExitCode3PopulatesDetailLogWhenEmpty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake binary test runs on Unix")
+	}
+
+	// Arrange
+	dir := t.TempDir()
+	fakeRestic := filepath.Join(dir, "fake-restic-exit3.sh")
+	script := `#!/bin/sh
+python3 - << 'PY'
+import sys, json
+sys.stdout.write(json.dumps({
+    "message_type": "summary",
+    "snapshot_id": "partialsnap123",
+    "files_new": 1,
+    "files_changed": 0,
+    "files_unmodified": 0,
+    "data_added": 64,
+    "total_bytes_processed": 64
+}) + "\n")
+sys.stdout.flush()
+sys.exit(3)
+PY
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake restic exit3: %v", err)
+	}
+
+	eng := NewResticEngine(fakeRestic)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Act
+	res, err := eng.Backup(ctx, port.RepoSpec{
+		URI: filepath.Join(dir, "repo"),
+		Env: map[string]string{"RESTIC_PASSWORD": "dummy-password-123"},
+	}, domain.BackupRequest{
+		Files: []string{filepath.Join(dir, "a.txt")},
+	}, nil)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("expected exit code 3 with snapshot to succeed with warning, got err=%v", err)
+	}
+	if res.SnapshotID != "partialsnap123" || res.SkippedCount != 1 {
+		t.Fatalf("expected snapshot=partialsnap123 and SkippedCount=1, got %+v", res)
+	}
+	if !domain.IsUnifiedJSONL(res.DetailLog) {
+		t.Fatalf("expected valid unified JSONL DetailLog, got %q", res.DetailLog)
+	}
+	if !strings.Contains(res.DetailLog, `"event":"partial_backup"`) {
+		t.Fatalf("expected partial_backup event in DetailLog, got %q", res.DetailLog)
+	}
+}

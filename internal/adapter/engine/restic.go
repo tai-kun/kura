@@ -185,6 +185,7 @@ func (e *ResticEngine) Backup(
 			logMu.Lock()
 			res.SkippedCount++
 			detailLog.WriteEntry(domain.JSONLogEntry{
+				Time:   time.Now().UTC().Format(time.RFC3339Nano),
 				Level:  domain.LogLevelError,
 				Source: domain.LogSourceRestic,
 				Event:  "file_error",
@@ -210,6 +211,20 @@ func (e *ResticEngine) Backup(
 			}
 			if res.SkippedCount == 0 {
 				res.SkippedCount = 1
+			}
+			if res.DetailLog == "" {
+				msg := strings.TrimSpace(rawStderrBuf.String())
+				if msg == "" {
+					msg = "restic exited with code 3: some source files could not be read"
+				}
+				detailLog.WriteEntry(domain.JSONLogEntry{
+					Time:   time.Now().UTC().Format(time.RFC3339Nano),
+					Level:  domain.LogLevelWarn,
+					Source: domain.LogSourceRestic,
+					Event:  "partial_backup",
+					Msg:    msg,
+				})
+				res.DetailLog = detailLog.String()
 			}
 			return res, nil
 		}

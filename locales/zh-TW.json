@@ -633,5 +633,11 @@
   "diagnostics.detail.log_lines_filtered_count": "{shown} / {total} 行",
   "diagnostics.detail.log_level_filter_label": "依層級篩選",
   "diagnostics.detail.log_level_filter_clear": "顯示全部",
-  "diagnostics.detail.log_level_filter_empty": "沒有符合所選層級的紀錄"
+  "diagnostics.detail.log_level_filter_empty": "沒有符合所選層級的紀錄",
+  "error.backup.partial_skipped": "因無法讀取而略過了 {count} 個檔案或資料夾。請查看下方的詳細記錄以了解詳情。",
+  "diagnostics.detail.warning_summary": "警告內容",
+  "diagnostics.detail.warning_code": "警告代碼",
+  "diagnostics.detail.warning_no_detail": "發生了警告，但未記錄詳細記錄。",
+  "diagnostics.detail.skipped_label": "已略過",
+  "diagnostics.detail.skipped_value": "{count} 項"
 }
