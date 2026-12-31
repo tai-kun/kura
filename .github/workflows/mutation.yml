@@ -35,9 +35,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kura-gotmp"
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            GOTMPDIR="$RUNNER_TEMP/kura-gotmp" mise exec github:go-gremlins/gremlins@0.10.2 -- gremlins unleash --diff "origin/$BASE_REF" ./...
+            mise exec github:go-gremlins/gremlins@0.10.2 -- env GOTMPDIR="$RUNNER_TEMP/kura-gotmp" gremlins unleash --diff "origin/$BASE_REF" ./...
           else
-            GOTMPDIR="$RUNNER_TEMP/kura-gotmp" mise exec github:go-gremlins/gremlins@0.10.2 -- gremlins unleash ./internal/core/config ./internal/core/domain ./internal/core/resilience ./internal/core/scanner
+            mise exec github:go-gremlins/gremlins@0.10.2 -- env GOTMPDIR="$RUNNER_TEMP/kura-gotmp" gremlins unleash ./internal/core/config ./internal/core/domain ./internal/core/resilience ./internal/core/scanner
           fi
 
   mutation-ts:
