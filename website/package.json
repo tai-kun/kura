@@ -16,6 +16,6 @@
     "doctor": "blume doctor"
   },
   "devDependencies": {
-    "blume": "^2.3.0"
+    "blume": "^2.3.2"
   }
 }
