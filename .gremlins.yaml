@@ -1,0 +1,10 @@
+unleash:
+  tags: "headless"
+  test-selection: true
+  schemata: true
+  fail-on: "errored,flaky"
+  exclude-files: []
+  threshold:
+    efficacy: 0
+    mutant-coverage: 0
+    min-mutants: 0
