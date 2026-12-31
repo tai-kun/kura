@@ -10,6 +10,7 @@
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "test": "vp test run",
+    "test:mutation": "mutator",
     "build": "tsc --noEmit && vp build"
   },
   "dependencies": {
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.2.0",
+    "@mizchi/mutator": "0.5.15",
     "@solidjs/testing-library": "1.0.0-rc.2",
     "@solidjs/vite-plugin": "^3.0.1",
     "happy-dom": "^21.0.4",

@@ -18,6 +18,7 @@ coverage.html
 Thumbs.db
 frontend/node_modules/
 frontend/dist/
+frontend/.mutator/
 website/node_modules/
 website/.blume/
 website/.blume-verify/

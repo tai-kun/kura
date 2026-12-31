@@ -31,7 +31,7 @@ export default defineConfig({
     printWidth: 100,
     trailingComma: "all",
     endOfLine: "lf",
-    ignorePatterns: ["dist/**", "node_modules/**"],
+    ignorePatterns: ["dist/**", "node_modules/**", ".mutator/**"],
   },
   lint: {
     extends: [cloudflare],
@@ -49,7 +49,12 @@ export default defineConfig({
       "react/no-children-prop": "off",
       "react/react-in-jsx-scope": "off",
     },
-    ignorePatterns: [...(cloudflare.ignorePatterns ?? []), "dist/**", "node_modules/**"],
+    ignorePatterns: [
+      ...(cloudflare.ignorePatterns ?? []),
+      "dist/**",
+      "node_modules/**",
+      ".mutator/**",
+    ],
   },
   test: {
     environment: "happy-dom",
