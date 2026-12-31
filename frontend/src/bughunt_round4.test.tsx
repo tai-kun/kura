@@ -13,7 +13,7 @@ import {
   subscribeKuraStore,
 } from "./state/kuraStore";
 import { act, cleanup, fireEvent, render, screen } from "./testUtils";
-import type { EnvHealth, Profile, RunRecord } from "./types/kura";
+import type { EnvHealth, Profile, RunRecord, SnapshotInfo } from "./types/kura";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -72,10 +72,27 @@ function makeRun(id: string): RunRecord {
   };
 }
 
+function makeSnapshot(id: string): SnapshotInfo {
+  return {
+    id,
+    shortId: id,
+    time: "2026-12-30T00:00:00.000Z",
+    hostname: "host",
+    username: "user",
+    paths: ["~/Documents"],
+    tags: [],
+  };
+}
+
 describe("Bug hunt round 4 — fail-before regression tests", () => {
   it("BUG-07: assigns a unique non-colliding ID when creating a second profile with a non-ASCII name", async () => {
     // Arrange
-    const existing = createDefaultProfile("default", "既存プロファイル", ["~/Documents"], "~/Backups/default");
+    const existing = createDefaultProfile(
+      "default",
+      "既存プロファイル",
+      ["~/Documents"],
+      "~/Backups/default",
+    );
     vi.spyOn(kuraApi.profile, "list").mockResolvedValue([existing]);
     const saveSpy = vi
       .spyOn(kuraApi.profile, "save")
@@ -159,7 +176,7 @@ describe("Bug hunt round 4 — fail-before regression tests", () => {
       fireEvent.click(screen.getByRole("tab", { name: /バックアップ設定/ }));
     });
     await act(async () => {
-      fireEvent.click(screen.getAllByRole("button", { name: "バックアップの設定" })[0]!);
+      fireEvent.click(screen.getAllByRole("button", { name: "バックアップの設定" })[0]);
     });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /次へ/ }));
@@ -189,7 +206,7 @@ describe("Bug hunt round 4 — fail-before regression tests", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /戻る/ }));
     });
-    const pwInput = screen.getByLabelText("暗号化パスワード") as HTMLTextAreaElement;
+    const pwInput = screen.getByLabelText<HTMLTextAreaElement>("暗号化パスワード");
     expect(pwInput.value).toBe(secret);
   });
 
@@ -227,7 +244,7 @@ describe("Bug hunt round 4 — fail-before regression tests", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /戻る/ }));
     });
-    const pwInput = screen.getByLabelText("暗号化パスワードを入力") as HTMLTextAreaElement;
+    const pwInput = screen.getByLabelText<HTMLTextAreaElement>("暗号化パスワードを入力");
     expect(pwInput.value).toBe(secret);
   });
 
@@ -261,8 +278,8 @@ describe("Bug hunt round 4 — fail-before regression tests", () => {
     });
 
     // Assert
-    const nameInput = screen.getByLabelText("設定の名前を入力") as HTMLInputElement;
-    const repoInput = screen.getByLabelText("保存先フォルダーのパスを入力") as HTMLInputElement;
+    const nameInput = screen.getByLabelText<HTMLInputElement>("設定の名前を入力");
+    const repoInput = screen.getByLabelText<HTMLInputElement>("保存先フォルダーのパスを入力");
     expect(nameInput.value).toBe("引き継ぎバックアップ");
     expect(repoInput.value).toBe("~/Backups/kura/old");
   });
@@ -277,15 +294,21 @@ describe("Bug hunt round 4 — fail-before regression tests", () => {
       totalBytes: 2048,
       excludedCount: 1,
       skippedPaths: [],
+      tree: [],
     });
     vi.spyOn(kuraApi.profile, "dryRunForget").mockResolvedValue({
-      keptSnapshots: ["s1", "s2"],
-      removedSnapshots: ["s0"],
+      keptSnapshots: [makeSnapshot("s1"), makeSnapshot("s2")],
+      removedSnapshots: [makeSnapshot("s0")],
       guardTriggered: false,
     });
     vi.spyOn(kuraApi.system, "getRecoverySheet").mockResolvedValue({
+      profileId: profA.id,
+      profileName: profA.name,
+      targetId: profA.targets[0].id,
+      targetType: profA.targets[0].type,
+      repoUri: "~/Backups/work",
+      commands: ["restic snapshots"],
       markdown: "RECOVERY_SHEET_FOR_WORK",
-      generatedAt: "2026-12-30T00:00:00.000Z",
     });
     await renderApp();
 
