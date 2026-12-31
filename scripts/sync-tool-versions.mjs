@@ -49,6 +49,7 @@ const golangciLintVersion = tools["golangci-lint"];
 const declscopeVersion = tools["github:mpyw/declscope"];
 const nilawayVersion = tools["go:go.uber.org/nilaway/cmd/nilaway"];
 const govulncheckVersion = tools["go:golang.org/x/vuln/cmd/govulncheck"];
+const gremlinsVersion = tools["github:go-gremlins/gremlins"];
 
 let changed = false;
 
@@ -90,6 +91,12 @@ if (fs.existsSync(workflowsDir)) {
         next = next.replace(
           /(go install golang\.org\/x\/vuln\/cmd\/govulncheck@)\S+/g,
           `$1${withV(govulncheckVersion)}`,
+        );
+      }
+      if (gremlinsVersion) {
+        next = next.replace(
+          /(mise exec github:go-gremlins\/gremlins@)\S+/g,
+          `$1${gremlinsVersion}`,
         );
       }
       if (pnpmVersion) {
