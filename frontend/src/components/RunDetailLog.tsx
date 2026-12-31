@@ -630,8 +630,8 @@ export function RunDetailLog(props: RunDetailLogProps) {
               renderItem={(entry) => {
                 const isExpanded = () => isRowExpanded(entry.index);
                 const isCopied = () => copiedLineIndex() === entry.index;
-                const formattedTime = formatLogTime(entry.time);
-                const detailId = `detail-log-row-${currentRunId()}-${entry.index}`;
+                const formattedTime = () => formatLogTime(entry.time);
+                const detailId = () => `detail-log-row-${currentRunId()}-${entry.index}`;
                 const copyLineLabel = () =>
                   isCopied()
                     ? `${t("common.copied")} (#${formatCount(entry.lineNumber)})`
@@ -648,7 +648,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                         type="button"
                         class="history-detail-log-row-main"
                         aria-expanded={isExpanded() ? "true" : "false"}
-                        aria-controls={isExpanded() ? detailId : undefined}
+                        aria-controls={isExpanded() ? detailId() : undefined}
                         onClick={() => toggleRow(entry.index)}
                       >
                         <Show when={!isCompact()}>
@@ -656,7 +656,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
                             class="history-detail-log-cell-time mono truncate-text"
                             title={entry.time ?? ""}
                           >
-                            {formattedTime || "—"}
+                            {formattedTime() || "—"}
                           </span>
                         </Show>
                         <span class="history-detail-log-cell-level">
@@ -703,7 +703,7 @@ export function RunDetailLog(props: RunDetailLogProps) {
 
                     <Show when={isExpanded()}>
                       <div
-                        id={detailId}
+                        id={detailId()}
                         class="history-detail-log-inline-detail"
                         role="region"
                         aria-label={t("diagnostics.detail.log_inspector_title", {

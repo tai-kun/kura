@@ -612,6 +612,9 @@ function AppWorkspace() {
         if (draftProfile()?.id === profileId || selectedProfile()?.id === profileId) {
           setDraftProfile(null);
           setDirtyTargetIds(new Set<string>());
+          setDryRunScan(null);
+          setDryRunForget(null);
+          patchDiag({ recoverySheet: null });
         }
       },
     );
@@ -622,18 +625,25 @@ function AppWorkspace() {
     targetId: string,
     mutate: (tgt: Profile["targets"][0], p?: Profile["targets"][0]) => Profile["targets"][0],
   ) => {
-    const persisted = store().profiles.find((p) => p.id === profile.id) ?? profile;
-    const primary = persisted.targets.find((tgt) => tgt.primary);
-    const updatedPersisted: Profile = {
-      ...persisted,
-      targets: persisted.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
+    const baseProfile =
+      optimisticProfiles().find((p) => p.id === profile.id) ??
+      store().profiles.find((p) => p.id === profile.id) ??
+      profile;
+    const primary = baseProfile.targets.find((tgt) => tgt.primary);
+    const updatedProfile: Profile = {
+      ...baseProfile,
+      targets: baseProfile.targets.map((tgt) => (tgt.id === targetId ? mutate(tgt, primary) : tgt)),
     };
-    const prevDraft = draftProfile();
-    if (prevDraft && prevDraft.id === updatedPersisted.id) {
-      const draftPrimary = prevDraft.targets.find((tgt) => tgt.primary);
+    const curDraft = draftProfile();
+    const prevDraftTarget =
+      curDraft && curDraft.id === updatedProfile.id
+        ? curDraft.targets.find((tgt) => tgt.id === targetId)
+        : undefined;
+    if (curDraft && curDraft.id === updatedProfile.id) {
+      const draftPrimary = curDraft.targets.find((tgt) => tgt.primary);
       setDraftProfile({
-        ...prevDraft,
-        targets: prevDraft.targets.map((tgt) =>
+        ...curDraft,
+        targets: curDraft.targets.map((tgt) =>
           tgt.id === targetId ? mutate(tgt, draftPrimary) : tgt,
         ),
       });
@@ -641,11 +651,11 @@ function AppWorkspace() {
     runOptimistic(
       () =>
         setOptimisticProfilesOverride(
-          store().profiles.map((p) => (p.id === updatedPersisted.id ? updatedPersisted : p)),
+          optimisticProfiles().map((p) => (p.id === updatedProfile.id ? updatedProfile : p)),
         ),
       () => setOptimisticProfilesOverride(null),
       async () => {
-        const saved = await kuraApi.profile.save(updatedPersisted, "", false);
+        const saved = await kuraApi.profile.save(updatedProfile, "", false);
         const latestProfiles = getKuraSnapshot().profiles;
         const latestExists = latestProfiles.some((p) => p.id === saved.id);
         setStoreProfiles(
@@ -655,7 +665,19 @@ function AppWorkspace() {
         );
         notifyProfileMutated();
       },
-      () => setDraftProfile(prevDraft),
+      () => {
+        if (!prevDraftTarget) {
+          return;
+        }
+        setDraftProfile((latest) =>
+          latest && latest.id === updatedProfile.id
+            ? {
+                ...latest,
+                targets: latest.targets.map((tgt) => (tgt.id === targetId ? prevDraftTarget : tgt)),
+              }
+            : latest,
+        );
+      },
     );
   };
 
@@ -2229,6 +2251,9 @@ function AppWorkspace() {
                               if (selectedProfile()?.id !== p.id) {
                                 setDraftProfile(null);
                                 setDirtyTargetIds(new Set<string>());
+                                setDryRunScan(null);
+                                setDryRunForget(null);
+                                patchDiag({ recoverySheet: null });
                               }
                               setSelectedProfileId(p.id);
                             }}
@@ -2762,7 +2787,8 @@ function AppWorkspace() {
                                 patchDiag({
                                   recoverySheet: await kuraApi.system.getRecoverySheet(
                                     sel().id,
-                                    sel().targets[0]?.id ?? "local",
+                                    (sel().targets.find((tgt) => tgt.primary) ?? sel().targets[0])
+                                      ?.id ?? "local",
                                   ),
                                 });
                               })
@@ -2968,27 +2994,40 @@ function AppWorkspace() {
         open={showFirstRunWizard()}
         presetFolders={store().presetFolders}
         defaultExcludePatterns={store().defaultExcludePatterns}
+        existingProfileIds={store().profiles.map((p) => p.id)}
         onSaveDefaultExclude={saveStoreDefaultExcludePatterns}
         onOpenChange={setShowFirstRunWizard}
         lang={store().lang}
         t={t}
-        onComplete={(profile, password) => {
-          setShowFirstRunWizard(false);
-          handleSaveProfileOptimistic(profile, password, true);
+        onComplete={async (profile, password) => {
+          const saved = await kuraApi.profile.save(profile, password, true);
+          const latestProfiles = getKuraSnapshot().profiles;
+          const latestExists = latestProfiles.some((p) => p.id === saved.id);
+          setStoreProfiles(
+            latestExists
+              ? latestProfiles.map((p) => (p.id === saved.id ? saved : p))
+              : [...latestProfiles, saved],
+          );
+          setSelectedProfileId(saved.id);
+          const draft = draftProfile();
+          if (draft && draft.id !== saved.id) {
+            setDraftProfile(null);
+            setDirtyTargetIds(new Set<string>());
+          }
+          pushNotification(`${saved.name} — ${t("profiles.save")}`, "success");
+          notifyProfileMutated();
         }}
       />
 
       <ConnectExistingDialog
         open={showConnectWizard()}
+        existingProfileIds={store().profiles.map((p) => p.id)}
         onOpenChange={setShowConnectWizard}
         lang={store().lang}
         t={t}
-        onComplete={(id, name, target, password) => {
-          setShowConnectWizard(false);
-          void runSafe(async () => {
-            await kuraApi.profile.connectExisting(id, name, target, password);
-            await refreshKuraData();
-          });
+        onComplete={async (id, name, target, password) => {
+          await kuraApi.profile.connectExisting(id, name, target, password);
+          await refreshKuraData();
         }}
       />
       <KuraToastRegion lang={store().lang} />
